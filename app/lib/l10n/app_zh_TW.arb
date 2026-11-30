@@ -2368,6 +2368,15 @@
       }
     }
   },
+  "notifyCodexRouteMissing": "找不到這個房的本機 Codex（{count} 則待補投）",
+  "@notifyCodexRouteMissing": {
+    "description": "Codex 轉送狀態：查不到可投的本機 Codex",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "notifyCodexGaveUp": "逾時放棄：{sender} @ {names}",
   "@notifyCodexGaveUp": {
     "description": "Codex 轉送狀態：補投逾時放棄",

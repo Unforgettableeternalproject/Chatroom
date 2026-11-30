@@ -268,8 +268,7 @@ class CodexDispatcher {
   ///
   /// mention 與指派的可靠度差距全在這裡：指派每 10 秒輪詢一次，自帶重試，
   /// 所以間歇性失敗看不出來；mention 只有事件抵達的那一瞬間一次機會，
-  /// 而 `fresh` 不會重放。偏偏 Codex 閒著等輸入時 writer lock 掃不到，
-  /// 人在打字講話的當下正是它最可能閒著的時候。
+  /// 而 `fresh` 不會重放。
   final Map<String, _PendingMention> _pending = {};
 
   /// 補投佇列上限。塞爆時丟最舊的——留著十分鐘前的比留著兩小時前的有用。
@@ -471,7 +470,11 @@ class CodexDispatcher {
       await _handle(batch);
     } catch (e, st) {
       _log.severe('轉送這一批時出錯（${batch.roomName}）：$e', e, st);
-      _remember(batch, batch.messages.where((m) => m.mentions.isNotEmpty));
+      _remember(
+        batch,
+        batch.messages.where((m) => m.mentions.isNotEmpty),
+        routeMissing: true,
+      );
     }
   }
 
@@ -530,11 +533,15 @@ class CodexDispatcher {
         }
       }
     }
-    // routes 空 = 這一刻查不到任何本機 Codex 在這個房。那是**暫時**的
-    // （writer lock 只在 session 持有寫入鎖時存在，Codex 閒著等輸入時
-    // 掃不到），不是「這個房沒有 Codex」——留著等下一輪補投。
+    // routes 空 = 這一刻查不到任何本機 Codex 在這個房（本機沒有 lock、
+    // Hub 名冊查不到、或 session key 對不上），不一定是「這個房沒有
+    // Codex」——留著等下一輪補投。
     if (routes.isEmpty) {
-      _remember(batch, chats.where((m) => m.mentions.isNotEmpty));
+      _remember(
+        batch,
+        chats.where((m) => m.mentions.isNotEmpty),
+        routeMissing: true,
+      );
     } else {
       final tagged = {for (final m in chats) ...m.mentions};
       if (tagged.isNotEmpty && byThread.isEmpty) {
@@ -675,7 +682,15 @@ class CodexDispatcher {
   }
 
   /// 記下投不出去的 mention，等下一輪補投。
-  void _remember(RoomFreshBatch batch, Iterable<Message> msgs) {
+  ///
+  /// [routeMissing] 為 true 表示不是對方在忙，而是這一刻找不到可投的本機
+  /// Codex（查不到路由或轉送出錯），狀態文案要區分，否則會被誤認成「閒著
+  /// 等空檔」。
+  void _remember(
+    RoomFreshBatch batch,
+    Iterable<Message> msgs, {
+    bool routeMissing = false,
+  }) {
     for (final m in msgs) {
       _pending[m.id] = _PendingMention(
         roomId: batch.roomId,
@@ -689,7 +704,11 @@ class CodexDispatcher {
       _pending.remove(dropped);
       _log.warning('補投佇列已滿，丟棄最舊的一則 mention（$dropped）');
     }
-    _publish(L10n.current.notifyCodexWaiting(_pending.length));
+    _publish(
+      routeMissing
+          ? L10n.current.notifyCodexRouteMissing(_pending.length)
+          : L10n.current.notifyCodexWaiting(_pending.length),
+    );
   }
 
   /// 重試補投。跟著 [pollAssignments] 的 10 秒輪詢走——指派靠這個節奏顯得
@@ -812,6 +831,8 @@ class CodexDispatcher {
     }
   }
 
+  static const _codexKeyPrefix = 'codex-';
+
   Future<Map<String, Set<String>>> _roomRoutes(String roomId) async {
     try {
       // lock 在就代表那個 Codex 進程還活著，這裡問的正是這件事。
@@ -820,15 +841,21 @@ class CodexDispatcher {
       final sessions = await _fetchSessions();
       final routes = <String, Set<String>>{};
       for (final session in sessions) {
-        if (session.kind != 'codex' || !local.contains(session.sessionKey)) {
-          continue;
-        }
+        if (session.kind != 'codex') continue;
+        // Codex 直接 chatroom_join 時 bridge 的 key 是 `codex-<thread>`
+        // （identity.py），經指派加入時 Hub 回的是裸 thread id；lock 檔名
+        // 一律是裸 thread id。routes 裡統一存裸 thread id。
+        final key = session.sessionKey;
+        final thread = key.startsWith(_codexKeyPrefix)
+            ? key.substring(_codexKeyPrefix.length)
+            : key;
+        if (!local.contains(thread)) continue;
         for (final room in session.rooms.where((r) => r.roomId == roomId)) {
           final threads = routes.putIfAbsent(
             room.displayName,
             () => <String>{},
           );
-          threads.add(session.sessionKey);
+          threads.add(thread);
         }
       }
       return routes;

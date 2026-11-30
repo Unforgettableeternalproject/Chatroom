@@ -211,20 +211,15 @@ def _resolve_codex_argv() -> list[str]:
 def _codex_thread_busy(thread: str) -> bool:
     """那個 Codex session 現在是不是正在處理一個 turn。
 
-    判準是 writer lock 檔存在與否——Codex 持有寫入鎖時才有這個檔，閒著等
-    輸入時沒有。注意它只回答「忙不忙」：**檔不存在同時涵蓋「閒著」與
-    「根本沒在跑」**，兩者分不開。這裡取這樣就夠了——沒在跑的話 queue 會
-    失敗，事件放回隊伍下一輪再試，不會丟。
+    目前沒有可用的 turn 忙碌訊號，一律回 False（不擋）。
+    ``~/.codex/thread-writer-locks/<thread>.lock`` 不能當這個訊號：2026-09-14
+    實機確認它是 Codex 進程啟動時建立、整個 session 期間都在，不是每個 turn
+    開關；拿它判忙會變成永遠忙、通知永遠送不出去。App 端
+    （codex_dispatcher.dart）同樣是沒有訊號就不擋。
+
+    保留這個函式作為日後接上真訊號的單一位置。
     """
-    if not thread:
-        return False
-    home = os.environ.get("CODEX_HOME") or os.path.join(
-        os.environ.get("USERPROFILE") or os.environ.get("HOME") or "", ".codex"
-    )
-    try:
-        return (Path(home) / "thread-writer-locks" / f"{thread}.lock").exists()
-    except OSError:
-        return False  # 掃不到就當它空著：延遲送達好過永遠不送
+    return False
 
 
 def _state_candidates(session_key: str) -> list[Path]:
@@ -405,10 +400,10 @@ class Watcher:
         # Codex 沒有 Monitor 那種自掛機制，只能反向推：事件經 codex queue
         # 注入其 session（前提：該 thread 已有至少一輪對話，否則 queue 讀不到）
         self.codex_argv = _resolve_codex_argv() if args.codex_thread else None
-        # Codex 正在處理一個 turn 時累積下來的事件。`codex queue` 的成功只
-        # 代表「接受入列」，CLI 沒有 replace/dedupe/cancel——在它忙的期間
-        # 逐則入列，結果是 turn 結束後逐筆倒灌，其中大半早已被它自己的 MCP
-        # 游標讀過。忙就累積，空下來一次送。
+        # 待送給 Codex 的事件。`codex queue` 的成功只代表「接受入列」，CLI
+        # 沒有 replace/dedupe/cancel，所以先累積、一次送出；送失敗的事件放回
+        # 這裡，下一輪重試。若 [_codex_thread_busy] 日後有真訊號，忙的期間
+        # 也會累積在這裡。
         self._codex_pending: list[dict[str, Any]] = []
         self._codex_pending_lock = threading.Lock()
 
@@ -930,8 +925,9 @@ class Watcher:
         """把事件排入 Codex session 的佇列（外部喚醒，2026-08-28 實測閒置 session
         會立即處理）。
 
-        它正在處理 turn 時只累積不送；lock 消失後由 [flush_codex_pending]
-        一次送出。App 端的 CodexDispatcher 是同一套時機。
+        事件先累積再由 [flush_codex_pending] 一次送出；送失敗會放回隊伍，
+        下一輪重試。目前沒有 turn 忙碌訊號（見 [_codex_thread_busy]），所以
+        累積後立即送。
         """
         with self._codex_pending_lock:
             self._codex_pending.append(event)
@@ -939,7 +935,7 @@ class Watcher:
             self.flush_codex_pending()
 
     def flush_codex_pending(self) -> None:
-        """Codex 空下來就把累積的事件一次送出。還在忙就下一輪再說。"""
+        """把累積的事件一次送出；[_codex_thread_busy] 判忙時留到下一輪。"""
         if not self.codex_argv:
             return
         if _codex_thread_busy(self.args.codex_thread):
@@ -993,8 +989,8 @@ class Watcher:
                 _log(f"指派輪詢暫時失敗，稍後重試：{exc.reason}")
             except Exception:  # 這條執行緒死掉會靜默失去所有指派通知
                 _log("指派輪詢發生未預期錯誤，稍後重試")
-            # 借同一個節奏把累積的 Codex 通知送出去：等的是同一件事
-            #（那個 thread 空下來），沒理由再開一條執行緒
+            # 借同一個節奏把送失敗而放回隊伍的 Codex 通知重送，
+            # 沒理由再開一條執行緒
             try:
                 self.flush_codex_pending()
             except Exception:

@@ -236,6 +236,34 @@ def test_codex_dispatch_queues_event_without_shell(fake_hub, tmp_path, monkeypat
     assert json.loads(message.removeprefix("[chatroom 通知] "))["preview"] == 'a"b & c'
 
 
+def test_codex_dispatch_sends_even_when_writer_lock_exists(
+    fake_hub, tmp_path, monkeypatch, capsys
+):
+    """writer lock 是 Codex 進程存活的標記（整個 session 都在），不是 turn 忙碌
+    訊號：lock 存在時仍要立即 queue，不能因此一直累積。"""
+    codex_home = tmp_path / "codex-home"
+    locks = codex_home / "thread-writer-locks"
+    locks.mkdir(parents=True)
+    (locks / "thread-uuid.lock").write_text("", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(watch, "_resolve_codex_argv", lambda: ["codex-bin"])
+    calls = []
+
+    class Done:
+        returncode = 0
+        stdout = "Queued message x"
+        stderr = ""
+
+    monkeypatch.setattr(watch.subprocess, "run",
+                        lambda argv, **kw: calls.append(argv) or Done())
+    w = make_watcher(fake_hub, tmp_path, monkeypatch, "--room", ROOM,
+                     "--codex-thread", "thread-uuid", "--all-messages")
+    w.dispatch_codex({"event": "message", "preview": "hi"})
+    assert len(calls) == 1
+    assert calls[0][:2] == ["codex-bin", "queue"]
+    assert w._codex_pending == []
+
+
 def test_codex_dispatch_failure_does_not_kill_watcher(fake_hub, tmp_path, monkeypatch, capsys):
     """queue 失敗（Codex 沒開等）只記 stderr，事件照樣輸出、watcher 續命。"""
     monkeypatch.setattr(watch, "_resolve_codex_argv", lambda: ["codex-bin"])
