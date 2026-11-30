@@ -1197,6 +1197,18 @@ def test_run_settings_deny_the_connectors_at_both_layers(tmp_path, work_repo):
     assert "mcp__chatroom__*" not in settings["permissions"]["deny"]
 
 
+def test_run_settings_disable_coauthored_by(tmp_path, work_repo):
+    """run 專用 settings 要關掉 commit 的 Co-Authored-By 署名尾註。"""
+    cfg = make_config(tmp_path, work_repo)
+    ex = _executor(cfg, _NullHub())
+    run_dir = cfg.runs_dir / "r-attr"
+    run_dir.mkdir(parents=True)
+    ex._write_run_files(run_dir, {"id": "r-attr"},
+                        cfg.workspace("ai-website").projects["JSAI-Web"])
+    settings = json.loads((run_dir / "settings.json").read_text("utf-8"))
+    assert settings["includeCoAuthoredBy"] is False
+
+
 # ── 全域 .claude.json 的 MCP 伺服器 ─────────────────────────────
 
 def _fake_global_config(tmp_path, monkeypatch, servers: dict | None,

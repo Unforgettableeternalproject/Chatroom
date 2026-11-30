@@ -96,6 +96,9 @@ room_id={{room_id}})` 把它們讀出來；檔案本體用
   每個 repo 只能待在它自己的允許分支上。
 - commit 訊息照 repo 的 `CLAUDE.md`；GPG 簽章卡住就把 staged 狀態留著、
   在卡裡寫清楚卡在哪，**不要**用 `--no-verify` 或 `--no-gpg-sign` 繞過。
+- commit 訊息不得帶 `Co-Authored-By` 或任何提及 Claude 的尾註。
+- commit 用單獨一條 `git commit -m "標題"`（要內文再加 `-m`）：不要接 `&&`
+  或 pipe，不要用 here-string。先 `cd` 進 repo 再下 git，不用 `git -C`。
 - 不 `git add -A`；commit 前看 `git diff --cached --name-only`，
   index 裡有別人的檔案就停下來問。
 - 不 push。
