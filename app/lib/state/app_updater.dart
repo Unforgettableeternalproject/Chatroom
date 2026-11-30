@@ -454,12 +454,8 @@ class AppUpdater {
     try {
       await Directory(target).create(recursive: true);
       final r = switch (_platform) {
-        AppPlatform.windows => await processRunner.run('powershell', [
-            '-NoProfile',
-            '-Command',
-            'Expand-Archive -LiteralPath "$zipPath" '
-                '-DestinationPath "$target" -Force',
-          ]),
+        AppPlatform.windows => await processRunner.run(
+            'powershell', windowsExpandArchiveArguments(zipPath, target)),
         AppPlatform.macos =>
           await processRunner.run('ditto', ['-x', '-k', zipPath, target]),
         AppPlatform.linux =>
