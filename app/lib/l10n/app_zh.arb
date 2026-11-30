@@ -439,6 +439,7 @@
   "notifyCodexDelivered": "已投递 {count} 则到 {thread}",
   "notifyCodexQueueFailed": "codex queue 失败（{thread}）",
   "notifyCodexWaiting": "等 Codex 空下来（{count} 则待补投）",
+  "notifyCodexRouteMissing": "找不到这个房的本机 Codex（{count} 则待补投）",
   "notifyCodexGaveUp": "逾时放弃：{sender} @ {names}",
   "errorInvalidToken": "API token 无效，请至设定检查",
   "errorParticipantHeaderMissing": "这个画面没有带上房间身分（程式问题，与 API token 无关）",

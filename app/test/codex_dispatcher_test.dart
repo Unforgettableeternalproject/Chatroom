@@ -815,6 +815,57 @@ void main() {
     expect(d.pendingCount, 0, reason: '送到了就不再留');
   });
 
+  test('Hub 回 codex-<uuid>、本機 lock 是 <uuid>——照樣投，--thread 是裸 uuid', () async {
+    // Codex 直接 chatroom_join（不經指派）時，bridge 產生的 key 帶 kind 前綴。
+    final d = make(
+      sessions: [session('codex-$threadA', 'Codex-Sol')],
+      live: {threadA},
+      activeThreads: <String>{},
+    );
+    await d.handle(batch([msg(1, content: '@Codex-Sol 在嗎')]));
+    expect(runs, hasLength(1), reason: '前綴只是 key 的寫法，thread 是同一個');
+    expect(target(runs.single), threadA);
+    expect(d.pendingCount, 0);
+  });
+
+  test('裸 key 與 codex- key 兩筆 session 都在房裡——同一個 thread 只投一次', () async {
+    final d = make(
+      sessions: [
+        session(threadA, 'Codex-Sol'),
+        session('codex-$threadA', 'Codex-Sol'),
+      ],
+      live: {threadA},
+      activeThreads: <String>{},
+    );
+    await d.handle(batch([msg(1, content: '@Codex-Sol 在嗎')]));
+    expect(runs, hasLength(1));
+    expect(target(runs.single), threadA);
+  });
+
+  test('只有 codex 才剝前綴；查不到路由時狀態講「找不到」而不是「等空下來」', () async {
+    final d = make(
+      sessions: [
+        AgentSession(
+          sessionKey: 'codex-$threadA',
+          kind: 'claude',
+          label: 'x',
+          status: 'active',
+          lastSeenAt: '',
+          rooms: const [
+            SessionRoom(roomId: 'r1', roomName: '設計討論', displayName: 'Codex-Sol'),
+          ],
+        ),
+      ],
+      live: {threadA},
+      activeThreads: <String>{},
+    );
+    await d.handle(batch([msg(1, content: '@Codex-Sol 在嗎')]));
+    expect(runs, isEmpty);
+    expect(d.pendingCount, 1);
+    expect(d.status.value.lastEvent, contains('找不到'));
+    expect(d.status.value.lastEvent, isNot(contains('空下來')));
+  });
+
   test('查得到本機 Codex 但沒 @ 到它——不重試，直接丟', () async {
     // 與上一條的分界：這是確定性的結果，留著只會佔位子到過期。
     final d = make();
