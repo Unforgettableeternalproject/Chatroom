@@ -842,9 +842,10 @@ class CodexDispatcher {
       final routes = <String, Set<String>>{};
       for (final session in sessions) {
         if (session.kind != 'codex') continue;
-        // Codex 直接 chatroom_join 時 bridge 的 key 是 `codex-<thread>`
-        // （identity.py），經指派加入時 Hub 回的是裸 thread id；lock 檔名
-        // 一律是裸 thread id。routes 裡統一存裸 thread id。
+        // bridge 對外的 key 是裸 thread id（取自 tool call 的 `_meta`，或經
+        // 指派加入時 Hub 回的 canonical key）；`codex-<thread>` 只會來自
+        // 環境變數備援（identity.py）。lock 檔名一律是裸 thread id，routes
+        // 裡統一存裸 thread id。
         final key = session.sessionKey;
         final thread = key.startsWith(_codexKeyPrefix)
             ? key.substring(_codexKeyPrefix.length)
