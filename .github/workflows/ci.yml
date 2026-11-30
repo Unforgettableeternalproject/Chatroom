@@ -69,6 +69,18 @@ jobs:
         working-directory: app
         run: flutter pub get
 
+      # pub get 會重生外掛註冊檔。受追蹤的檔案被它改動的話，Release 產物會
+      # 被標成 -dirty（build-app.py 的 commit_stamp），發版時才發現就太晚
+      - name: pub get 後 app/ 要乾淨
+        shell: bash
+        run: |
+          CHANGED=$(git status --porcelain -- app)
+          if [ -n "$CHANGED" ]; then
+            echo "$CHANGED"
+            git diff --stat -- app
+            exit 1
+          fi
+
       - name: analyze
         working-directory: app
         run: flutter analyze
@@ -155,6 +167,18 @@ jobs:
         working-directory: app
         run: flutter pub get
 
+      # pub get 會重生外掛註冊檔。受追蹤的檔案被它改動的話，Release 產物會
+      # 被標成 -dirty（build-app.py 的 commit_stamp），發版時才發現就太晚
+      - name: pub get 後 app/ 要乾淨
+        shell: bash
+        run: |
+          CHANGED=$(git status --porcelain -- app)
+          if [ -n "$CHANGED" ]; then
+            echo "$CHANGED"
+            git diff --stat -- app
+            exit 1
+          fi
+
       - name: build macos（debug）
         working-directory: app
         run: flutter build macos --debug
@@ -183,6 +207,18 @@ jobs:
       - name: pub get
         working-directory: app
         run: flutter pub get
+
+      # pub get 會重生外掛註冊檔。受追蹤的檔案被它改動的話，Release 產物會
+      # 被標成 -dirty（build-app.py 的 commit_stamp），發版時才發現就太晚
+      - name: pub get 後 app/ 要乾淨
+        shell: bash
+        run: |
+          CHANGED=$(git status --porcelain -- app)
+          if [ -n "$CHANGED" ]; then
+            echo "$CHANGED"
+            git diff --stat -- app
+            exit 1
+          fi
 
       # 用 release：產物上傳供實機（WSL 等）試跑，與發版資產同一種建置
       - name: build linux（release）

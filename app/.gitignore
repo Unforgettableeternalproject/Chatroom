@@ -55,6 +55,12 @@ test/**/failures/
 windows/flutter/generated_plugin_registrant.cc
 windows/flutter/generated_plugin_registrant.h
 windows/flutter/generated_plugins.cmake
+# Linux／macOS 的同一批。追蹤它們的話，pub get 在 Windows 寫回 LF 就讓
+# app/ 變髒，Release 產物被標成 -dirty（v1.2.9、v1.2.9-hotfix1）
+linux/flutter/generated_plugin_registrant.cc
+linux/flutter/generated_plugin_registrant.h
+linux/flutter/generated_plugins.cmake
+macos/Flutter/GeneratedPluginRegistrant.swift
 
 # gen-l10n 產物，flutter build 會自動產生
 lib/l10n/app_localizations*.dart

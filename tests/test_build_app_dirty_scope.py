@@ -98,3 +98,49 @@ def test_no_commit_means_no_stamp(build_app, monkeypatch):
     """抓不到 commit 時不要憑空生一個 `-dirty` 出來。"""
     _fake_git(build_app, monkeypatch, head="", dirty_for={"": " M x", "app": " M x"})
     assert build_app.commit_stamp() == ""
+
+
+class _ReachedBuild(Exception):
+    """走到 flutter build 那一步的記號。"""
+
+
+def _stub_main(build_app, monkeypatch):
+    def reached() -> str:
+        raise _ReachedBuild
+
+    monkeypatch.setattr(build_app, "running_app_pids", lambda: [])
+    monkeypatch.setattr(build_app, "app_version", lambda: "1.2.9")
+    monkeypatch.setattr(build_app, "flutter_cmd", reached)
+
+
+def test_release_build_refuses_a_dirty_tree(build_app, monkeypatch, capsys):
+    """發版建置遇到髒的 `app/` 要停下來，並列出是哪些檔案。
+
+    v1.2.9 與 v1.2.9-hotfix1 的 Windows／macOS 資產都帶著 `-dirty` 發出去，
+    當時只有一行警告，也看不出是哪個檔案髒。
+    """
+    _fake_git(
+        build_app, monkeypatch, head="84e9c38c334f",
+        dirty_for={"app": " M app/linux/flutter/generated_plugins.cmake"},
+    )
+    _stub_main(build_app, monkeypatch)
+    monkeypatch.setenv("CHATROOM_RELEASE_TAG", "v1.2.9-hotfix2")
+
+    assert build_app.main([]) == 1
+    err = capsys.readouterr().err
+    assert "app/linux/flutter/generated_plugins.cmake" in err
+    assert "v1.2.9-hotfix2" in err
+
+
+def test_local_build_still_proceeds_when_dirty(build_app, monkeypatch, capsys):
+    """本機 build 沒有 tag：照舊只警告，不擋開發中的建置。"""
+    _fake_git(
+        build_app, monkeypatch, head="84e9c38c334f",
+        dirty_for={"app": " M app/lib/main.dart"},
+    )
+    _stub_main(build_app, monkeypatch)
+    monkeypatch.delenv("CHATROOM_RELEASE_TAG", raising=False)
+
+    with pytest.raises(_ReachedBuild):
+        build_app.main([])
+    assert "app/lib/main.dart" in capsys.readouterr().err

@@ -213,9 +213,15 @@ def commit_stamp() -> str:
     commit = git("rev-parse", "--short=12", "HEAD")
     if not commit:
         return ""
-    if git("status", "--porcelain", "--", *DIRTY_SCOPE):
+    if dirty_paths():
         commit += "-dirty"
     return commit
+
+
+def dirty_paths() -> list[str]:
+    """`DIRTY_SCOPE` 內未提交的變更（porcelain 原樣，一行一筆）。"""
+    out = git("status", "--porcelain", "--", *DIRTY_SCOPE)
+    return [line for line in out.splitlines() if line.strip()]
 
 
 def package_app(platform: str, tag: str, dist: Path = DIST) -> Path:
@@ -306,6 +312,13 @@ def main(argv: list[str] = ()) -> int:
     elif commit.endswith("-dirty"):
         print(f"⚠️ {'/'.join(DIRTY_SCOPE)} 有未提交的變更——"
               f"這份產物對不回任何一個 commit（{commit}）。", file=sys.stderr)
+        for line in dirty_paths():
+            print(f"    {line}", file=sys.stderr)
+        if tag:
+            # 發版產物帶 -dirty 會對不上 Release 的 commit，App 內自動更新
+            # 也因此失效。寧可這一步紅掉，不要發出去才發現
+            print(f"✕ {tag} 是發版建置，不接受 -dirty 的產物。", file=sys.stderr)
+            return 1
 
     built_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     # Release 流程帶進來的 tag；本機 build 沒設就是 0
