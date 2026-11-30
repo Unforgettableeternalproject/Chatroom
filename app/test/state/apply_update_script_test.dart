@@ -252,8 +252,42 @@ void main() {
           sha256: digest,
         );
 
+    /// 失敗時把環境與解壓結果印出來。這則測試在 CI 的 Windows runner 上只回
+    /// `incomplete`，看不出缺了什麼。
+    Future<void> dumpDiagnostics() async {
+      final probe = join(temp.path, ['diag']);
+      final r = await Process.run('powershell', [
+        '-NoProfile',
+        '-Command',
+        r'$ErrorActionPreference="Continue"; '
+            r'"PS=" + $PSVersionTable.PSVersion; "CLR=" + [Environment]::Version; '
+            r'"OS=" + [Environment]::OSVersion.Version; '
+            'Add-Type -AssemblyName System.IO.Compression.FileSystem; '
+            '"--- zip entries"; '
+            '\$z=[IO.Compression.ZipFile]::OpenRead("$zip"); '
+            r'$z.Entries | ForEach-Object { $_.FullName + " (" + $_.Length + ")" }; $z.Dispose(); '
+            '"--- staged source"; '
+            'Get-ChildItem -Recurse -Force "$stagedDir" | ForEach-Object FullName; '
+            '"--- expand"; '
+            'Expand-Archive -LiteralPath "$zip" -DestinationPath "$probe" -Force; '
+            r'"exit=" + $LASTEXITCODE + " ok=" + $?; '
+            'Get-ChildItem -Recurse -Force "$probe" | ForEach-Object FullName; '
+            '"--- update root"; '
+            'Get-ChildItem -Recurse -Force "${join(temp.path, ['root dir'])}" '
+            '-ErrorAction SilentlyContinue | ForEach-Object FullName',
+      ]);
+      // ignore: avoid_print
+      print('[diag] exit=${r.exitCode}\n${r.stdout}\n[diag stderr]\n${r.stderr}');
+    }
+
     test('雜湊相符：解出來的就是 zip 裡的東西', () async {
-      final package = await updater().download(release(sha256));
+      late final AppUpdatePackage package;
+      try {
+        package = await updater().download(release(sha256));
+      } on AppUpdateError {
+        await dumpDiagnostics();
+        rethrow;
+      }
 
       expect(snapshot(package.stagedDir), {
         'Chatroom.exe': 'new exe',
