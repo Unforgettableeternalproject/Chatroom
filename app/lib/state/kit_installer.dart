@@ -252,6 +252,24 @@ class DioKitHttpClient implements KitHttpClient {
       _dio.download(url, savePath, onReceiveProgress: onProgress);
 }
 
+/// Windows 解 zip 的 `powershell` 參數。
+///
+/// 先把 `PSModulePath` 收回 Windows PowerShell 5.1 自己的 `$PSHOME\Modules`，
+/// 再設 `$ErrorActionPreference = 'Stop'`：
+/// - 從 pwsh 7 啟動時，子進程繼承到 PS7 的 `PSModulePath`，5.1 會載到
+///   PS7 目錄下的 `Microsoft.PowerShell.Archive`；CI 上它呼叫 .NET Framework
+///   沒有的三參數 `ExtractToDirectory`，只報 non-terminating 錯誤、什麼都沒解、
+///   結束碼 0。
+/// - `Stop` 讓任何解壓錯誤變成非零結束碼，由呼叫端歸類成 extract 失敗。
+List<String> windowsExpandArchiveArguments(String zipPath, String target) => [
+      '-NoProfile',
+      '-Command',
+      '\$ErrorActionPreference = \'Stop\'; '
+          '\$env:PSModulePath = "\$PSHOME\\Modules"; '
+          'Expand-Archive -LiteralPath "$zipPath" '
+          '-DestinationPath "$target" -Force',
+    ];
+
 /// 子進程。測試換成 fake。
 abstract class KitProcessRunner {
   Future<ProcessResult> run(
@@ -281,8 +299,10 @@ class SystemKitProcessRunner implements KitProcessRunner {
         // ⚠️ encoding 一定要設：不設的話 Windows 上拿回來的是被系統碼頁
         // 解讀過的位元組，安裝器講的每一句中文都變成亂碼——而它的輸出
         // 正是「到底成功了沒」的唯一來源。
-        stdoutEncoding: utf8,
-        stderrEncoding: utf8,
+        // allowMalformed：本機化的 PowerShell 錯誤訊息不一定是合法 UTF-8，
+        // 嚴格解碼會丟 FormatException 蓋掉真正的錯誤內容
+        stdoutEncoding: const Utf8Codec(allowMalformed: true),
+        stderrEncoding: const Utf8Codec(allowMalformed: true),
       );
 }
 
@@ -643,12 +663,8 @@ class KitInstaller {
       final r = _platform.isPosix
           ? await processRunner.run(python.executable,
               python.argsFor(['-c', kZipExtractScript, zipPath, target.path]))
-          : await processRunner.run('powershell', [
-              '-NoProfile',
-              '-Command',
-              'Expand-Archive -LiteralPath "$zipPath" '
-                  '-DestinationPath "${target.path}" -Force',
-            ]);
+          : await processRunner.run('powershell',
+              windowsExpandArchiveArguments(zipPath, target.path));
       if (r.exitCode != 0) {
         throw KitInstallError(
             KitInstallFailure.extract, '${r.stderr}'.trim());
