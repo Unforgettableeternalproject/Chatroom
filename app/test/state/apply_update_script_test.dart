@@ -1,6 +1,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:chatroom_app/state/app_updater.dart';
@@ -225,7 +226,9 @@ void main() {
       final packed = await Process.run('powershell', [
         '-NoProfile',
         '-Command',
-        'Compress-Archive -Path "$stagedDir\\*" -DestinationPath "$zip"',
+        // 與被測碼同理：不讓繼承來的 PSModulePath 影響測試的準備步驟
+        '\$env:PSModulePath = "\$PSHOME\\Modules"; '
+            'Compress-Archive -Path "$stagedDir\\*" -DestinationPath "$zip"',
       ]);
       expect(packed.exitCode, 0, reason: '${packed.stderr}');
       final hashed =
@@ -263,6 +266,87 @@ void main() {
       expect(snapshot(appDir), oldFiles);
     }, skip: skip);
 
+    test('🔴 繼承來的 PSModulePath 排了別份 Archive 模組：照樣解得出來', () async {
+      // 5.1 繼承到 PS7 的 PSModulePath 時，會載到 PS7 那份用了 .NET
+      // Framework 沒有的 overload 的模組，Expand-Archive 只報 non-terminating
+      // 錯誤、什麼都沒解、結束碼 0。這裡用同名的假模組重現同一個形狀。
+      final fake = join(temp.path, ['fake modules']);
+      write(
+          fake,
+          ['Microsoft.PowerShell.Archive', 'Microsoft.PowerShell.Archive.psm1'],
+          "function Expand-Archive { Write-Error 'fake archive module' }\r\n"
+          'Export-ModuleMember -Function Expand-Archive\r\n');
+      final polluted = AppUpdater(
+        http: _CopyHttp(zip),
+        processRunner: _PsModulePathRunner(fake),
+        updateRoot: join(temp.path, ['root dir']),
+        installDir: appDir,
+      );
+
+      final package = await polluted.download(release(sha256));
+
+      expect(snapshot(package.stagedDir), {
+        'Chatroom.exe': 'new exe',
+        r'data\app.so': 'new so',
+        'new-only.txt': 'new',
+      });
+    }, skip: skip);
+
+    test('壞掉的 zip：extract 失敗並帶 stderr，不是 incomplete', () async {
+      final bad = join(temp.path, ['bad.zip']);
+      File(bad).writeAsStringSync('not a zip');
+      final bytes = File(bad).readAsBytesSync();
+      final digest = await _sha256Of(bad);
+      final u = AppUpdater(
+        http: _CopyHttp(bad),
+        processRunner: const SystemKitProcessRunner(),
+        updateRoot: join(temp.path, ['root dir']),
+        installDir: appDir,
+      );
+
+      await expectLater(
+        u.download(AppRelease(
+          tag: 'v9.9.9',
+          assetName: 'chatroom-app-v9.9.9-windows-x64.zip',
+          downloadUrl: 'https://example.invalid/app.zip',
+          size: bytes.length,
+          sha256: digest,
+        )),
+        throwsA(isA<AppUpdateError>()
+            .having((e) => e.reason, 'reason', AppUpdateFailure.extract)
+            .having((e) => e.detail, 'detail', isNotEmpty)),
+      );
+    }, skip: skip);
+
+    test('🔴 kit 安裝共用的解壓參數：PSModulePath 被汙染也解得出來、壞 zip 回非零',
+        () async {
+      final fake = join(temp.path, ['fake modules']);
+      write(
+          fake,
+          ['Microsoft.PowerShell.Archive', 'Microsoft.PowerShell.Archive.psm1'],
+          "function Expand-Archive { Write-Error 'fake archive module' }\r\n"
+          'Export-ModuleMember -Function Expand-Archive\r\n');
+      final runner = _PsModulePathRunner(fake);
+      final dest = join(temp.path, ['kit out']);
+      Directory(dest).createSync(recursive: true);
+
+      final ok = await runner.run(
+          'powershell', windowsExpandArchiveArguments(zip, dest));
+      expect(ok.exitCode, 0, reason: '${ok.stderr}');
+      expect(snapshot(dest), {
+        'Chatroom.exe': 'new exe',
+        r'data\app.so': 'new so',
+        'new-only.txt': 'new',
+      });
+
+      final bad = join(temp.path, ['bad.zip']);
+      File(bad).writeAsStringSync('not a zip');
+      final fail = await runner.run(
+          'powershell', windowsExpandArchiveArguments(bad, dest));
+      expect(fail.exitCode, isNot(0));
+      expect('${fail.stderr}', isNotEmpty);
+    }, skip: skip);
+
     test('雜湊不符：failed，安裝目錄沒動', () async {
       await expectLater(
         updater().download(release('0' * 64)),
@@ -288,4 +372,35 @@ class _CopyHttp implements KitHttpClient {
       {void Function(int received, int total)? onProgress}) async {
     await File(source).copy(savePath);
   }
+}
+
+/// 子進程的 `PSModulePath` 前面多排一個目錄，模擬從 pwsh 7 啟動而繼承來的環境。
+class _PsModulePathRunner implements KitProcessRunner {
+  _PsModulePathRunner(this.first);
+
+  final String first;
+
+  @override
+  Future<ProcessResult> run(String executable, List<String> arguments,
+      {String? workingDirectory}) {
+    final inherited = Platform.environment['PSModulePath'] ?? '';
+    return Process.run(
+      executable,
+      arguments,
+      workingDirectory: workingDirectory,
+      environment: {'PSModulePath': '$first;$inherited'},
+      runInShell: true,
+      stdoutEncoding: const Utf8Codec(allowMalformed: true),
+      stderrEncoding: const Utf8Codec(allowMalformed: true),
+    );
+  }
+}
+
+Future<String> _sha256Of(String path) async {
+  final r = await Process.run('certutil', ['-hashfile', path, 'SHA256']);
+  return RegExp(r'^[0-9a-fA-F ]{64,}$', multiLine: true)
+      .firstMatch('${r.stdout}')!
+      .group(0)!
+      .replaceAll(' ', '')
+      .toLowerCase();
 }

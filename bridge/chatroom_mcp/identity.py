@@ -26,10 +26,34 @@ def agent_kind() -> str:
 # 想加一個變數就得先決定它屬於哪個 kind，沒有「順便也看一下別人的」這種寫法。
 _PLATFORM_SESSION_VARS: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": (("claude", "CLAUDE_CODE_SESSION_ID"),),
-    # thread id 優先：App 的 dispatcher 掃的 writer lock 用的是它，兩邊必須
-    # 對齊，否則指派路由不到（G1 的實際病灶）
+    # 備援：Codex 0.167.2 實測拉起的 MCP 子進程環境沒有任何 CODEX_* 變數
+    # （CODEX_THREAD_ID 只注入 shell 工具）。thread id 的實際管道是 tool call
+    # 的 `_meta`，見 codex_thread_id_from_meta
     "codex": (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID")),
 }
+
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def codex_thread_id_from_meta(meta: object) -> str | None:
+    """從 Codex tool call 的 ``params._meta`` 取 thread id（裸 UUID）。
+
+    實測（Codex 0.167.2 的 `codex exec`）：每次 `tools/call` 的 `_meta` 帶
+    ``threadId``，以及 ``x-codex-turn-metadata.thread_id``；`initialize` 與
+    `tools/list` 沒有。0.172.0 為讀碼確認（`MCP_TOOL_THREAD_ID_META_KEY`），
+    未實測。優先 ``threadId``，次選 turn-metadata；非 UUID 形狀一律不採用。
+    **呼叫端負責只在 kind 為 codex 時呼叫**——這裡不判 kind。
+    """
+    if not isinstance(meta, dict):
+        return None
+    turn = meta.get("x-codex-turn-metadata")
+    candidates = (meta.get("threadId"), turn.get("thread_id") if isinstance(turn, dict) else None)
+    for value in candidates:
+        if isinstance(value, str) and _UUID_RE.match(value):
+            return value
+    return None
 
 
 def session_key(kind: str | None = None) -> str:
@@ -43,8 +67,10 @@ def session_key(kind: str | None = None) -> str:
 
        - Claude Code 把 ``CLAUDE_CODE_SESSION_ID`` 傳進 MCP 進程環境
          （2026-08-28 實測）
-       - Codex 提供 ``CODEX_THREAD_ID``（與 App 掃到的 writer lock 同值），
-         ``CODEX_SESSION_ID`` 作為次選（2026-08-31 在 Codex 實例上實證）
+       - Codex：``CODEX_THREAD_ID``／``CODEX_SESSION_ID`` 只當備援。實測
+         Codex 0.167.2 拉起的 MCP 子進程環境沒有它們；thread id 來自 tool
+         call 的 ``_meta``（server.py 讀取，且對外用裸 UUID、不加前綴，
+         與 App 掃到的 writer lock 同值）。見 codex_thread_id_from_meta
 
        以它當識別符，同一個 session 重連時身分與游標延續，新 session 天然
        是新 participant。

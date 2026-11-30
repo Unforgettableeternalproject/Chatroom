@@ -3147,6 +3147,11 @@ class RunExecutor:
         denied_tools = disallowed_tools(self.cfg.allowed_mcp_servers,
                                         self.cfg.extra_allowed_tools)
         settings = {
+            # 關掉 commit 的 `Co-Authored-By` 署名尾註：它與使用者「commit 不得
+            # 提及 Claude」的規則不符。另外觀察到歷史上被 auto 模式分類器擋下
+            # 的 commit 都帶這條尾註，但因果未證實（與多段 `-m`、here-string
+            # 的寫法高度重疊）
+            "includeCoAuthoredBy": False,
             # 跟著登入進來的 claude.ai 連接器：預設拒絕。
             # `deniedMcpServers` 讓它們連載入都不載入，`permissions.deny`
             # 是萬一伺服器仍然到齊時的第二道。見 KNOWN_CLAUDE_AI_SERVERS

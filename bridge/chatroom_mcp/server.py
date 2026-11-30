@@ -73,13 +73,52 @@ def _session_key() -> str:
 SESSION_KEY = _session_key()
 
 
+# Codex 的 thread id，取自第一個帶它的 tool call 的 `_meta`；一旦取得就固定。
+# 一個 MCP 進程是否會被多個 thread 共用**尚未驗證**，所以保守處理：之後出現
+# 不同的 threadId 不切換身分，只記 log
+_codex_thread_key: str | None = None
+_codex_thread_conflict_logged: set[str] = set()
+
+
+def _note_codex_thread(meta: Any) -> None:
+    """kind 為 codex 時，從 tool call 的 `_meta` 記下 thread id。其他 kind 完全不看。"""
+    global _codex_thread_key
+    if AGENT_KIND != "codex":
+        return
+    thread_id = identity.codex_thread_id_from_meta(meta)
+    if not thread_id:
+        return
+    if _codex_thread_key is None:
+        _codex_thread_key = thread_id
+    elif thread_id != _codex_thread_key and thread_id not in _codex_thread_conflict_logged:
+        _codex_thread_conflict_logged.add(thread_id)
+        print(
+            f"[chatroom-mcp] tool call 帶了不同的 Codex thread id（{thread_id}），"
+            f"身分維持 {_codex_thread_key}。",
+            file=sys.stderr,
+        )
+
+
 def _state_filename(session_key: str) -> str:
     """session_key → 安全的 state 檔名。見 identity.state_filename。"""
     return identity.state_filename(session_key)
 
 # version 要帶進交握：`initialize` 是 client 在呼叫任何工具之前唯一問得到
 # 版本的地方，空著等於逼所有人去猜自己在跑哪一版（09/05 就繞過這一圈）
-mcp = MCPServer("chatroom", version=handshake_version())
+class _BridgeServer(MCPServer):
+    """在所有 tool call 的共用進入點先讀 ``_meta``，再交給框架。
+
+    Codex 的 thread id 只出現在 `tools/call` 的 `params._meta`（見
+    identity.codex_thread_id_from_meta），所以要在任何工具函式執行前攔下，
+    之後 `_my_session_key()` 才答得出身分。
+    """
+
+    async def _handle_call_tool(self, ctx, params):
+        _note_codex_thread(getattr(ctx, "meta", None) or getattr(params, "meta", None))
+        return await super()._handle_call_tool(ctx, params)
+
+
+mcp = _BridgeServer("chatroom", version=handshake_version())
 
 # 每一支工具的描述尾端都掛這一行。
 #
@@ -134,7 +173,13 @@ def state() -> BridgeState:
             # 用 resolve_ 而不是直接組檔名——身分可能存在一個以**舊 key**
             # 命名的檔案裡（Hub 改寫過 canonical key 之後），照檔名找會讓
             # 重啟後的 bridge 以為自己從來沒加入過任何房間
-            _state = BridgeState(identity.resolve_state_path(SESSION_KEY))
+            # 已知 Codex thread id 時以它定位：同一 thread 的 MCP 進程重啟後
+            # 找得回身分與游標。resolve_ 找不到以它命名的檔時會掃內容自報 key，
+            # 既有以隨機 key 命名的 state 檔不會失聯。顯式 key 不受影響
+            seed = SESSION_KEY
+            if _codex_thread_key and not os.environ.get("CHATROOM_SESSION_KEY"):
+                seed = _codex_thread_key
+            _state = BridgeState(identity.resolve_state_path(seed))
     return _state
 
 
@@ -157,11 +202,20 @@ def _my_session_key() -> str:
     （例如 Codex thread id）為準並回傳 canonical session_key，bridge 記在
     state 裡。從那一刻起，「別人要指派給我時該用哪把 key」的答案就是它。
 
+    優先序：state 內 Hub 回的 canonical key ＞（未顯式設定 key 時）Codex 的
+    thread id（取自 tool call 的 `_meta`，裸 UUID）＞ 啟動時算的 ``SESSION_KEY``。
+
     報錯 key 的後果是靜默的：對方照著指派，Hub 收下，而沒有任何 watcher
     在輪詢那把 key——指派永遠不會被領走，兩邊都不會收到錯誤
     （2026-08-29 實測）。
     """
-    return state().session_key("") or SESSION_KEY
+    canonical = state().session_key("")
+    if canonical:
+        return canonical
+    # 顯式 CHATROOM_SESSION_KEY 是固定人格，不被 thread id 蓋掉
+    if _codex_thread_key and not os.environ.get("CHATROOM_SESSION_KEY"):
+        return _codex_thread_key
+    return SESSION_KEY
 
 
 # 執行器給 run 子進程的 session_key 前綴（Hub 側 `_RUN_SESSION_PREFIX`，

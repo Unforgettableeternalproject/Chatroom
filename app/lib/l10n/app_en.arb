@@ -438,6 +438,7 @@
   "notifyCodexDelivered": "Delivered {count} to {thread}",
   "notifyCodexQueueFailed": "codex queue failed ({thread})",
   "notifyCodexWaiting": "Waiting for Codex ({count} pending)",
+  "notifyCodexRouteMissing": "No local Codex found for this room ({count} pending)",
   "notifyCodexGaveUp": "Gave up after timeout: {sender} @ {names}",
   "errorInvalidToken": "Invalid API token, check it in Settings",
   "errorParticipantHeaderMissing": "This screen did not send a room identity (a bug, unrelated to the API token)",
