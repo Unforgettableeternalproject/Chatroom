@@ -129,6 +129,14 @@ class GuardContext:
     # `<根>/.claude/skills/` 這條唯讀例外：repo_roots 之外，skill 常放在
     # cwd 的上一層。留空＝只有 repo_roots 底下的 skills 放行
     skill_dirs: list[Path] = field(default_factory=list)
+    # hook 事件帶來的 cwd：官方文件定義為「呼叫當下」的工作目錄，會隨 Claude
+    # 執行的 `cd` 移動。**只用來解析 `.claude/skills` 例外裡的相對路徑**；
+    # 寫入範圍與 repo 判斷仍用固定的 `cwd`，事件 cwd 不能放寬它們。
+    # 執行期欄位，不進 guard.json
+    event_cwd: Path | None = None
+    # False＝hook 沒拿到可用的事件 cwd：shell 現在在哪不明，相對路徑一律不
+    # 當 skills 例外的候選（只認絕對路徑）。直接呼叫 guard 的測試預設 True
+    shell_cwd_known: bool = True
 
     @classmethod
     def from_dict(cls, raw: dict) -> "GuardContext":
@@ -181,15 +189,17 @@ def _deny_wrapper() -> Decision:
     return _deny("process_wrapper", WRAPPER_REASON)
 
 
-def split_commands(command: str) -> list[str]:
-    """把一行指令切成數個子指令。
+# 前後都是這些運算子時，兩段是「依序、都會執行」的關係（`cd X && cmd`、
+# `cd X; cmd`）。`||`、`|`、`&` 的 cd 在子 shell 或條件之下，追不準
+_SAFE_CHAIN_OPS = {"", "&&", ";", "\n"}
 
-    ``;`` ``&&`` ``||`` ``|`` 與換行都是分隔符——只看第一個 token 的話，
-    ``echo hi && git push`` 會整句放行。引號內的分隔符不切。
-    """
-    parts: list[str] = []
+
+def _split_ops(command: str) -> list[tuple[str, str]]:
+    """切成 ``(子指令, 它前面的運算子)``。第一段的運算子是空字串。"""
+    parts: list[tuple[str, str]] = []
     buf: list[str] = []
     quote = ""
+    pending = ""
     i = 0
     while i < len(command):
         ch = command[i]
@@ -207,16 +217,35 @@ def split_commands(command: str) -> list[str]:
         if ch in ";\n|&`":
             nxt = command[i + 1] if i + 1 < len(command) else ""
             if ch in "|&" and nxt == ch:
+                op = ch * 2
                 i += 2
             else:
+                op = ch
                 i += 1
-            parts.append("".join(buf))
+            text = "".join(buf).strip()
+            if text:
+                parts.append((text, pending))
+                pending = op
+            elif op not in _SAFE_CHAIN_OPS or pending in _SAFE_CHAIN_OPS:
+                # 空段不吃掉較不安全的運算子（`cd X ||\n cmd`）
+                pending = op
             buf = []
             continue
         buf.append(ch)
         i += 1
-    parts.append("".join(buf))
-    return [p.strip() for p in parts if p.strip()]
+    text = "".join(buf).strip()
+    if text:
+        parts.append((text, pending))
+    return parts
+
+
+def split_commands(command: str) -> list[str]:
+    """把一行指令切成數個子指令。
+
+    ``;`` ``&&`` ``||`` ``|`` 與換行都是分隔符——只看第一個 token 的話，
+    ``echo hi && git push`` 會整句放行。引號內的分隔符不切。
+    """
+    return [seg for seg, _ in _split_ops(command)]
 
 
 def tokenize(segment: str) -> list[str]:
@@ -366,9 +395,11 @@ def _protected_hit(resolved: Path, ctx: GuardContext) -> bool:
 # 是 `<允許根目錄>/.claude/skills/...`；寫入型工具一律不套用這條。
 SKILLS_READ_NOTE = (
     "例外：允許根目錄（這個專案的 repo 與設定的 skill 目錄）底下的 "
-    ".claude/skills/ 可以讀取與執行（唯讀；從那裡跑 skill 附帶的工具請用不含 "
-    "`..` 的路徑，相對路徑前面不要先 cd）。其餘 .claude（settings、hooks）、"
-    "家目錄的 ~/.claude、執行器自己的目錄，以及 .ssh、.gnupg 一律不能動。")
+    ".claude/skills/ 可以讀取與執行（唯讀）。相對路徑可以搭配前面的 `cd <字面"
+    "路徑> &&`；cd 目標含變數、~、萬用字元、無法判定，或指令含括號／子 shell／"
+    "pushd 時，請改用絕對路徑，或把 cd 與指令寫在同一行。其餘 .claude"
+    "（settings、hooks）、家目錄的 ~/.claude、執行器自己的目錄，以及 .ssh、"
+    ".gnupg 一律不能動。")
 
 # 這些指令會改動檔案：skills 底下的路徑出現在它們的參數裡就不算「唯讀引用」
 _MUTATING_HEADS = {
@@ -382,6 +413,8 @@ _MUTATING_HEADS = {
 _CD_HEADS = {"cd", "chdir", "sl", "set-location", "pushd", "popd",
              "push-location", "pop-location"}
 _REDIRECT_RE = re.compile(r"^\d*>>?$")
+_GROUPING_RE = re.compile(r"[(){}]")
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
 _MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 
 
@@ -438,17 +471,53 @@ def _normalize_token_path(raw: str) -> str | None:
     return text
 
 
+def shell_base(ctx: GuardContext) -> Path | None:
+    """相對路徑在 shell 裡實際解析的基準；不明回 None。"""
+    if not ctx.shell_cwd_known:
+        return None
+    return ctx.event_cwd or ctx.cwd
+
+
+def apply_event_cwd(ctx: GuardContext, raw: object) -> None:
+    """把 hook 事件的 ``cwd`` 記進 ctx；不是可用的絕對路徑就標成「不明」。"""
+    ctx.event_cwd = None
+    ctx.shell_cwd_known = False
+    text = _normalize_token_path(raw) if isinstance(raw, str) else None
+    if text is None:
+        return
+    path = Path(text)
+    if not path.is_absolute():
+        return
+    try:
+        ctx.event_cwd = path.resolve()
+    except OSError:  # pragma: no cover
+        return
+    ctx.shell_cwd_known = True
+
+
+def _resolve_from(text: str, base: Path | None) -> Path | None:
+    path = Path(text)
+    if not path.is_absolute():
+        if base is None:
+            return None
+        path = base / path
+    try:
+        return path.resolve()
+    except OSError:  # pragma: no cover
+        return None
+
+
 def skills_read_allowed(raw: str, ctx: GuardContext, *,
-                        relative_ok: bool = True) -> bool:
+                        base: Path | None) -> bool:
     """這個路徑是不是「允許根目錄底下的 `.claude/skills/`」（唯讀例外）。
 
-    一律先正規化再判斷：相對路徑以 run 的 cwd 解析、``..`` 與符號連結由
+    一律先正規化再判斷：相對路徑以 ``base`` 解析、``..`` 與符號連結由
     ``resolve()`` 解開、大小寫以平台規則比對，所以 ``.claude/skills/../x``、
     ``.CLAUDE/Skills`` 這類寫法看的是它實際落在哪裡。含萬用字元的路徑只看
     第一個萬用字元**之前**的前綴，萬用字元之後不能再有 ``..``。
 
-    ``relative_ok=False``：呼叫端無法確定相對路徑相對於哪個目錄（指令裡先
-    ``cd`` 過）。這時只認絕對路徑，寧可拒絕。
+    ``base`` 是相對路徑在 shell 裡實際的基準（hook 事件的 cwd，再套上指令
+    裡 ``cd <字面路徑>`` 的追蹤結果）；``None``＝不明，這時只認絕對路徑。
     """
     text = _normalize_token_path(raw)
     if text is None:
@@ -466,9 +535,7 @@ def skills_read_allowed(raw: str, ctx: GuardContext, *,
     prefix = "/".join(prefix_parts)
     if not prefix:
         return False
-    if not relative_ok and not Path(prefix).is_absolute():
-        return False
-    resolved = _resolve(prefix, ctx)
+    resolved = _resolve_from(prefix, base)
     if resolved is None:
         return False
     sensitive = _sensitive_dir_set()
@@ -484,6 +551,57 @@ def skills_read_allowed(raw: str, ctx: GuardContext, *,
             continue
         return True
     return False
+
+
+def _resolved_sensitive(tok: str, ctx: GuardContext,
+                        base: Path | None) -> set[str]:
+    """token 實際解析後（套用 cd 追蹤出的 ``base``）碰到的敏感目錄名。
+
+    補詞法比對的洞：``cd <skills>/x && cat ../../settings.json`` 的 token 裡
+    沒有 ``.claude``，但它實際指到 ``.claude/settings.json``。允許根目錄本身
+    路徑裡的名字（例如 repo 放在 ``.claude/worktrees`` 底下）不算。
+    """
+    text = _normalize_token_path(tok)
+    if text is None or text.startswith("-"):
+        return set()
+    prefix_parts: list[str] = []
+    for seg in text.split("/"):
+        if any(ch in seg for ch in "*?["):
+            break
+        prefix_parts.append(seg)
+    prefix = "/".join(prefix_parts)
+    if not prefix:
+        return set()
+    resolved = _resolve_from(prefix, base)
+    if resolved is None:
+        return set()
+    sensitive = _sensitive_dir_set()
+    own: set[str] = set()
+    for root in _skills_read_roots(ctx):
+        own |= {s.lower() for s in root.parts}
+    return ({s.lower() for s in resolved.parts} & sensitive) - own
+
+
+def _cd_target(tokens: list[str], base: Path | None) -> Path | None:
+    """``cd <字面路徑>`` 之後 shell 的工作目錄；不是可靠的字面路徑回 None。
+
+    目標必須是一個不含變數、指令替換、萬用字元、``~`` 的路徑（可有引號、
+    Git Bash 的 ``/c/`` 寫法、相對於 ``base`` 的相對路徑），而且實際是存在
+    的目錄（``cd X; cmd`` 在 X 不存在時 cd 會失敗、工作目錄不變）。
+    """
+    args = list(tokens[1:])
+    if args and _unquote(args[0]).lower() in ("-path", "-literalpath", "/d"):
+        args = args[1:]
+    if len(args) != 1:
+        return None
+    text = _normalize_token_path(args[0])
+    if (text is None or text.startswith("-")
+            or any(ch in text for ch in "*?[](){}")):
+        return None
+    resolved = _resolve_from(text, base)
+    if resolved is None or not resolved.is_dir():
+        return None
+    return resolved
 
 
 def check_path(raw_path: str, ctx: GuardContext) -> Decision:
@@ -551,7 +669,7 @@ def check_read_path(raw_path: str, ctx: GuardContext) -> Decision:
         if low == ".claude" and not claude_seen:
             claude_seen = True
             if skills_ok is None:
-                skills_ok = skills_read_allowed(raw, ctx)
+                skills_ok = skills_read_allowed(raw, ctx, base=shell_base(ctx))
             if skills_ok:
                 continue  # 只放行第一個 .claude；第二個以後照擋
         return _deny("read_sensitive_dir",
@@ -837,7 +955,7 @@ def _check_network(tokens: list[str], segment: str,
 # ── 進程包裝 ────────────────────────────────────────────────────
 
 def _script_decision(raw: str, ctx: GuardContext,
-                     cwd_known: bool = True) -> Decision:
+                     base: Path | None = None) -> Decision:
     if _within_cwd(raw, ctx):
         return ALLOW
     resolved = _resolve(raw, ctx)
@@ -845,7 +963,7 @@ def _script_decision(raw: str, ctx: GuardContext,
         return ALLOW
     # skill 附帶的腳本（`<skill 目錄>/.claude/skills/...`）：skill 目錄在 repo
     # 之外時（cwd 是子 repo、skill 在上一層）也要跑得起來
-    if skills_read_allowed(raw, ctx, relative_ok=cwd_known):
+    if skills_read_allowed(raw, ctx, base=base):
         return ALLOW
     return _deny("script_outside_cwd",
                  "直譯器只能跑這個專案的 repo 以內的腳本。這些 repo 以外的"
@@ -859,7 +977,7 @@ def _short_flag_has(tok: str, letter: str) -> bool:
 
 
 def _check_interpreter(head: str, args: list[str], ctx: GuardContext,
-                       cwd_known: bool = True) -> Decision:
+                       base: Path | None = None) -> Decision:
     """直譯器：``-c``／``-e`` 這類旗標＝「下面那串字是程式碼」，一律擋。
 
     允許的形狀只有兩個：``python -m pytest``（跑測試）與跑一個 cwd 以內的
@@ -877,7 +995,7 @@ def _check_interpreter(head: str, args: list[str], ctx: GuardContext,
                 return ALLOW
             if tok.startswith("-"):
                 continue
-            return _script_decision(tok, ctx, cwd_known)
+            return _script_decision(tok, ctx, base)
         return ALLOW
     flags = EVAL_FLAGS.get(head, set())
     for tok in args:
@@ -886,12 +1004,12 @@ def _check_interpreter(head: str, args: list[str], ctx: GuardContext,
             return _deny_wrapper()
         if tok.startswith("-"):
             continue
-        return _script_decision(tok, ctx, cwd_known)
+        return _script_decision(tok, ctx, base)
     return ALLOW
 
 
 def _check_wrapper(head: str, tokens: list[str], ctx: GuardContext,
-                   cwd_known: bool = True) -> Decision:
+                   base: Path | None = None) -> Decision:
     """殼層／直譯器包裝（審查 09/16 Critical）。
 
     🚨 ``cmd /c git push`` 的第一個 token 是 ``cmd``：所有「看子命令」的規則
@@ -918,7 +1036,7 @@ def _check_wrapper(head: str, tokens: list[str], ctx: GuardContext,
             return _script_decision(tok, ctx)
         return ALLOW
     if head in PYTHON_HEADS or head in NODE_HEADS or head in EVAL_FLAGS:
-        return _check_interpreter(head, args, ctx, cwd_known)
+        return _check_interpreter(head, args, ctx, base)
     if head in NPM_HEADS:
         lows = {_unquote(t).lower() for t in args}
         if lows & NPM_DENIED_SUBS:
@@ -942,17 +1060,38 @@ def check_command(command: str, ctx: GuardContext) -> Decision:
     if _SCRIPTBLOCK_RE.search(command):
         # `& { git push }`：`&` 是 split_commands 的分隔符，切完就看不到了
         return _deny_wrapper()
-    cwd_known = True
-    for segment in split_commands(command):
-        decision = _check_segment(segment, ctx, cwd_known)
+    # 相對路徑的基準：事件 cwd（呼叫當下 shell 的目錄），再套上指令裡
+    # `cd <字面路徑>` 的追蹤。含括號／子 shell 的指令追不準，基準設為不明
+    base = shell_base(ctx)
+    if _GROUPING_RE.search(_QUOTED_RE.sub("", command)):
+        base = None
+    segments = _split_ops(command)
+    for idx, (segment, op) in enumerate(segments):
+        decision = _check_segment(segment, ctx, base)
         if not decision.allowed:
             return decision
-        head = _basename(next(iter(tokenize(segment)), "")).lower()
+        tokens = tokenize(segment)
+        head = _basename(tokens[0]).lower() if tokens else ""
+        head = head[:-4] if head.endswith(".exe") else head
         if head in _CD_HEADS:
-            # 之後的相對路徑相對於哪裡，這裡無法可靠判定（`cd X && node
-            # .claude/skills/...`）。skills 例外只認絕對路徑，其餘規則不變
-            cwd_known = False
+            next_op = segments[idx + 1][1] if idx + 1 < len(segments) else ""
+            if (head in ("cd", "chdir", "sl", "set-location")
+                    and op in _SAFE_CHAIN_OPS and next_op in _SAFE_CHAIN_OPS):
+                base = _cd_target(tokens, base)
+            else:
+                # pushd／popd、子 shell、`||` 之後的 cd：追不準
+                base = None
     return ALLOW
+
+
+def _is_mutating(head: str, tokens: list[str]) -> bool:
+    """這個指令會不會改檔（含 ``sed -i``）。"""
+    if head in _MUTATING_HEADS:
+        return True
+    if head == "sed":
+        return any(t.lower().startswith("--in-place")
+                   or _short_flag_has(t, "i") for t in tokens[1:])
+    return False
 
 
 def _redirect_target(tokens: list[str], i: int) -> bool:
@@ -964,7 +1103,7 @@ def _redirect_target(tokens: list[str], i: int) -> bool:
 
 
 def _check_segment(segment: str, ctx: GuardContext,
-                   cwd_known: bool = True) -> Decision:
+                   base: Path | None = None) -> Decision:
     low = segment.lower()
     tokens = tokenize(segment)
     if not tokens:
@@ -979,7 +1118,7 @@ def _check_segment(segment: str, ctx: GuardContext,
     if _GIT_ENV_WRITE_RE.search(segment):
         # run 進程的憑證是被刻意清掉的；能把它裝回去就等於沒清
         return _deny("git_credential_env", CREDENTIAL_REASON)
-    wrapped = _check_wrapper(head, tokens, ctx, cwd_known)
+    wrapped = _check_wrapper(head, tokens, ctx, base)
     if not wrapped.allowed:
         return wrapped
     if head == "rm":
@@ -1022,15 +1161,16 @@ def _check_segment(segment: str, ctx: GuardContext,
                          f"「{name}」屬於設定檔或金鑰，不能讀也不能寫。"
                          + USE_CONFIG_VIA_SCRIPT)
         parts = _path_parts(tok)
-        hit = parts & _sensitive_dir_set()
+        hit = (parts & _sensitive_dir_set()) | _resolved_sensitive(
+            tok, ctx, base)
         if not hit:
             continue
         # `.claude/skills/` 的唯讀引用：只有 `.claude` 這一個敏感目錄、不是
         # 重導向的目標、指令本身不是會改檔案的那類，且路徑正規化後確實落在
         # 允許根目錄的 skills 底下
-        if (hit == {".claude"} and head not in _MUTATING_HEADS
+        if (hit == {".claude"} and not _is_mutating(head, tokens)
                 and not _redirect_target(tokens, i)
-                and skills_read_allowed(tok, ctx, relative_ok=cwd_known)):
+                and skills_read_allowed(tok, ctx, base=base)):
             continue
         return _deny("path_sensitive_dir",
                      _sensitive_dir_reason(hit, action="動"))

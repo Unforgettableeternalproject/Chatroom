@@ -11,7 +11,8 @@ import os
 
 import pytest
 
-from chatroom_runner.guard import GuardContext, check_command, check_tool
+from chatroom_runner.guard import (GuardContext, apply_event_cwd,
+                                   check_command, check_tool)
 
 SKILLS_REASON_HINT = ".claude/skills/"
 
@@ -26,6 +27,11 @@ def world(tmp_path):
     web.mkdir(parents=True)
     (tool / "make.mjs").write_text("// tool\n", encoding="utf-8")
     (ws / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+    ex = ws / ".claude" / "skills" / "jsai-explainer" / "tools"
+    ex.mkdir(parents=True)
+    (ex / "h.py").write_text("print(1)\n", encoding="utf-8")
+    (ws / ".claude" / "skills" / "jsai-explainer" / "SKILL.md").write_text(
+        "# s\n", encoding="utf-8")
     (ws / ".claude" / "hooks").mkdir()
     # repo 自己的 skills
     own = web / ".claude" / "skills" / "mine"
@@ -217,21 +223,217 @@ def test_without_skill_dirs_the_parent_skills_are_not_readable(world):
     assert not check_command(f"node {f}", ctx).allowed
 
 
-# ── 指令裡有 cd：相對路徑無法可靠判定，寧可拒絕 ────────────────
+# ── 指令裡的 `cd <字面路徑>`（真實 run 的寫法，樣態 a～d）──────────
+# 事件 cwd＝「呼叫當下」shell 的目錄（官方文件：cwd follows Claude，cd 之後
+# 就是新目錄），所以 c、d 靠事件 cwd 解析。guard.json 的固定 cwd 只管寫入範圍
 
-def test_relative_skills_path_after_cd_is_denied(world):
-    for cmd in ("cd .. && node .claude/skills/manual/tools/make.mjs",
-                "Set-Location ..; python .claude/skills/mine/run.py",
-                "cd src && cat .claude/skills/mine/run.py"):
-        d = check_command(cmd, world["ctx"])
-        assert not d.allowed, cmd
-        assert "唯讀" in d.reason
+def _at(world, cwd):
+    """模擬 hook：事件 cwd 設成 ``cwd``。"""
+    ctx = world["ctx"]
+    apply_event_cwd(ctx, str(cwd))
+    return ctx
 
 
-def test_absolute_skills_path_after_cd_is_allowed(world):
-    f = _p(world["ws"] / ".claude" / "skills" / "manual" / "tools" / "make.mjs")
-    d = check_command(f"cd {_p(world['web'])} && node {f}", world["ctx"])
+def _tool(world, name):
+    return _p(world["ws"] / ".claude" / "skills" / name)
+
+
+def test_pattern_a_cd_to_skill_root_then_relative_node(world):
+    """a. `cd <根> && node .claude/skills/... --list 2>&1 | tail -20`"""
+    ws = _p(world["ws"])
+    ctx = _at(world, world["web"])
+    msys = (("/" + ws[0].lower() + ws[2:]) if os.name == "nt" else ws)
+    for root in (msys, ws, f'"{ws}"', ws.replace("/", "\\")):
+        cmd = (f"cd {root} && node .claude/skills/manual/tools/make.mjs "
+               "--env dev --list 2>&1 | tail -20")
+        d = check_command(cmd, ctx)
+        assert d.allowed, f"{cmd}：{d.rule} {d.reason}"
+    d = check_command(f"cd {ws}; node .claude/skills/manual/tools/make.mjs",
+                      ctx)
     assert d.allowed, d.reason
+
+
+def test_pattern_b_cd_then_uv_run_with_relative_args(world):
+    """b. `cd "<根>" && uv run .claude/skills/x/tools/a.py --html "web/docs/.."`"""
+    ws = _p(world["ws"])
+    d = check_command(
+        f'cd "{ws}" && uv run .claude/skills/jsai-explainer/tools/h.py '
+        '--html "web/docs/a.html" --out "out/b.pdf"', _at(world, world["web"]))
+    assert d.allowed, d.reason
+
+
+def test_pattern_c_no_cd_uses_event_cwd(world):
+    """c. 前一次呼叫已 cd 過：事件 cwd 是 skill 根，指令裡沒有 cd。"""
+    ctx = _at(world, world["ws"])
+    d = check_command(
+        "node .claude/skills/manual/tools/make.mjs --env dev --list", ctx)
+    assert d.allowed, d.reason
+    # 同一個相對路徑，事件 cwd 在 repo 裡時指的是 web/.claude/skills（也在根下）
+    ctx = _at(world, world["web"])
+    assert check_command("python .claude/skills/mine/run.py", ctx).allowed
+    # 事件 cwd 不能放寬寫入：固定 cwd 之外照樣寫不進去
+    _at(world, world["ws"])
+    d = check_tool("Write", {"file_path": _p(world["ws"] / "new.txt")},
+                   world["ctx"])
+    assert not d.allowed and d.rule == "path_outside_cwd"
+    d = check_tool("Write", {"file_path": ".claude/skills/manual/x.md"},
+                   world["ctx"])
+    assert not d.allowed
+
+
+def test_pattern_d_cd_into_skill_dir_then_read_only_commands(world):
+    """d. `cd <根>/.claude/skills/x && ls && grep ...`，接著 `sed -n` 讀工具。"""
+    skill = _tool(world, "jsai-explainer")
+    ctx = _at(world, world["web"])
+    d = check_command(
+        f'cd {skill} && ls && grep -n "操作手冊 PDF" SKILL.md && '
+        "head -5 tools/h.py && tail -3 tools/h.py && cat tools/h.py", ctx)
+    assert d.allowed, f"{d.rule} {d.reason}"
+    # 下一次呼叫沒有 cd：事件 cwd 已經是 skill 目錄
+    ctx = _at(world, world["ws"] / ".claude" / "skills" / "jsai-explainer")
+    d = check_command("sed -n '1,60p' tools/h.py", ctx)
+    assert d.allowed, f"{d.rule} {d.reason}"
+    assert check_command("cat SKILL.md", ctx).allowed
+    assert check_tool("Read", {"file_path": "SKILL.md"}, ctx).allowed
+
+
+def test_write_commands_inside_skills_stay_denied_after_cd(world):
+    skill = _tool(world, "jsai-explainer")
+    ctx = _at(world, world["web"])
+    for cmd in (f"cd {skill} && rm SKILL.md",
+                f"cd {skill} && cp SKILL.md y.md",
+                f"cd {skill} && echo hi > SKILL.md",
+                f"cd {skill} && sed -i s/a/b/ SKILL.md",
+                f"cd {skill} && sed -n -i s/a/b/ SKILL.md",
+                f"cd {skill} && tee SKILL.md"):
+        d = check_command(cmd, ctx)
+        assert not d.allowed, cmd
+
+
+def test_event_cwd_unknown_keeps_relative_skills_denied_with_guidance(world):
+    ctx = world["ctx"]
+    ctx.event_cwd = None
+    ctx.shell_cwd_known = False
+    for cmd in ("node .claude/skills/manual/tools/make.mjs",
+                "cat .claude/skills/mine/run.py"):
+        d = check_command(cmd, ctx)
+        assert not d.allowed, cmd
+        assert "絕對路徑" in d.reason and "同一行" in d.reason
+    # 絕對路徑與「同一行的 cd」不受影響
+    f = _p(world["ws"] / ".claude" / "skills" / "manual" / "tools" / "make.mjs")
+    assert check_command(f"node {f}", ctx).allowed
+    assert check_command(f"cd {_p(world['ws'])} && node .claude/skills/"
+                         "manual/tools/make.mjs", ctx).allowed
+
+
+def test_apply_event_cwd_rejects_unusable_values(world):
+    ctx = world["ctx"]
+    for bad in (None, "", "relative/dir", "~/x", "$HOME", 12):
+        apply_event_cwd(ctx, bad)
+        assert ctx.shell_cwd_known is False and ctx.event_cwd is None, bad
+    apply_event_cwd(ctx, str(world["ws"]))
+    assert ctx.shell_cwd_known and ctx.event_cwd == world["ws"].resolve()
+
+
+def test_cd_outside_allowed_roots_then_relative_skills_is_denied(world):
+    elsewhere = world["tmp"] / "elsewhere"
+    (elsewhere / ".claude" / "skills" / "z").mkdir(parents=True)
+    for target in (elsewhere, world["tmp"]):
+        d = check_command(
+            f"cd {_p(target)} && node .claude/skills/z/t.mjs",
+            _at(world, world["web"]))
+        assert not d.allowed, target
+    # 事件 cwd 本身就在允許根之外
+    assert not check_command("node .claude/skills/z/t.mjs",
+                             _at(world, elsewhere)).allowed
+
+
+def test_cd_into_dot_claude_then_bare_names_is_denied(world):
+    ctx = _at(world, world["web"])
+    ws = _p(world["ws"])
+    for cmd in (f"cd {ws}/.claude && cat settings.json",
+                "cd ../.claude && cat settings.json",
+                f"cd {ws}/.claude; ls"):
+        d = check_command(cmd, ctx)
+        assert not d.allowed, cmd
+        assert d.rule == "path_sensitive_dir"
+
+
+def test_cd_into_skill_dir_then_dotdot_escape_is_denied(world):
+    skill = _tool(world, "manual")
+    ctx = _at(world, world["web"])
+    for cmd in (f"cd {skill} && cat ../../settings.json",
+                f"cd {skill}/tools && cat ../../../settings.json",
+                f"cd {skill} && cat ../../hooks/x.py",
+                f"cd {skill} && node ../../settings.json",
+                f"cd {skill} && cat ../../../.claude/settings.json",
+                f"cd {skill} && ls .."):
+        d = check_command(cmd, ctx)
+        assert cmd.endswith("ls ..") or not d.allowed, cmd
+    # `ls ..` 停在 skills 目錄本身，仍是 skills 底下（唯讀），不算逃出去
+    assert check_command(f"cd {skill} && ls ..", ctx).allowed
+    assert not check_command(f"cd {skill} && ls ../..", ctx).allowed
+
+
+def test_cd_to_unresolvable_target_is_denied(world):
+    ctx = _at(world, world["web"])
+    for target in ("$HOME", "~", "~/proj", "$(pwd)/..", "%USERPROFILE%",
+                   "`pwd`", "$env:USERPROFILE", ".claude/sk*", "/nonexistent/x",
+                   "-", ""):
+        d = check_command(f"cd {target} && node .claude/skills/x/t.mjs", ctx)
+        assert not d.allowed, target
+
+
+def test_chained_cd_is_tracked_accurately(world):
+    ws = _p(world["ws"])
+    ctx = _at(world, world["web"])
+    # 追蹤得準：回到 skill 根再 cd 到上一層（tmp，不在任何允許根）→ 拒絕
+    d = check_command(f"cd {ws} && cd .. && node .claude/skills/x/t.mjs", ctx)
+    assert not d.allowed
+    # 追蹤得準：cd 兩次後仍在允許根 → 放行
+    d = check_command(f"cd {ws}/web && cd .. && node .claude/skills/manual/"
+                      "tools/make.mjs", ctx)
+    assert d.allowed, d.reason
+
+
+def test_untrackable_cd_forms_keep_relative_skills_denied(world):
+    ws = _p(world["ws"])
+    ctx = _at(world, world["web"])
+    for cmd in (f"pushd {ws} && node .claude/skills/manual/tools/make.mjs",
+                f"cd {ws} || node .claude/skills/manual/tools/make.mjs",
+                f"cd {ws} | node .claude/skills/manual/tools/make.mjs",
+                f"cd {ws} & node .claude/skills/manual/tools/make.mjs",
+                f"(cd {ws} && node .claude/skills/manual/tools/make.mjs)",
+                f"true || cd {ws} && node .claude/skills/manual/tools/make.mjs",
+                f"cd {ws} ||\nnode .claude/skills/manual/tools/make.mjs",
+                f"cd {ws} && popd && node .claude/skills/manual/tools/"
+                "make.mjs"):
+        d = check_command(cmd, ctx)
+        assert not d.allowed, cmd
+
+
+def test_powershell_cd_forms(world):
+    ws = _p(world["ws"])
+    ctx = _at(world, world["web"])
+    for cmd in (f"Set-Location {ws}; node .claude/skills/manual/tools/make.mjs",
+                f"sl '{ws}'; node .claude/skills/manual/tools/make.mjs",
+                f"Set-Location -Path {ws} && node .claude/skills/manual/tools/"
+                "make.mjs",
+                f"cd -LiteralPath \"{ws}\"; node .claude/skills/manual/tools/"
+                "make.mjs"):
+        d = check_command(cmd, ctx)
+        assert d.allowed, f"{cmd}：{d.rule}"
+    assert not check_command("Set-Location ..; Get-Content .claude/settings.json",
+                             _at(world, world["web"])).allowed
+
+
+def test_other_rules_still_apply_after_cd(world):
+    ws = _p(world["ws"])
+    ctx = _at(world, world["web"])
+    for cmd in (f"cd {ws} && git push", f"cd {ws} && node -e 'x'",
+                f"cd {ws} && cat .claude/skills/mine/.env",
+                f"cd {ws} && cat .ssh/id_x"):
+        assert not check_command(cmd, ctx).allowed, cmd
 
 
 # ── .ssh／.gnupg 完全不變 ───────────────────────────────────────
@@ -261,3 +463,50 @@ def test_guard_context_roundtrips_skill_dirs(world):
     ctx = GuardContext.from_dict(world["ctx"].to_dict())
     assert ctx.skill_dirs == world["ctx"].skill_dirs
     assert GuardContext.from_dict({"cwd": "."}).skill_dirs == []
+
+
+# ── 真實管線：hook 子行程把事件 cwd 交給 guard ──────────────────
+
+def _hook(world, event: dict):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    run = world["tmp"] / "hook-run"
+    run.mkdir(exist_ok=True)
+    (run / "guard.json").write_text(json.dumps(world["ctx"].to_dict()),
+                                    encoding="utf-8")
+    hook = (Path(__file__).resolve().parents[1] / "chatroom_runner" / "hooks"
+            / "pretooluse.py")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["CHATROOM_RUNNER_RUN_DIR"] = str(run)
+    proc = subprocess.run([sys.executable, str(hook)], capture_output=True,
+                          input=json.dumps(event, ensure_ascii=False).encode(),
+                          env=env)
+    return proc, run
+
+
+def test_hook_passes_event_cwd_to_the_guard(world):
+    cmd = "node .claude/skills/manual/tools/make.mjs --list"
+    proc, run = _hook(world, {"tool_name": "Bash", "cwd": str(world["ws"]),
+                              "tool_input": {"command": cmd,
+                                             "description": "列出 手冊"}})
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert '"cwd"' in (run / "tool.log").read_text(encoding="utf-8")
+
+
+def test_hook_without_event_cwd_denies_relative_skills_with_guidance(world):
+    cmd = "node .claude/skills/manual/tools/make.mjs --list"
+    proc, _ = _hook(world, {"tool_name": "Bash",
+                            "tool_input": {"command": cmd}})
+    assert proc.returncode == 2
+    err = proc.stderr.decode("utf-8")
+    assert "絕對路徑" in err and "同一行" in err
+
+
+def test_hook_event_cwd_outside_roots_is_denied(world):
+    cmd = "node .claude/skills/manual/tools/make.mjs --list"
+    proc, _ = _hook(world, {"tool_name": "Bash", "cwd": str(world["tmp"]),
+                            "tool_input": {"command": cmd}})
+    assert proc.returncode == 2

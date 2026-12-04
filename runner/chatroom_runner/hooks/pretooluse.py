@@ -37,7 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from chatroom_runner.config import (INJECT_CURSOR_NAME,  # noqa: E402
                                     INJECT_FILE_NAME, SOFT_STOP_FLAG_NAME)
-from chatroom_runner.guard import GuardContext, check_tool  # noqa: E402
+from chatroom_runner.guard import (GuardContext, apply_event_cwd,  # noqa: E402
+                                   check_tool)
 
 HANDOFF_MESSAGE = (
     "context 已達上限，這是系統限制：請立刻把已做／未做／下一步寫到卡、"
@@ -53,7 +54,7 @@ def _run_dir() -> Path:
 
 
 def _append_tool_log(run_dir: Path, tool_name: str, payload: dict,
-                     verdict: str) -> None:
+                     verdict: str, cwd: str = "") -> None:
     """放行也要留痕（§6.4「允許但記錄」）。
 
     🚨 log 寫不成功**不能影響判決**：放行與拒絕都先寫 log，這裡一旦丟出
@@ -61,8 +62,11 @@ def _append_tool_log(run_dir: Path, tool_name: str, payload: dict,
     所以 OSError 與編碼類的例外（孤立 surrogate 之類）都吞掉。
     """
     try:
-        line = json.dumps({"tool": tool_name, "verdict": verdict,
-                           "input": payload}, ensure_ascii=False)
+        entry = {"tool": tool_name, "verdict": verdict, "input": payload}
+        if cwd:
+            # hook 事件的 cwd（呼叫當下 shell 的目錄）：留痕供事後對照
+            entry["cwd"] = cwd
+        line = json.dumps(entry, ensure_ascii=False)
         # 用 bytes 寫，編碼不了的字元退成 \uXXXX 跳脫，不丟例外
         data = (line + "\n").encode("utf-8", errors="backslashreplace")
         with (run_dir / "tool.log").open("ab") as fh:
@@ -242,19 +246,22 @@ def _main() -> int:
     run_dir = _run_dir()
     event = _read_event()
     tool_name = str(event.get("tool_name") or "")
+    ev_cwd = str(event.get("cwd") or "")
     tool_input = event.get("tool_input") or {}
     if not isinstance(tool_input, dict):
         tool_input = {}
 
     if (run_dir / "handoff.flag").exists():
-        _append_tool_log(run_dir, tool_name, tool_input, "handoff")
+        _append_tool_log(run_dir, tool_name, tool_input, "handoff",
+                         cwd=ev_cwd)
         sys.stderr.write(HANDOFF_MESSAGE)
         return 2
 
     if (run_dir / SOFT_STOP_FLAG_NAME).exists():
         # 收尾請求**排在守衛之前**：這一刻要停的是「再開新工作」，而不是
         # 只擋那些本來就違規的呼叫
-        _append_tool_log(run_dir, tool_name, tool_input, "soft_stop")
+        _append_tool_log(run_dir, tool_name, tool_input, "soft_stop",
+                         cwd=ev_cwd)
         sys.stderr.write(SOFT_STOP_MESSAGE)
         return 2
 
@@ -269,9 +276,13 @@ def _main() -> int:
     ctx = GuardContext.from_dict(
         json.loads(guard_file.read_text(encoding="utf-8")))
 
+    # 相對路徑在 shell 裡的基準：事件的 cwd 會隨 Claude 的 `cd` 移動。
+    # 只給 `.claude/skills` 例外用，寫入範圍仍用 guard.json 的固定 cwd
+    apply_event_cwd(ctx, event.get("cwd"))
     decision = check_tool(tool_name, tool_input, ctx)
     if decision.allowed:
-        _append_tool_log(run_dir, tool_name, tool_input, "allow")
+        _append_tool_log(run_dir, tool_name, tool_input, "allow",
+                         cwd=ev_cwd)
         # 被擋下來的那條路**不消費**轉達訊息：那次呼叫的回饋是 deny 的理由，
         # 附上去的話模型看到的是一段跟拒絕理由混在一起的話，而它已經被消費了
         # 守衛已過（原指令的每一段都合法）才改寫；改寫只刪掉前面的 cd，
@@ -299,7 +310,8 @@ def _main() -> int:
             sys.stdout.write(json.dumps({"hookSpecificOutput": out},
                                         ensure_ascii=False))
         return 0
-    _append_tool_log(run_dir, tool_name, tool_input, decision.rule)
+    _append_tool_log(run_dir, tool_name, tool_input, decision.rule,
+                     cwd=ev_cwd)
     sys.stderr.write(decision.reason)
     return 2
 

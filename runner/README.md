@@ -186,7 +186,13 @@ matcher：`Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep`
   與**在 shell 指令中引用**（例如 `node <根>/.claude/skills/x/tools/a.mjs`）。
   寫入型工具、重導向目標與 `cp`／`mv`／`rm` 這類改檔指令不適用；
   `.claude` 的其餘一切（settings、hooks）、家目錄的 `~/.claude`、`.ssh`、
-  `.gnupg` 照擋。指令裡先 `cd` 過時相對路徑無法可靠判定，只認絕對路徑。
+  `.gnupg` 照擋。相對路徑以 hook 事件的 `cwd`（官方文件：呼叫當下 shell 的目錄，
+  隨 Claude 的 `cd` 移動）為基準，並追蹤指令裡 `cd <字面路徑> &&`／`;`
+  （含 `Set-Location`／`sl`）：目標必須是不含變數、指令替換、萬用字元、`~`
+  的既有目錄。事件 cwd 不可用、cd 目標解析不出來、`pushd`／`popd`、`||`／`|`／`&`
+  之後的 cd、指令含括號／子 shell 時追不準，相對路徑一律拒絕（只認絕對路徑）。
+  事件 cwd 只用在這條例外，寫入範圍仍以 `guard.json` 的固定 cwd 與 repo 為準；
+  事件 cwd 也會寫進 `tool.log` 的 `cwd` 欄位供事後對照。
 - 其餘放行，並寫進該 run 的 `tool.log`。
 - **fail-closed**：hook 以 UTF-8 讀 stdin；空輸入、非 UTF-8、壞 JSON、缺
   `tool_name` 與任何未預期的內部錯誤都 exit 2（這一輪不放行）。寫 `tool.log`
