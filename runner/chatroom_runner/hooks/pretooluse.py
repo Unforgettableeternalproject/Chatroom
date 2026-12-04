@@ -54,13 +54,20 @@ def _run_dir() -> Path:
 
 def _append_tool_log(run_dir: Path, tool_name: str, payload: dict,
                      verdict: str) -> None:
-    """放行也要留痕（§6.4「允許但記錄」）。log 寫不成功不能影響放行。"""
+    """放行也要留痕（§6.4「允許但記錄」）。
+
+    🚨 log 寫不成功**不能影響判決**：放行與拒絕都先寫 log，這裡一旦丟出
+    例外，整支 hook 就崩成 exit 1，Claude Code 把它當非阻斷錯誤、工具照跑。
+    所以 OSError 與編碼類的例外（孤立 surrogate 之類）都吞掉。
+    """
     try:
         line = json.dumps({"tool": tool_name, "verdict": verdict,
                            "input": payload}, ensure_ascii=False)
-        with (run_dir / "tool.log").open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except OSError:
+        # 用 bytes 寫，編碼不了的字元退成 \uXXXX 跳脫，不丟例外
+        data = (line + "\n").encode("utf-8", errors="backslashreplace")
+        with (run_dir / "tool.log").open("ab") as fh:
+            fh.write(data)
+    except (OSError, ValueError, TypeError):  # UnicodeError 是 ValueError
         pass
 
 
@@ -165,24 +172,75 @@ def strip_cd_before_acli(tool_name: str, command: str,
     return acli
 
 
+BAD_INPUT_MESSAGE = (
+    "這是系統限制：守衛讀不到這次工具呼叫的內容（輸入是空的、不是合法的 "
+    "UTF-8 或不是合法的 JSON），這一輪不放行。請再試一次同一個動作；"
+    "仍然被擋就把進度寫進卡裡並結束，由人類檢查執行器。")
+INTERNAL_ERROR_MESSAGE = (
+    "這是系統限制：守衛內部錯誤（{kind}），這一輪不放行任何工具呼叫。"
+    "請再試一次同一個動作；仍然被擋就把進度寫進卡裡並結束，由人類檢查"
+    "執行器。")
+
+
+class _BadInput(Exception):
+    """hook 輸入無法解成一個帶 tool_name 的事件。"""
+
+
+def _read_event() -> dict:
+    """從 stdin 讀事件。**以 UTF-8 解碼**，任何一步不成立都是壞輸入。
+
+    Claude Code 送的是 UTF-8 JSON，而 Windows 上 ``sys.stdin`` 預設是
+    cp950＋surrogateescape：輸入含中文或 emoji 時會解出孤立 surrogate，
+    後面寫 log 就丟 UnicodeEncodeError。所以直接讀 bytes 自己解。
+    """
+    try:
+        data = sys.stdin.buffer.read()
+        text = data.decode("utf-8")
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError 是 ValueError
+        raise _BadInput(str(exc)) from exc
+    if not text.strip():
+        raise _BadInput("empty stdin")
+    try:
+        event = json.loads(text)
+    except ValueError as exc:  # JSONDecodeError 是 ValueError
+        raise _BadInput(str(exc)) from exc
+    if not isinstance(event, dict):
+        raise _BadInput("event is not an object")
+    if not str(event.get("tool_name") or "").strip():
+        # matcher 篩過的呼叫一定帶 tool_name。空的是壞事件——不能讓它走到
+        # check_tool（那裡對不認得的工具放行）
+        raise _BadInput("missing tool_name")
+    return event
+
+
 def main(argv: list[str] | None = None) -> int:
+    """全域 fail-closed：任何未預期的例外都擋下這一輪（exit 2），不放行。"""
     # Claude Code 把 hook 的 stdout／stderr 當 UTF-8 讀，而 Windows 上 Python 的
     # 預設是 CP950：不設這兩行，additionalContext 與交接／收尾的提示到模型手上
-    # 全是亂碼（2026-09-18 模擬輪次實測，模型回報「Big5 被當 UTF-8 讀」）
+    # 全是亂碼（2026-09-18 模擬輪次實測，模型回報「Big5 被當 UTF-8 讀」）。
+    # errors 用 backslashreplace：理由裡帶了怪字元也不能因為寫不出去而崩
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, OSError, ValueError):
             pass
+    try:
+        return _main()
+    except _BadInput:
+        sys.stderr.write(BAD_INPUT_MESSAGE)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - 守門的 hook 只能 fail-closed
+        try:
+            sys.stderr.write(INTERNAL_ERROR_MESSAGE.format(
+                kind=type(exc).__name__))
+        except Exception:  # noqa: BLE001
+            pass
+        return 2
+
+
+def _main() -> int:
     run_dir = _run_dir()
-    try:
-        raw = sys.stdin.read()
-    except (OSError, ValueError):
-        raw = ""
-    try:
-        event = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        event = {}
+    event = _read_event()
     tool_name = str(event.get("tool_name") or "")
     tool_input = event.get("tool_input") or {}
     if not isinstance(tool_input, dict):
