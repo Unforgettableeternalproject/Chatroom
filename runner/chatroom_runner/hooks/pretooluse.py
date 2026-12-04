@@ -30,14 +30,37 @@ import os
 import posixpath
 import re
 import sys
+import threading
 from pathlib import Path
 
-# 以腳本身分被呼叫時 package 不在路徑上。往上兩層就是 `runner/`
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# 🚨 config／guard 不在模組層 import，而是在 `main()` 的 try 裡才載入
+# （`_load_guard`）：模組層的 import 失敗（guard.py 有語法錯、套件被改壞）會
+# 讓整支 hook 以 exit 1 結束，Claude Code 當非阻斷錯誤、工具照跑。
+# 這支殼自己只依賴標準函式庫，載入失敗一律 exit 2。
+INJECT_CURSOR_NAME = INJECT_FILE_NAME = SOFT_STOP_FLAG_NAME = ""
+GuardContext = apply_event_cwd = check_tool = None
+GUARDED_TOOLS: frozenset = frozenset()
 
-from chatroom_runner.config import (INJECT_CURSOR_NAME,  # noqa: E402
-                                    INJECT_FILE_NAME, SOFT_STOP_FLAG_NAME)
-from chatroom_runner.guard import GuardContext, check_tool  # noqa: E402
+# 守衛自己的時限（秒）。Claude Code 的 hook 逾時是**非阻斷**：逾時的 PreToolUse
+# 不擋工具、照常走權限流程。所以守衛先自己認輸——到時間就 exit 2，不放行
+WATCHDOG_SECONDS = 25.0
+WATCHDOG_MESSAGE = (
+    "這是系統限制：守衛在時限內沒有檢查完這次呼叫，這一輪不放行。"
+    "請把指令拆短（或減少參數）後再試一次。")
+
+
+def _load_guard() -> None:
+    # 以腳本身分被呼叫時 package 不在路徑上。往上兩層就是 `runner/`
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from chatroom_runner import config, guard
+    names = globals()
+    names["INJECT_CURSOR_NAME"] = config.INJECT_CURSOR_NAME
+    names["INJECT_FILE_NAME"] = config.INJECT_FILE_NAME
+    names["SOFT_STOP_FLAG_NAME"] = config.SOFT_STOP_FLAG_NAME
+    names["GuardContext"] = guard.GuardContext
+    names["apply_event_cwd"] = guard.apply_event_cwd
+    names["check_tool"] = guard.check_tool
+    names["GUARDED_TOOLS"] = frozenset(guard.TOOL_MATCHER.split("|"))
 
 HANDOFF_MESSAGE = (
     "context 已達上限，這是系統限制：請立刻把已做／未做／下一步寫到卡、"
@@ -53,14 +76,24 @@ def _run_dir() -> Path:
 
 
 def _append_tool_log(run_dir: Path, tool_name: str, payload: dict,
-                     verdict: str) -> None:
-    """放行也要留痕（§6.4「允許但記錄」）。log 寫不成功不能影響放行。"""
+                     verdict: str, cwd: str = "") -> None:
+    """放行也要留痕（§6.4「允許但記錄」）。
+
+    🚨 log 寫不成功**不能影響判決**：放行與拒絕都先寫 log，這裡一旦丟出
+    例外，整支 hook 就崩成 exit 1，Claude Code 把它當非阻斷錯誤、工具照跑。
+    所以 OSError 與編碼類的例外（孤立 surrogate 之類）都吞掉。
+    """
     try:
-        line = json.dumps({"tool": tool_name, "verdict": verdict,
-                           "input": payload}, ensure_ascii=False)
-        with (run_dir / "tool.log").open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except OSError:
+        entry = {"tool": tool_name, "verdict": verdict, "input": payload}
+        if cwd:
+            # hook 事件的 cwd（呼叫當下 shell 的目錄）：留痕供事後對照
+            entry["cwd"] = cwd
+        line = json.dumps(entry, ensure_ascii=False)
+        # 用 bytes 寫，編碼不了的字元退成 \uXXXX 跳脫，不丟例外
+        data = (line + "\n").encode("utf-8", errors="backslashreplace")
+        with (run_dir / "tool.log").open("ab") as fh:
+            fh.write(data)
+    except (OSError, ValueError, TypeError):  # UnicodeError 是 ValueError
         pass
 
 
@@ -165,38 +198,116 @@ def strip_cd_before_acli(tool_name: str, command: str,
     return acli
 
 
+BAD_INPUT_MESSAGE = (
+    "這是系統限制：守衛讀不到這次工具呼叫的內容（輸入是空的、不是合法的 "
+    "UTF-8 或不是合法的 JSON），這一輪不放行。請再試一次同一個動作；"
+    "仍然被擋就把進度寫進卡裡並結束，由人類檢查執行器。")
+INTERNAL_ERROR_MESSAGE = (
+    "這是系統限制：守衛內部錯誤（{kind}），這一輪不放行任何工具呼叫。"
+    "請再試一次同一個動作；仍然被擋就把進度寫進卡裡並結束，由人類檢查"
+    "執行器。")
+
+
+class _BadInput(Exception):
+    """hook 輸入無法解成一個帶 tool_name 的事件。"""
+
+
+def _read_event() -> dict:
+    """從 stdin 讀事件。**以 UTF-8 解碼**，任何一步不成立都是壞輸入。
+
+    Claude Code 送的是 UTF-8 JSON，而 Windows 上 ``sys.stdin`` 預設是
+    cp950＋surrogateescape：輸入含中文或 emoji 時會解出孤立 surrogate，
+    後面寫 log 就丟 UnicodeEncodeError。所以直接讀 bytes 自己解。
+    """
+    try:
+        data = sys.stdin.buffer.read()
+        text = data.decode("utf-8")
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError 是 ValueError
+        raise _BadInput(str(exc)) from exc
+    if not text.strip():
+        raise _BadInput("empty stdin")
+    try:
+        event = json.loads(text)
+    except ValueError as exc:  # JSONDecodeError 是 ValueError
+        raise _BadInput(str(exc)) from exc
+    if not isinstance(event, dict):
+        raise _BadInput("event is not an object")
+    if not str(event.get("tool_name") or "").strip():
+        # matcher 篩過的呼叫一定帶 tool_name。空的是壞事件——不能讓它走到
+        # check_tool（那裡對不認得的工具放行）
+        raise _BadInput("missing tool_name")
+    return event
+
+
 def main(argv: list[str] | None = None) -> int:
+    """全域 fail-closed：任何未預期的例外都擋下這一輪（exit 2），不放行。"""
     # Claude Code 把 hook 的 stdout／stderr 當 UTF-8 讀，而 Windows 上 Python 的
     # 預設是 CP950：不設這兩行，additionalContext 與交接／收尾的提示到模型手上
-    # 全是亂碼（2026-09-18 模擬輪次實測，模型回報「Big5 被當 UTF-8 讀」）
+    # 全是亂碼（2026-09-18 模擬輪次實測，模型回報「Big5 被當 UTF-8 讀」）。
+    # errors 用 backslashreplace：理由裡帶了怪字元也不能因為寫不出去而崩
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, OSError, ValueError):
             pass
+    try:
+        seconds = float(os.environ.get("CHATROOM_HOOK_WATCHDOG_SECONDS", "")
+                        or WATCHDOG_SECONDS)
+    except ValueError:
+        seconds = WATCHDOG_SECONDS
+    timer = threading.Timer(seconds, _watchdog)
+    timer.daemon = True
+    timer.start()
+    try:
+        _load_guard()
+        return _main()
+    except _BadInput:
+        sys.stderr.write(BAD_INPUT_MESSAGE)
+        return 2
+    except BaseException as exc:  # noqa: BLE001 - 守門的 hook 只能 fail-closed
+        try:
+            sys.stderr.write(INTERNAL_ERROR_MESSAGE.format(
+                kind=type(exc).__name__))
+        except Exception:  # noqa: BLE001
+            pass
+        return 2
+    finally:
+        timer.cancel()
+
+
+def _watchdog() -> None:
+    try:
+        sys.stderr.write(WATCHDOG_MESSAGE)
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    os._exit(2)
+
+
+def _main() -> int:
     run_dir = _run_dir()
-    try:
-        raw = sys.stdin.read()
-    except (OSError, ValueError):
-        raw = ""
-    try:
-        event = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        event = {}
+    event = _read_event()
     tool_name = str(event.get("tool_name") or "")
-    tool_input = event.get("tool_input") or {}
-    if not isinstance(tool_input, dict):
-        tool_input = {}
+    ev_cwd = str(event.get("cwd") or "")
+    raw_input = event.get("tool_input")
+    if not isinstance(raw_input, dict):
+        if tool_name in GUARDED_TOOLS:
+            # 受守衛的工具遇到非物件的 tool_input：守衛無法檢查，不能當成 {}
+            raise _BadInput("tool_input is not an object")
+        raw_input = {}
+    tool_input = raw_input
 
     if (run_dir / "handoff.flag").exists():
-        _append_tool_log(run_dir, tool_name, tool_input, "handoff")
+        _append_tool_log(run_dir, tool_name, tool_input, "handoff",
+                         cwd=ev_cwd)
         sys.stderr.write(HANDOFF_MESSAGE)
         return 2
 
     if (run_dir / SOFT_STOP_FLAG_NAME).exists():
         # 收尾請求**排在守衛之前**：這一刻要停的是「再開新工作」，而不是
         # 只擋那些本來就違規的呼叫
-        _append_tool_log(run_dir, tool_name, tool_input, "soft_stop")
+        _append_tool_log(run_dir, tool_name, tool_input, "soft_stop",
+                         cwd=ev_cwd)
         sys.stderr.write(SOFT_STOP_MESSAGE)
         return 2
 
@@ -211,9 +322,13 @@ def main(argv: list[str] | None = None) -> int:
     ctx = GuardContext.from_dict(
         json.loads(guard_file.read_text(encoding="utf-8")))
 
+    # 相對路徑在 shell 裡的基準：事件的 cwd 會隨 Claude 的 `cd` 移動。
+    # 只給 `.claude/skills` 例外用，寫入範圍仍用 guard.json 的固定 cwd
+    apply_event_cwd(ctx, event.get("cwd"))
     decision = check_tool(tool_name, tool_input, ctx)
     if decision.allowed:
-        _append_tool_log(run_dir, tool_name, tool_input, "allow")
+        _append_tool_log(run_dir, tool_name, tool_input, "allow",
+                         cwd=ev_cwd)
         # 被擋下來的那條路**不消費**轉達訊息：那次呼叫的回饋是 deny 的理由，
         # 附上去的話模型看到的是一段跟拒絕理由混在一起的話，而它已經被消費了
         # 守衛已過（原指令的每一段都合法）才改寫；改寫只刪掉前面的 cd，
@@ -241,10 +356,19 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(json.dumps({"hookSpecificOutput": out},
                                         ensure_ascii=False))
         return 0
-    _append_tool_log(run_dir, tool_name, tool_input, decision.rule)
+    _append_tool_log(run_dir, tool_name, tool_input, decision.rule,
+                     cwd=ev_cwd)
     sys.stderr.write(decision.reason)
     return 2
 
 
 if __name__ == "__main__":  # pragma: no cover - 由 Claude Code 呼叫
-    sys.exit(main())
+    try:
+        _code = main()
+    except BaseException:  # noqa: BLE001 - 連 main() 自己的保護都破了
+        try:
+            sys.stderr.write(INTERNAL_ERROR_MESSAGE.format(kind="fatal"))
+        except Exception:  # noqa: BLE001
+            pass
+        _code = 2
+    sys.exit(_code)
