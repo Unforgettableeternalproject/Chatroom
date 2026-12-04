@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -124,6 +125,10 @@ class GuardContext:
     # 形狀 `{"branches": [...], "tags": [...]}`；空 ＝ 完全不放寬（現行行為）。
     # force push、刪分支、刪 tag、reset 與一切 worktree 外的操作照樣擋
     release_push: dict = field(default_factory=dict)
+    # 設定的 skill 目錄（起 claude 時的 `--add-dir`）。只用來判斷
+    # `<根>/.claude/skills/` 這條唯讀例外：repo_roots 之外，skill 常放在
+    # cwd 的上一層。留空＝只有 repo_roots 底下的 skills 放行
+    skill_dirs: list[Path] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, raw: dict) -> "GuardContext":
@@ -138,6 +143,7 @@ class GuardContext:
             extra_write_dirs=[Path(p)
                               for p in raw.get("extra_write_dirs", [])],
             release_push=dict(raw.get("release_push") or {}),
+            skill_dirs=[Path(p) for p in raw.get("skill_dirs", [])],
         )
 
     def to_dict(self) -> dict:
@@ -149,7 +155,8 @@ class GuardContext:
                 "downloads_dir": (str(self.downloads_dir)
                                   if self.downloads_dir else ""),
                 "extra_write_dirs": [str(p) for p in self.extra_write_dirs],
-                "release_push": dict(self.release_push)}
+                "release_push": dict(self.release_push),
+                "skill_dirs": [str(p) for p in self.skill_dirs]}
 
 
 @dataclass
@@ -352,6 +359,133 @@ def _protected_hit(resolved: Path, ctx: GuardContext) -> bool:
     return False
 
 
+# ── `.claude/skills/` 的唯讀例外 ────────────────────────────────
+# SENSITIVE_DIR_NAMES 擋 `.claude` 的原意是登入憑證與設定，但工作區的
+# `.claude/skills/<name>/tools/*`（skill 附帶的腳本）是派工叫了 skill 就一定要
+# 跑的東西。例外只開「讀取」與「在 shell 指令中引用」，而且路徑正規化後必須
+# 是 `<允許根目錄>/.claude/skills/...`；寫入型工具一律不套用這條。
+SKILLS_READ_NOTE = (
+    "例外：允許根目錄（這個專案的 repo 與設定的 skill 目錄）底下的 "
+    ".claude/skills/ 可以讀取與執行（唯讀；從那裡跑 skill 附帶的工具請用不含 "
+    "`..` 的路徑，相對路徑前面不要先 cd）。其餘 .claude（settings、hooks）、"
+    "家目錄的 ~/.claude、執行器自己的目錄，以及 .ssh、.gnupg 一律不能動。")
+
+# 這些指令會改動檔案：skills 底下的路徑出現在它們的參數裡就不算「唯讀引用」
+_MUTATING_HEADS = {
+    "cp", "copy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "rm",
+    "del", "erase", "ri", "remove-item", "rd", "rmdir", "mkdir", "md",
+    "new-item", "ni", "set-content", "sc", "add-content", "ac", "out-file",
+    "tee", "tee-object", "touch", "ln", "chmod", "chown", "install",
+    "rename-item", "ren", "rni", "clear-content", "clc", "truncate", "dd",
+    "set-itemproperty", "sp", "expand-archive", "unzip", "tar"}
+# 會改變後面相對路徑意義的指令
+_CD_HEADS = {"cd", "chdir", "sl", "set-location", "pushd", "popd",
+             "push-location", "pop-location"}
+_REDIRECT_RE = re.compile(r"^\d*>>?$")
+_MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
+
+
+def _sensitive_dir_set() -> set[str]:
+    return {d.lower() for d in SENSITIVE_DIR_NAMES}
+
+
+def _sensitive_dir_reason(hit: set[str], *, action: str) -> str:
+    """三處（寫入、讀取、shell 指令）共用的敏感目錄拒絕理由。"""
+    names = "、".join(sorted(hit))
+    head = f"{names} 這類目錄不能{action}——那是登入憑證與簽章金鑰的位置。"
+    if ".claude" in hit:
+        return head + SKILLS_READ_NOTE
+    return head
+
+
+def _skills_read_roots(ctx: GuardContext) -> list[Path]:
+    """可以讀取 `<根>/.claude/skills/` 的根目錄：repo 根＋設定的 skill 目錄。"""
+    roots = list(repo_roots(ctx))
+    for extra in ctx.skill_dirs:
+        try:
+            resolved = Path(extra).resolve()
+        except OSError:  # pragma: no cover
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _relative_parts(path: Path, root: Path) -> list[str] | None:
+    """``path`` 相對 ``root`` 的各段（平台大小寫規則比對）；不在底下回 None。"""
+    pp = [os.path.normcase(s) for s in path.parts]
+    rp = [os.path.normcase(s) for s in root.parts]
+    if len(pp) < len(rp) or pp[:len(rp)] != rp:
+        return None
+    return list(path.parts[len(rp):])
+
+
+def _normalize_token_path(raw: str) -> str | None:
+    """把路徑 token 整理成可交給 pathlib 的字串；整理不出可靠結果回 None。
+
+    家目錄（``~``）與環境變數展開（``$``、``%``）無法在這裡可靠解開，一律
+    不當成例外的候選。Git Bash 的 ``/c/...`` 在 Windows 上轉成磁碟機寫法，
+    反斜線一律當分隔符。
+    """
+    text = _unquote(str(raw or "")).strip()
+    if not text or text.startswith("~") or any(ch in text for ch in "$%`"):
+        return None
+    text = text.replace("\\", "/")
+    if os.name == "nt":
+        msys = _MSYS_DRIVE_RE.match(text)
+        if msys:
+            text = f"{msys.group(1).upper()}:/" + text[msys.end():].lstrip("/")
+    return text
+
+
+def skills_read_allowed(raw: str, ctx: GuardContext, *,
+                        relative_ok: bool = True) -> bool:
+    """這個路徑是不是「允許根目錄底下的 `.claude/skills/`」（唯讀例外）。
+
+    一律先正規化再判斷：相對路徑以 run 的 cwd 解析、``..`` 與符號連結由
+    ``resolve()`` 解開、大小寫以平台規則比對，所以 ``.claude/skills/../x``、
+    ``.CLAUDE/Skills`` 這類寫法看的是它實際落在哪裡。含萬用字元的路徑只看
+    第一個萬用字元**之前**的前綴，萬用字元之後不能再有 ``..``。
+
+    ``relative_ok=False``：呼叫端無法確定相對路徑相對於哪個目錄（指令裡先
+    ``cd`` 過）。這時只認絕對路徑，寧可拒絕。
+    """
+    text = _normalize_token_path(raw)
+    if text is None:
+        return False
+    parts = text.split("/")
+    prefix_parts: list[str] = []
+    rest: list[str] = []
+    for i, seg in enumerate(parts):
+        if any(ch in seg for ch in "*?["):
+            rest = parts[i:]
+            break
+        prefix_parts.append(seg)
+    if ".." in rest:
+        return False
+    prefix = "/".join(prefix_parts)
+    if not prefix:
+        return False
+    if not relative_ok and not Path(prefix).is_absolute():
+        return False
+    resolved = _resolve(prefix, ctx)
+    if resolved is None:
+        return False
+    sensitive = _sensitive_dir_set()
+    for root in _skills_read_roots(ctx):
+        if any(s.lower() in sensitive for s in root.parts):
+            continue
+        rel = _relative_parts(resolved, root)
+        if (rel is None or len(rel) < 2 or rel[0].lower() != ".claude"
+                or rel[1].lower() != "skills"):
+            continue
+        tail = [*rel[2:], *[s for s in rest if s]]
+        if any(s.lower() in sensitive for s in tail):
+            continue
+        return True
+    return False
+
+
 def check_path(raw_path: str, ctx: GuardContext) -> Decision:
     """寫入型工具的路徑守衛：必須在 cwd 內，且不是敏感檔。"""
     if not raw_path:
@@ -383,11 +517,11 @@ def check_path(raw_path: str, ctx: GuardContext) -> Decision:
                      + USE_CONFIG_VIA_SCRIPT
                      + "需要新的環境變數請寫進卡裡請人類設定。")
     parts = {p.lower() for p in resolved.parts}
-    hit = parts & {d.lower() for d in SENSITIVE_DIR_NAMES}
+    hit = parts & _sensitive_dir_set()
     if hit:
+        # 寫入**沒有** skills 例外：`.claude/skills/` 只開放讀取與執行
         return _deny("path_sensitive_dir",
-                     f"{'、'.join(sorted(hit))} 這類目錄不能動——那是登入憑證與"
-                     "簽章金鑰的位置。")
+                     _sensitive_dir_reason(hit, action="寫"))
     return ALLOW
 
 
@@ -407,12 +541,21 @@ def check_read_path(raw_path: str, ctx: GuardContext) -> Decision:
             return _deny("read_sensitive",
                          f"「{seg}」屬於設定檔或金鑰（.env、*.pem、*.key、"
                          "id_rsa 這類），不能讀。" + USE_CONFIG_VIA_SCRIPT)
-    dirs = {d.lower() for d in SENSITIVE_DIR_NAMES}
+    dirs = _sensitive_dir_set()
+    skills_ok: bool | None = None  # 只有碰到 .claude 才需要判斷
+    claude_seen = False
     for seg in segments:
-        if seg.lower() in dirs:
-            return _deny("read_sensitive_dir",
-                         f"{seg} 這類目錄不能讀——那是登入憑證與簽章金鑰的"
-                         "位置。")
+        low = seg.lower()
+        if low not in dirs:
+            continue
+        if low == ".claude" and not claude_seen:
+            claude_seen = True
+            if skills_ok is None:
+                skills_ok = skills_read_allowed(raw, ctx)
+            if skills_ok:
+                continue  # 只放行第一個 .claude；第二個以後照擋
+        return _deny("read_sensitive_dir",
+                     _sensitive_dir_reason({low}, action="讀"))
     if not any(ch in raw for ch in "*?["):
         resolved = _resolve(raw, ctx)
         if (resolved is not None and not _in_downloads(resolved, ctx)
@@ -693,11 +836,16 @@ def _check_network(tokens: list[str], segment: str,
 
 # ── 進程包裝 ────────────────────────────────────────────────────
 
-def _script_decision(raw: str, ctx: GuardContext) -> Decision:
+def _script_decision(raw: str, ctx: GuardContext,
+                     cwd_known: bool = True) -> Decision:
     if _within_cwd(raw, ctx):
         return ALLOW
     resolved = _resolve(raw, ctx)
     if resolved is not None and _in_extra_write(resolved, ctx):
+        return ALLOW
+    # skill 附帶的腳本（`<skill 目錄>/.claude/skills/...`）：skill 目錄在 repo
+    # 之外時（cwd 是子 repo、skill 在上一層）也要跑得起來
+    if skills_read_allowed(raw, ctx, relative_ok=cwd_known):
         return ALLOW
     return _deny("script_outside_cwd",
                  "直譯器只能跑這個專案的 repo 以內的腳本。這些 repo 以外的"
@@ -710,8 +858,8 @@ def _short_flag_has(tok: str, letter: str) -> bool:
             and letter in tok[1:].lower())
 
 
-def _check_interpreter(head: str, args: list[str],
-                       ctx: GuardContext) -> Decision:
+def _check_interpreter(head: str, args: list[str], ctx: GuardContext,
+                       cwd_known: bool = True) -> Decision:
     """直譯器：``-c``／``-e`` 這類旗標＝「下面那串字是程式碼」，一律擋。
 
     允許的形狀只有兩個：``python -m pytest``（跑測試）與跑一個 cwd 以內的
@@ -729,7 +877,7 @@ def _check_interpreter(head: str, args: list[str],
                 return ALLOW
             if tok.startswith("-"):
                 continue
-            return _script_decision(tok, ctx)
+            return _script_decision(tok, ctx, cwd_known)
         return ALLOW
     flags = EVAL_FLAGS.get(head, set())
     for tok in args:
@@ -738,12 +886,12 @@ def _check_interpreter(head: str, args: list[str],
             return _deny_wrapper()
         if tok.startswith("-"):
             continue
-        return _script_decision(tok, ctx)
+        return _script_decision(tok, ctx, cwd_known)
     return ALLOW
 
 
-def _check_wrapper(head: str, tokens: list[str],
-                   ctx: GuardContext) -> Decision:
+def _check_wrapper(head: str, tokens: list[str], ctx: GuardContext,
+                   cwd_known: bool = True) -> Decision:
     """殼層／直譯器包裝（審查 09/16 Critical）。
 
     🚨 ``cmd /c git push`` 的第一個 token 是 ``cmd``：所有「看子命令」的規則
@@ -770,7 +918,7 @@ def _check_wrapper(head: str, tokens: list[str],
             return _script_decision(tok, ctx)
         return ALLOW
     if head in PYTHON_HEADS or head in NODE_HEADS or head in EVAL_FLAGS:
-        return _check_interpreter(head, args, ctx)
+        return _check_interpreter(head, args, ctx, cwd_known)
     if head in NPM_HEADS:
         lows = {_unquote(t).lower() for t in args}
         if lows & NPM_DENIED_SUBS:
@@ -794,14 +942,29 @@ def check_command(command: str, ctx: GuardContext) -> Decision:
     if _SCRIPTBLOCK_RE.search(command):
         # `& { git push }`：`&` 是 split_commands 的分隔符，切完就看不到了
         return _deny_wrapper()
+    cwd_known = True
     for segment in split_commands(command):
-        decision = _check_segment(segment, ctx)
+        decision = _check_segment(segment, ctx, cwd_known)
         if not decision.allowed:
             return decision
+        head = _basename(next(iter(tokenize(segment)), "")).lower()
+        if head in _CD_HEADS:
+            # 之後的相對路徑相對於哪裡，這裡無法可靠判定（`cd X && node
+            # .claude/skills/...`）。skills 例外只認絕對路徑，其餘規則不變
+            cwd_known = False
     return ALLOW
 
 
-def _check_segment(segment: str, ctx: GuardContext) -> Decision:
+def _redirect_target(tokens: list[str], i: int) -> bool:
+    """第 i 個 token 是不是重導向（``> f``、``>> f``、``2> f``）的目標。"""
+    tok = _unquote(tokens[i])
+    if tok.startswith(">"):
+        return True
+    return i > 0 and bool(_REDIRECT_RE.match(tokens[i - 1]))
+
+
+def _check_segment(segment: str, ctx: GuardContext,
+                   cwd_known: bool = True) -> Decision:
     low = segment.lower()
     tokens = tokenize(segment)
     if not tokens:
@@ -816,7 +979,7 @@ def _check_segment(segment: str, ctx: GuardContext) -> Decision:
     if _GIT_ENV_WRITE_RE.search(segment):
         # run 進程的憑證是被刻意清掉的；能把它裝回去就等於沒清
         return _deny("git_credential_env", CREDENTIAL_REASON)
-    wrapped = _check_wrapper(head, tokens, ctx)
+    wrapped = _check_wrapper(head, tokens, ctx, cwd_known)
     if not wrapped.allowed:
         return wrapped
     if head == "rm":
@@ -850,18 +1013,27 @@ def _check_segment(segment: str, ctx: GuardContext) -> Decision:
         return _check_git(tokens, ctx)
     if head in NETWORK_COMMANDS:
         return _check_network(tokens, segment, ctx)
-    for tok in tokens[1:]:
+    for i, tok in enumerate(tokens):
+        if i == 0:
+            continue
         name = _basename(tok)
         if _is_sensitive_name(name):
             return _deny("path_sensitive",
                          f"「{name}」屬於設定檔或金鑰，不能讀也不能寫。"
                          + USE_CONFIG_VIA_SCRIPT)
         parts = _path_parts(tok)
-        hit = parts & {d.lower() for d in SENSITIVE_DIR_NAMES}
-        if hit:
-            return _deny("path_sensitive_dir",
-                         f"{'、'.join(sorted(hit))} 這類目錄不能動——"
-                         "那是登入憑證與簽章金鑰的位置。")
+        hit = parts & _sensitive_dir_set()
+        if not hit:
+            continue
+        # `.claude/skills/` 的唯讀引用：只有 `.claude` 這一個敏感目錄、不是
+        # 重導向的目標、指令本身不是會改檔案的那類，且路徑正規化後確實落在
+        # 允許根目錄的 skills 底下
+        if (hit == {".claude"} and head not in _MUTATING_HEADS
+                and not _redirect_target(tokens, i)
+                and skills_read_allowed(tok, ctx, relative_ok=cwd_known)):
+            continue
+        return _deny("path_sensitive_dir",
+                     _sensitive_dir_reason(hit, action="動"))
     return ALLOW
 
 

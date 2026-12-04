@@ -3233,6 +3233,9 @@ class RunExecutor:
             else [],
             # 只有 release_fix 會帶：push／tag／merge 的放寬範圍
             release_push=dict(release_push or {}),
+            # 起 claude 時 `--add-dir` 的 skill 目錄：它們底下的
+            # `.claude/skills/` 可讀、可執行（寫入與其餘 .claude 照擋）
+            skill_dirs=list(project.skill_dirs) if project else [],
         )
         (run_dir / "guard.json").write_text(
             json.dumps(ctx.to_dict(), ensure_ascii=False, indent=2),

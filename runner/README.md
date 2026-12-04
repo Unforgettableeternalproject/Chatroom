@@ -180,7 +180,17 @@ matcher：`Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep`
 - 讀取型工具（`Read`／`Glob`／`Grep`）：**不限 cwd**，但路徑或 glob 命中
   `.env*`／`*.pem`／`*.key`／`*.p12`／`id_rsa*`／`.ssh`／`.gnupg`／`.claude`／
   `.claude.json`／`credentials*`／執行器自己的目錄就擋。
+- **`.claude/skills/` 的唯讀例外**：路徑正規化後（相對路徑以 run 的 cwd 解析、
+  `..`／大小寫／反斜線／Git Bash 的 `/c/...` 都先解開）落在**允許根目錄**
+  （專案的 repo 與設定的 `skill_dirs`）底下的 `.claude/skills/`，可以**讀取**
+  與**在 shell 指令中引用**（例如 `node <根>/.claude/skills/x/tools/a.mjs`）。
+  寫入型工具、重導向目標與 `cp`／`mv`／`rm` 這類改檔指令不適用；
+  `.claude` 的其餘一切（settings、hooks）、家目錄的 `~/.claude`、`.ssh`、
+  `.gnupg` 照擋。指令裡先 `cd` 過時相對路徑無法可靠判定，只認絕對路徑。
 - 其餘放行，並寫進該 run 的 `tool.log`。
+- **fail-closed**：hook 以 UTF-8 讀 stdin；空輸入、非 UTF-8、壞 JSON、缺
+  `tool_name` 與任何未預期的內部錯誤都 exit 2（這一輪不放行）。寫 `tool.log`
+  失敗不影響判決。
 
 被擋時 stderr 的理由會原樣回給模型，開頭一定是「這是系統限制」並指出替代路徑
 ——實測模型被擋之後會換工具再試一次然後放棄，不講清楚它只會在那裡繞。
