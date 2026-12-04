@@ -139,7 +139,7 @@ def test_writes_into_skills_are_still_denied(world, tool, field):
 def test_shell_writes_into_skills_are_denied(world, command):
     d = check_command(command, world["ctx"])
     assert not d.allowed, command
-    assert d.rule == "path_sensitive_dir"
+    assert d.rule in ("path_sensitive_dir", "skills_not_readonly")
 
 
 # ── 封鎖：skills 以外的 .claude、穿越、家目錄 ──────────────────
@@ -281,20 +281,33 @@ def test_pattern_c_no_cd_uses_event_cwd(world):
     assert not d.allowed
 
 
-def test_pattern_d_cd_into_skill_dir_then_read_only_commands(world):
-    """d. `cd <根>/.claude/skills/x && ls && grep ...`，接著 `sed -n` 讀工具。"""
+def test_pattern_d_cd_into_skill_dir_is_denied_with_guidance(world):
+    """d. `cd <根>/.claude/skills/x && ls && grep …`：cd 進 .claude 一律拒絕。
+
+    cd 之後的相對路徑（`../../settings.json`）字面沒有 .claude，後面沒人查得到，
+    所以入口直接關掉。改用絕對路徑、從工作區根的相對路徑，或 Read 工具。
+    """
     skill = _tool(world, "jsai-explainer")
     ctx = _at(world, world["web"])
-    d = check_command(
-        f'cd {skill} && ls && grep -n "操作手冊 PDF" SKILL.md && '
-        "head -5 tools/h.py && tail -3 tools/h.py && cat tools/h.py", ctx)
-    assert d.allowed, f"{d.rule} {d.reason}"
-    # 下一次呼叫沒有 cd：事件 cwd 已經是 skill 目錄
-    ctx = _at(world, world["ws"] / ".claude" / "skills" / "jsai-explainer")
-    d = check_command("sed -n '1,60p' tools/h.py", ctx)
-    assert d.allowed, f"{d.rule} {d.reason}"
-    assert check_command("cat SKILL.md", ctx).allowed
-    assert check_tool("Read", {"file_path": "SKILL.md"}, ctx).allowed
+    d = check_command(f'cd {skill} && ls && grep -n "x" SKILL.md', ctx)
+    assert not d.allowed and d.rule == "cd_into_claude"
+    assert "不要 cd 進 .claude" in d.reason
+    assert "絕對路徑" in d.reason and "Read" in d.reason
+    assert not check_command(f"cd {skill}/tools; cat h.py", ctx).allowed
+    # 替代寫法放行：絕對路徑、從根的相對路徑、Read 工具
+    ctx = _at(world, world["ws"])
+    for cmd in (f'ls {skill}', f'grep -n "x" {skill}/SKILL.md',
+                f"head -5 {skill}/tools/h.py", f"tail -3 {skill}/tools/h.py",
+                f"cat {skill}/SKILL.md",
+                f"sed -n '1,60p' {skill}/tools/h.py",
+                "ls .claude/skills", "cat .claude/skills/jsai-explainer/SKILL.md",
+                "sed -n '1,60p' .claude/skills/jsai-explainer/tools/h.py",
+                "find .claude/skills -name '*.py'"):
+        d = check_command(cmd, ctx)
+        assert d.allowed, f"{cmd}：{d.rule} {d.reason}"
+    assert check_tool("Read", {"file_path": f"{skill}/SKILL.md"}, ctx).allowed
+    assert check_tool("Read", {"file_path": ".claude/skills/jsai-explainer/"
+                                            "SKILL.md"}, ctx).allowed
 
 
 def test_write_commands_inside_skills_stay_denied_after_cd(world):
@@ -356,7 +369,7 @@ def test_cd_into_dot_claude_then_bare_names_is_denied(world):
                 f"cd {ws}/.claude; ls"):
         d = check_command(cmd, ctx)
         assert not d.allowed, cmd
-        assert d.rule == "path_sensitive_dir"
+        assert d.rule in ("path_sensitive_dir", "cd_into_claude")
 
 
 def test_cd_into_skill_dir_then_dotdot_escape_is_denied(world):
@@ -369,9 +382,7 @@ def test_cd_into_skill_dir_then_dotdot_escape_is_denied(world):
                 f"cd {skill} && cat ../../../.claude/settings.json",
                 f"cd {skill} && ls .."):
         d = check_command(cmd, ctx)
-        assert cmd.endswith("ls ..") or not d.allowed, cmd
-    # `ls ..` 停在 skills 目錄本身，仍是 skills 底下（唯讀），不算逃出去
-    assert check_command(f"cd {skill} && ls ..", ctx).allowed
+        assert not d.allowed and d.rule == "cd_into_claude", cmd
     assert not check_command(f"cd {skill} && ls ../..", ctx).allowed
 
 

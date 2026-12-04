@@ -47,6 +47,8 @@ from .stream import StreamWatcher
 log = logging.getLogger(__name__)
 
 HOOKS_DIR = Path(__file__).resolve().parent / "hooks"
+# PreToolUse／PreCompact hook 的逾時（秒）。見 `_write_run_files` 的說明
+HOOK_TIMEOUT_SECONDS = 60
 # 永遠 exit 1 的 askpass：git 問不到密碼就直接失敗，不會停在那裡等人
 ASKPASS_SCRIPT = HOOKS_DIR / ("askpass-deny.cmd" if os.name == "nt"
                               else "askpass-deny.sh")
@@ -3162,12 +3164,15 @@ class RunExecutor:
                     # ⚠️ 一定要含 PowerShell：Windows 上模型預設選它，
                     # 只擋 Bash 的話 `echo hi` 直接跑過去
                     "matcher": TOOL_MATCHER,
-                    "hooks": [{"type": "command",
+                    # timeout（秒）明設：預設是 600。Claude Code 的 hook 逾時
+                    # 是**非阻斷**（不擋工具、照常走權限流程），所以守衛自己
+                    # 有 25 秒的時限、到了就 exit 2；這個值是更外層的保險
+                    "hooks": [{"type": "command", "timeout": HOOK_TIMEOUT_SECONDS,
                                "command": f'"{python}" "{hook}"'}],
                 }],
                 "PreCompact": [{
                     "matcher": "",
-                    "hooks": [{"type": "command",
+                    "hooks": [{"type": "command", "timeout": HOOK_TIMEOUT_SECONDS,
                                "command": f'"{python}" "{precompact}"'}],
                 }],
             }

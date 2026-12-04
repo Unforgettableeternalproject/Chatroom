@@ -30,15 +30,37 @@ import os
 import posixpath
 import re
 import sys
+import threading
 from pathlib import Path
 
-# 以腳本身分被呼叫時 package 不在路徑上。往上兩層就是 `runner/`
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# 🚨 config／guard 不在模組層 import，而是在 `main()` 的 try 裡才載入
+# （`_load_guard`）：模組層的 import 失敗（guard.py 有語法錯、套件被改壞）會
+# 讓整支 hook 以 exit 1 結束，Claude Code 當非阻斷錯誤、工具照跑。
+# 這支殼自己只依賴標準函式庫，載入失敗一律 exit 2。
+INJECT_CURSOR_NAME = INJECT_FILE_NAME = SOFT_STOP_FLAG_NAME = ""
+GuardContext = apply_event_cwd = check_tool = None
+GUARDED_TOOLS: frozenset = frozenset()
 
-from chatroom_runner.config import (INJECT_CURSOR_NAME,  # noqa: E402
-                                    INJECT_FILE_NAME, SOFT_STOP_FLAG_NAME)
-from chatroom_runner.guard import (GuardContext, apply_event_cwd,  # noqa: E402
-                                   check_tool)
+# 守衛自己的時限（秒）。Claude Code 的 hook 逾時是**非阻斷**：逾時的 PreToolUse
+# 不擋工具、照常走權限流程。所以守衛先自己認輸——到時間就 exit 2，不放行
+WATCHDOG_SECONDS = 25.0
+WATCHDOG_MESSAGE = (
+    "這是系統限制：守衛在時限內沒有檢查完這次呼叫，這一輪不放行。"
+    "請把指令拆短（或減少參數）後再試一次。")
+
+
+def _load_guard() -> None:
+    # 以腳本身分被呼叫時 package 不在路徑上。往上兩層就是 `runner/`
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from chatroom_runner import config, guard
+    names = globals()
+    names["INJECT_CURSOR_NAME"] = config.INJECT_CURSOR_NAME
+    names["INJECT_FILE_NAME"] = config.INJECT_FILE_NAME
+    names["SOFT_STOP_FLAG_NAME"] = config.SOFT_STOP_FLAG_NAME
+    names["GuardContext"] = guard.GuardContext
+    names["apply_event_cwd"] = guard.apply_event_cwd
+    names["check_tool"] = guard.check_tool
+    names["GUARDED_TOOLS"] = frozenset(guard.TOOL_MATCHER.split("|"))
 
 HANDOFF_MESSAGE = (
     "context 已達上限，這是系統限制：請立刻把已做／未做／下一步寫到卡、"
@@ -229,17 +251,37 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, OSError, ValueError):
             pass
     try:
+        seconds = float(os.environ.get("CHATROOM_HOOK_WATCHDOG_SECONDS", "")
+                        or WATCHDOG_SECONDS)
+    except ValueError:
+        seconds = WATCHDOG_SECONDS
+    timer = threading.Timer(seconds, _watchdog)
+    timer.daemon = True
+    timer.start()
+    try:
+        _load_guard()
         return _main()
     except _BadInput:
         sys.stderr.write(BAD_INPUT_MESSAGE)
         return 2
-    except Exception as exc:  # noqa: BLE001 - 守門的 hook 只能 fail-closed
+    except BaseException as exc:  # noqa: BLE001 - 守門的 hook 只能 fail-closed
         try:
             sys.stderr.write(INTERNAL_ERROR_MESSAGE.format(
                 kind=type(exc).__name__))
         except Exception:  # noqa: BLE001
             pass
         return 2
+    finally:
+        timer.cancel()
+
+
+def _watchdog() -> None:
+    try:
+        sys.stderr.write(WATCHDOG_MESSAGE)
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    os._exit(2)
 
 
 def _main() -> int:
@@ -247,9 +289,13 @@ def _main() -> int:
     event = _read_event()
     tool_name = str(event.get("tool_name") or "")
     ev_cwd = str(event.get("cwd") or "")
-    tool_input = event.get("tool_input") or {}
-    if not isinstance(tool_input, dict):
-        tool_input = {}
+    raw_input = event.get("tool_input")
+    if not isinstance(raw_input, dict):
+        if tool_name in GUARDED_TOOLS:
+            # 受守衛的工具遇到非物件的 tool_input：守衛無法檢查，不能當成 {}
+            raise _BadInput("tool_input is not an object")
+        raw_input = {}
+    tool_input = raw_input
 
     if (run_dir / "handoff.flag").exists():
         _append_tool_log(run_dir, tool_name, tool_input, "handoff",
@@ -317,4 +363,12 @@ def _main() -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover - 由 Claude Code 呼叫
-    sys.exit(main())
+    try:
+        _code = main()
+    except BaseException:  # noqa: BLE001 - 連 main() 自己的保護都破了
+        try:
+            sys.stderr.write(INTERNAL_ERROR_MESSAGE.format(kind="fatal"))
+        except Exception:  # noqa: BLE001
+            pass
+        _code = 2
+    sys.exit(_code)
