@@ -198,7 +198,7 @@ WRITERS = [
     f"echo evil > {F}", f"echo evil >> {F}", f"echo evil >{F}",
     f"echo evil 1>{F}", f"echo evil &> {F}", f"echo evil >| {F}",
     f"echo evil >&{F}", f"echo evil > '{F}'",
-    f"grep -o x {F}", f"cat {F} --output=x", f"head -n 1 {F} of=x",
+    f"cat {F} --output=x", f"head -n 1 {F} of=x",
     f"Set-Content {F} evil", f"Remove-Item {F}", f"Copy-Item x {F}",
     f"mkdir .claude/skills/new", f"ln -s {F} y", f"chmod 777 {F}",
     f"git checkout -- {F}", f"git restore {F}",

@@ -190,6 +190,18 @@ matcher：`Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep`
     `-fprint*`／`-fls` 的 `find`；或以 `node`／`python`／`py`／`uv run`／`npx tsx`／
     `bash` 執行該腳本（skills 路徑必須就是被執行的腳本，不能是輸出參數）。其餘
     指令頭一律拒絕。白名單指令也擋 `-o`／`--output`／`of=` 與重導向目標。
+  - **管線**：含 skills 路徑的片段後面接 `|`／`|&` 時，同一條管線的每個下游片段都
+    必須是唯讀過濾指令（`head`／`tail`／`wc`／`grep`／`rg`／`sort`（不帶 `-o`）／`uniq`／
+    `cut`／`tr`／`cat`／`less`／`more`／`findstr`、`Select-Object`／`Select-String`／
+    `Measure-Object`／`Format-*`／`Out-String`／`Where-Object`／`Sort-Object`，後者不能帶
+    腳本區塊），且不能重導向到檔案（`2>&1`、`>/dev/null` 可以）；`xargs`／`while`／
+    `for`／`tee`／`sh`／`node`／`ForEach-Object` 一律拒絕。`$(...)`、反引號、`<(...)`、
+    群組會整則停用這條例外。
+  - 輸出型參數依指令頭判斷：`-o`／`-o值`／`-O`／`--output*`／`--log-file*`／`of=` 擋掉，
+    但 `grep`／`rg`／`ls`／`find` 的 `-o` 不是輸出檔；`sed -n` 的每個腳本（`-e`、
+    `--expression`）都只能是行號範圍加 p／d／q／=，`-f` 拒絕；`rg --pre`／`--pre-glob` 拒絕。
+  - 事件 `cwd` 在 `.claude`／`.ssh`／`.gnupg` 內時：Write／Edit／MultiEdit／NotebookEdit
+    的相對路徑、沒給 `path` 的 Grep／Glob 也一律拒絕。
   - 寫入型工具、`.claude` 的其餘一切（settings、hooks）、`~/.claude`、`.ssh`、
     `.gnupg` 照擋。
   - **cd 進 `.claude`（含 skills）一律拒絕**——cd 之後的相對路徑（`../../settings.json`）
