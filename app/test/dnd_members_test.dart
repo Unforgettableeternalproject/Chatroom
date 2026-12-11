@@ -82,14 +82,14 @@ void main() {
 
     Future<void> pump() => Future<void>.delayed(Duration.zero);
 
-    test('勿擾成員的訊息（含 @ 我）不通知，但未讀與 fresh 照常', () async {
+    test('勿擾成員的訊息（含 @ 我）不跳通知，但 @ 待辦、未讀與 fresh 照常', () async {
       center.follow('r1', roomName: 'R', myParticipantId: 'me', myDisplayName: 'Me');
       feeds['r1']!.upsertAll([_msg(1, 'x')]);
       await pump();
       feeds['r1']!.upsertAll([_msg(2, 'agent', mentions: ['Me'])]);
       await pump();
       expect(sent, isEmpty);
-      expect(mentions, isEmpty);
+      expect(mentions, ['r1']);
       expect(activity, ['r1']);
       expect(fresh.expand((b) => b.messages).map((m) => m.seq), [2]);
     });
@@ -120,5 +120,17 @@ void main() {
     expect(p.isProxy, isTrue);
     expect(p.answeredByName, 'Bob');
     expect(p.targetId, 'h1');
+  });
+
+  test('pending 但已過期的題目不算進行中', () {
+    final past = DateTime.now().subtract(const Duration(minutes: 1));
+    final future = DateTime.now().add(const Duration(minutes: 5));
+    expect(
+        Question.fromJson({'id': 'a', 'status': 'pending', 'expires_at': past.toUtc().toIso8601String()}).isPending,
+        isFalse);
+    expect(
+        Question.fromJson({'id': 'b', 'status': 'pending', 'expires_at': future.toUtc().toIso8601String()}).isPending,
+        isTrue);
+    expect(Question.fromJson({'id': 'c', 'status': 'pending'}).isPending, isTrue);
   });
 }

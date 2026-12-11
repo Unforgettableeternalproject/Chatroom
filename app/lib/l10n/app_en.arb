@@ -1993,7 +1993,7 @@
   "helpSecV130Label": "NEW",
   "helpSecV130Title": "What's new in v1.3.0",
   "helpV130DndLead": "Member do not disturb.",
-  "helpV130DndBody": "Pick it and a duration from a member's … menu. This device stops notifying for their messages; unread still counts.",
+  "helpV130DndBody": "Pick it and a duration from a member's … menu. This device stops notifying for their messages; unread still counts, and an @ is still recorded as a to-do.",
   "helpV130QuestionsLead": "Questions pane.",
   "helpV130QuestionsBody": "The right sidebar lists every question in the room. Any human can open and answer; answering for someone else is a proxy answer.",
   "helpV130ReactLead": "Reactions replace \"got it\".",

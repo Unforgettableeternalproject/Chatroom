@@ -2233,8 +2233,8 @@ class _MembersPanelState extends ConsumerState<_MembersPanel> {
   Future<void> _pickDnd(BuildContext context, Participant p) async {
     final l10n = AppLocalizations.of(context);
     final now = DateTime.now();
-    var tomorrow = DateTime(now.year, now.month, now.day, 8);
-    if (!tomorrow.isAfter(now)) tomorrow = tomorrow.add(const Duration(days: 1));
+    // 文案是「明天」：一律隔天早上 8 點，凌晨也一樣
+    final tomorrow = DateTime(now.year, now.month, now.day + 1, 8);
     final options = <(String, DateTime)>[
       (l10n.dndDur30m, now.add(const Duration(minutes: 30))),
       (l10n.dndDur1h, now.add(const Duration(hours: 1))),

@@ -802,8 +802,8 @@ class CodexDispatcher {
   int _tick = 0;
 
   /// 掃描本機 Codex sessions、向 Hub 報到並投遞各自的 pending assignment。
-  /// 即使轉送開關關閉仍會輪詢，讓指派 UI 能看見活躍 session；只有 queue 受
-  /// [enabled] 控制。
+  /// [enabled] 為 false 時仍會輪詢（讓指派 UI 能看見活躍 session），
+  /// 只有 queue 與代送 heartbeat 受它控制。
   Future<void> pollAssignments() async {
     if (_pollingAssignments) return;
     _pollingAssignments = true;

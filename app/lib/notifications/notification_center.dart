@@ -282,9 +282,16 @@ class NotificationCenter {
     // 未讀照算：勿擾只管「要不要跳出來」，不管「有沒有新訊息」
     if (!_activity.isClosed) _activity.add(roomId);
 
-    // 勿擾中的成員：他的訊息（含 @ 我）不產生 OS 通知與 @ 徽章。
-    // 只作用在這之後的提示路徑——上面的 [everything]（Codex 轉送）與
-    // [activity]（未讀）都不看它。
+    // 被 @ 的事實先發出去，任何抑制之前——見 mentionsOfMe 的說明。
+    // 勿擾也不例外：@ 是待辦不是打擾，工作列徽章與待辦照常記。
+    final myName = room.myDisplayName;
+    final mentionedAny =
+        myName != null && fromOthers.any((m) => m.mentions.contains(myName));
+    if (mentionedAny && !_mentionsOfMe.isClosed) _mentionsOfMe.add(roomId);
+
+    // 勿擾中的成員：他的訊息不跳 OS 通知。
+    // 只擋這一條——[everything]（Codex 轉送）、[activity]（未讀）與上面的
+    // @ 待辦都不看它。
     final muted = isMemberMuted;
     final fresh = muted == null
         ? fromOthers
@@ -292,12 +299,8 @@ class NotificationCenter {
             .where((m) => m.senderId == null || !muted(roomId, m.senderId!))
             .toList();
     if (fresh.isEmpty) return;
-
-    // 被 @ 的事實先發出去，任何抑制之前——見 mentionsOfMe 的說明
-    final myName = room.myDisplayName;
-    final mentioned = myName != null &&
-        fresh.any((m) => m.mentions.contains(myName));
-    if (mentioned && !_mentionsOfMe.isClosed) _mentionsOfMe.add(roomId);
+    final mentioned =
+        myName != null && fresh.any((m) => m.mentions.contains(myName));
 
     if (mode == NotifyModePref.off) return;
     if (mode == NotifyModePref.mentions && !mentioned) return;

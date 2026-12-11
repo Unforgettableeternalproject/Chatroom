@@ -63,11 +63,14 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
             attachmentIds: attachmentIds,
             participantId: myId,
           );
-      ref.invalidate(roomAllQuestionsProvider(widget.roomId));
     } on ApiException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(AppLocalizations.of(context).chatAnswerFailed(e.message))));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(AppLocalizations.of(context).chatAnswerFailed(e.message))));
+      }
+    } finally {
+      // 失敗也要重抓：409 已被別人答掉時，列表要跟上
+      ref.invalidate(roomAllQuestionsProvider(widget.roomId));
     }
   }
 

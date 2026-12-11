@@ -23,7 +23,9 @@ final roomAllQuestionsProvider = FutureProvider.autoDispose
   ref.onDispose(sub.cancel);
   final timer = Timer(const Duration(seconds: 90), ref.invalidateSelf);
   ref.onDispose(timer.cancel);
-  final pid = ref.read(settingsRepoProvider).participantId(roomId);
+  // watch：join 完才拿得到身分，之後要能自動重抓
+  final pid = ref.watch(identityProvider(roomId)).value?.participantId ??
+      ref.read(settingsRepoProvider).participantId(roomId);
   if (pid == null) return const [];
   return ref
       .read(questionsApiProvider)

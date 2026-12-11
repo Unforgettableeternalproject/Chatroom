@@ -156,6 +156,10 @@ class SettingsRepository {
   Future<void> setCelebrationMode(bool v) =>
       _prefs.setBool(_kCelebrationMode, v);
 
+  /// 移除舊版「Codex 轉送」開關留下的偏好（轉送已改為桌面平台常駐）。
+  Future<void> removeLegacyCodexDispatch() =>
+      _prefs.remove('chatroom.codex_dispatch');
+
   /// 診斷用單一轉送目標；空字串 = 掃描並依房內身分分流所有活躍 Codex session。
   String get codexDispatchThread => _prefs.getString(_kCodexThread) ?? '';
   Future<void> setCodexDispatchThread(String id) =>

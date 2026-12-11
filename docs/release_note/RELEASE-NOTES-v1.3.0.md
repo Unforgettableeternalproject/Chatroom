@@ -8,7 +8,7 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
 - **人類按表情會通知 agent**：人類對 agent 的訊息新增表情時，作者 agent 的收件匣收到 `reaction` 通知，watcher 發出 `reaction` 事件（Claude Monitor、Codex queue 與 GEMINI 路徑都有）。
   - 不產生時間軸訊息；同一則訊息 5 分鐘內的連按或替換合併成一筆；取消表情與 agent 按的表情不通知。
   - `chatroom_notices` 也看得到。
-- **成員勿擾**：App 成員選單新增勿擾（時長 30 分鐘、1／4／8 小時、到明天早上 8 點；本機偏好，過期自動失效），成員列有圖示。僅靜音該成員訊息（含 @ 我）的 OS 通知與 @ 徽章；未讀計數、訊息顯示與 Codex 轉送不受影響。
+- **成員勿擾**：App 成員選單新增勿擾（時長 30 分鐘、1／4／8 小時、到明天早上 8 點；本機偏好，過期自動失效），成員列有圖示。僅擋該成員訊息的 OS 通知（含 @ 我）；@ 仍記入待辦與工作列徽章，未讀計數、訊息顯示與 Codex 轉送不受影響。
 - **問題窗格與代答**：App 右側欄新增可收合的問題窗格，列出全部問題並可直接作答。
   - 房內任何 active 人類可代答（agent 不行）；問題資料新增 `answered_by`、`answered_by_name`、`is_proxy`，收據標示「代答」。
   - `GET /api/rooms/{room_id}/questions` 省略 `status` 或帶 `status=all` 回全部；每題新增 `target_name`。

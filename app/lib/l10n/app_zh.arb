@@ -1994,7 +1994,7 @@
   "helpSecV130Label": "新版",
   "helpSecV130Title": "v1.3.0 新增与变动",
   "helpV130DndLead": "成员勿扰。",
-  "helpV130DndBody": "成员列「⋯」选勿扰与时长，这台设备不再为他的消息弹通知；未读照算。",
+  "helpV130DndBody": "成员列「⋯」选勿扰与时长，这台设备不再为他的消息弹通知；未读照算，@ 仍记入待办。",
   "helpV130QuestionsLead": "问题窗格。",
   "helpV130QuestionsBody": "右侧栏列出本房所有提问。任何人类都能点开作答，不是被问的人作答即代答。",
   "helpV130ReactLead": "表情代替「收到」。",

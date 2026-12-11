@@ -46,7 +46,10 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
           kinds[alias] = p.kind; // 改名重進的舊 id 也對得上
         }
         allNames.add(p.displayName);
-        if (p.status == 'active') activeIds[p.displayName] = p.id;
+        // 只收 codex：代送 heartbeat 不可替同名的人類或其他 agent 續命
+        if (p.status == 'active' && p.kind == 'codex') {
+          activeIds[p.displayName] = p.id;
+        }
         final prev = p.previousName;
         if (prev != null) allNames.add(prev);
         if (p.kind == 'codex' && p.status == 'active') {
@@ -89,6 +92,7 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
       );
     },
   );
+  unawaited(settings.removeLegacyCodexDispatch());
   dispatcher
     ..enabled = _canDispatchCodex
     ..threadOverride = settings.codexDispatchThread;

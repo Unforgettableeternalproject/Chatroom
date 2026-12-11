@@ -9567,7 +9567,7 @@
   "@helpV130DndLead": {
     "description": "v1.3.0 說明"
   },
-  "helpV130DndBody": "成員列「⋯」選勿擾與時長，這台裝置不再為他的訊息跳通知；未讀照算。",
+  "helpV130DndBody": "成員列「⋯」選勿擾與時長，這台裝置不再為他的訊息跳通知；未讀照算，@ 仍記入待辦。",
   "@helpV130DndBody": {
     "description": "v1.3.0 說明"
   },
