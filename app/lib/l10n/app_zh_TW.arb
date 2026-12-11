@@ -6125,7 +6125,7 @@
   "@boardOutcomeBlockedStillAttached": {
     "description": "宣告結局停用：還掛著房"
   },
-  "boardOutcomeBlockedNeverAttached": "從沒掛過聊天室，沒有東西可以收尾",
+  "boardOutcomeBlockedNeverAttached": "從沒掛過聊天室，沒有東西可以收尾，可點此放棄",
   "@boardOutcomeBlockedNeverAttached": {
     "description": "宣告結局停用：從沒掛過房"
   },
@@ -7670,6 +7670,23 @@
   "boardDeleteAction": "永久刪除",
   "@boardDeleteAction": {
     "description": "刪除任務板確認鈕"
+  },
+  "boardAbandonTitle": "放棄這塊板？",
+  "@boardAbandonTitle": {
+    "description": "放棄任務板確認框標題（從沒掛過房的板，直接刪除）"
+  },
+  "boardAbandonBody": "「{name}」從沒掛過聊天室。會直接刪除，不列入已收尾，無法復原。",
+  "@boardAbandonBody": {
+    "description": "放棄任務板確認框內文",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "boardAbandonAction": "放棄",
+  "@boardAbandonAction": {
+    "description": "放棄任務板確認鈕"
   },
   "boardDeletedDone": "已刪除「{name}」",
   "@boardDeletedDone": {
@@ -9497,9 +9514,27 @@
       }
     }
   },
+  "qPanelTitleCount": "問題 {count}",
+  "@qPanelTitleCount": {
+    "description": "問題窗格標頭，帶進行中問題數量（比照成員標頭）",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "qPanelEmpty": "沒有問題",
   "@qPanelEmpty": {
     "description": "問題窗格空狀態"
+  },
+  "qPanelLoadFailed": "問題載入失敗：{reason}",
+  "@qPanelLoadFailed": {
+    "description": "問題窗格讀取失敗時顯示的短句（不可顯示成空狀態）",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
   },
   "qStatusPending": "待答",
   "@qStatusPending": {
@@ -9615,7 +9650,7 @@
   "@helpV130GeminiLead": {
     "description": "v1.3.0 說明"
   },
-  "helpV130GeminiBody": "新增 GEMINI 類型（Antigravity CLI），成員列以專屬顏色標示。",
+  "helpV130GeminiBody": "新增 GEMINI 類型（Antigravity CLI），成員列以專屬顏色標示。桌面版 App 會像 Codex 一樣常駐喚醒本機 agy CLI 的對話；Desktop App 的對話可加入但喚醒不了。",
   "@helpV130GeminiBody": {
     "description": "v1.3.0 說明"
   },
@@ -9667,5 +9702,23 @@
   "boardTaskNotifyEmpty": "請輸入內容",
   "@boardTaskNotifyEmpty": {
     "description": "通知相關人錯誤 422"
+  },
+  "notifyGeminiDisabled": "Gemini 轉送已停用：{reason}",
+  "@notifyGeminiDisabled": {
+    "description": "Gemini 轉送狀態：不可用原因",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsGeminiConversations": "本機可喚醒的 Gemini 對話：{count} 個",
+  "@settingsGeminiConversations": {
+    "description": "設定頁：本機可喚醒的 Gemini 對話數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

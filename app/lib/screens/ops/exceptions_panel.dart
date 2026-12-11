@@ -15,6 +15,7 @@ import '../../widgets/kind_badge.dart';
 import '../../widgets/markdown_body.dart';
 import '../../widgets/reveal.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 寬版／窄版的界線。與回報面板同一個值：兩塊面板疊法一樣，界線不一樣的話
 /// 同一個視窗寬度會出現兩種行為。
@@ -181,7 +182,7 @@ class _ExceptionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      InkWell(
+      UepTap(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),

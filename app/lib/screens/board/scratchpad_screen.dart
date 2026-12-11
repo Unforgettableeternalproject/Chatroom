@@ -20,6 +20,7 @@ import '../../widgets/kind_badge.dart';
 import '../../widgets/reveal.dart';
 import '../../widgets/scratchpad_tag.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 想法板：**先把腦裡的東西倒進去**，之後再整理成卡。
 ///
@@ -814,7 +815,7 @@ class _TagFilterBar extends StatelessWidget {
           required bool on,
           required Color color,
           required VoidCallback onTap}) =>
-      InkWell(
+      UepTap(
         onTap: onTap,
         borderRadius: BorderRadius.circular(3),
         child: Container(
@@ -1011,7 +1012,7 @@ class _BlockCardState extends State<_BlockCard> {
           const SizedBox(height: 8),
           Divider(height: 1, color: s.hairline),
           const SizedBox(height: 6),
-          InkWell(
+          UepTap(
             onTap: () => setState(() => _notesOpen = !_notesOpen),
             child: Row(children: [
               Icon(_notesOpen ? Icons.expand_less : Icons.expand_more,
@@ -1330,7 +1331,7 @@ class _Tiny extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -1554,7 +1555,7 @@ class _PadRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),

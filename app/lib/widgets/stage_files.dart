@@ -15,6 +15,7 @@ import '../state/messages_providers.dart';
 import 'attachment_view.dart';
 import 'reveal.dart';
 import 'uep_button.dart';
+import 'uep_tap.dart';
 
 /// 階段素材（共享附件）的畫面元件。
 ///
@@ -299,7 +300,7 @@ class _StageFileRow extends ConsumerWidget {
             // （[openAttachmentPreview]）——素材與附件在使用者眼裡是同一種
             // 東西，兩套實作會長出兩種行為
             Flexible(
-              child: InkWell(
+              child: UepTap(
                 onTap: () => openAttachmentPreview(
                   context,
                   ref,
@@ -567,7 +568,7 @@ Future<void> showAddToStageDialog(
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (final (o, c) in stages)
-                  InkWell(
+                  UepTap(
                     onTap: () => Navigator.of(dialogContext).pop(c),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 9),

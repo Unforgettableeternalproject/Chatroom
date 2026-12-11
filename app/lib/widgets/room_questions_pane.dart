@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:logging/logging.dart';
 
 import '../api/attachments_api.dart';
 import '../core/errors/api_exception.dart';
@@ -14,6 +15,9 @@ import '../state/room_questions_all_provider.dart';
 import 'kind_badge.dart';
 import 'question_card.dart';
 import 'reveal.dart';
+import 'uep_tap.dart';
+
+final _log = Logger('room_questions_pane');
 
 /// 右側欄的「問題」窗格：本房所有 agent 對人類的提問。
 ///
@@ -111,44 +115,57 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
   Widget build(BuildContext context) {
     final s = context.uep;
     final l10n = AppLocalizations.of(context);
-    final all =
-        ref.watch(roomAllQuestionsProvider(widget.roomId)).value ?? const [];
+    final async = ref.watch(roomAllQuestionsProvider(widget.roomId));
+    final all = async.value ?? const <Question>[];
+    // 讀取失敗不能講成「沒有問題」：有舊資料就照舊顯示，沒有才顯示錯誤
+    final loadError = async.hasError && !async.hasValue ? async.error : null;
+    if (loadError != null) {
+      _log.warning('問題列表讀取失敗', loadError, async.stackTrace);
+    }
     final pending = all.where((q) => q.isPending).toList();
     final ended = all.where((q) => !q.isPending).toList();
     final canAnswer = widget.myId != null && !widget.archived;
 
-    final header = InkWell(
+    // 與成員窗格的標頭同款：置中、同字級；箭頭放右側，不影響置中
+    final header = UepTap(
       onTap: widget.onToggle,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-        child: Row(children: [
-          Flexible(
-            child: MonoLabel(l10n.qPanelTitle,
-                size: 9, color: UepColors.gold, letterSpacing: 1.6),
-          ),
-          if (pending.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: BoxDecoration(
-                color: UepColors.gold.withValues(alpha: .16),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(l10n.qPanelOpenCount(pending.length),
-                  style: UepText.mono(size: 10, color: UepColors.gold)),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: MonoLabel(l10n.qPanelTitleCount(pending.length),
+                  color: UepColors.gold, letterSpacing: 1.6),
+            ),
+            Positioned(
+              right: 10,
+              child: Icon(
+                  widget.collapsed ? Icons.expand_less : Icons.expand_more,
+                  size: 15,
+                  color: s.inkMute),
             ),
           ],
-          const Spacer(),
-          Icon(widget.collapsed ? Icons.expand_less : Icons.expand_more,
-              size: 15, color: s.inkMute),
-        ]),
+        ),
       ),
     );
 
+    final emptyText = loadError == null
+        ? l10n.qPanelEmpty
+        : l10n.qPanelLoadFailed(
+            loadError is ApiException ? loadError.message : '$loadError');
     final list = all.isEmpty
         ? Center(
-            child: Text(l10n.qPanelEmpty,
-                style: UepText.mono(size: 10, color: s.inkMute)))
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(emptyText,
+                  textAlign: TextAlign.center,
+                  style: UepText.mono(
+                      size: 10,
+                      color: loadError == null ? s.inkMute : UepColors.gold)),
+            ))
         : ListView(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             children: [
@@ -197,7 +214,7 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
+          UepTap(
             borderRadius: BorderRadius.circular(8),
             onTap: tappable
                 ? () => setState(() {

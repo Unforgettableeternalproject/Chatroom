@@ -46,8 +46,9 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
           kinds[alias] = p.kind; // 改名重進的舊 id 也對得上
         }
         allNames.add(p.displayName);
-        // 只收 codex：代送 heartbeat 不可替同名的人類或其他 agent 續命
-        if (p.status == 'active' && p.kind == 'codex') {
+        // 只收 codex／gemini：代送 heartbeat 不可替同名的人類或其他 agent 續命
+        if (p.status == 'active' &&
+            (p.kind == 'codex' || p.kind == 'gemini')) {
           activeIds[p.displayName] = p.id;
         }
         final prev = p.previousName;
@@ -72,6 +73,20 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
     // queue 的東西撤不回來
     onBoardNotified: (roomId, seq) =>
         unawaited(settings.setBoardNotifiedSeq(roomId, seq)),
+    fetchGeminiAssignments: (sessionKey) {
+      final tail = sessionKey.length > 8
+          ? sessionKey.substring(sessionKey.length - 8)
+          : sessionKey;
+      // 與 Codex 同一套報到：帶 kind／host 才會被歸進指派 UI 的「本機、活躍」；
+      // label 是探索到的佔位，不可蓋掉 agy 自報的名字
+      return assignmentsApi.listForSession(
+        sessionKey,
+        kind: 'gemini',
+        label: 'Gemini-$tail',
+        host: localHostName,
+        labelFallback: true,
+      );
+    },
     fetchAssignments: (threadId) {
       final tail = threadId.length > 8
           ? threadId.substring(threadId.length - 8)

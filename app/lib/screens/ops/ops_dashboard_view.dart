@@ -9,6 +9,7 @@ import '../../widgets/kind_badge.dart';
 import '../../widgets/markdown_body.dart';
 import '../../widgets/run_report_panel.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 執行儀表板的畫面本體（REMOTE-OPS-PLAN §4.4）。
 ///
@@ -1056,7 +1057,7 @@ class _RunCard extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         borderRadius: radius,
-        child: InkWell(
+        child: UepTap(
           onTap: onTap,
           borderRadius: radius,
           child: Padding(padding: const EdgeInsets.all(12), child: child),
@@ -1196,7 +1197,7 @@ class _SmallButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: enabled ? onTap : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

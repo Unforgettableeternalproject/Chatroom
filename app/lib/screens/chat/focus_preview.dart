@@ -6,6 +6,7 @@ import '../../core/theme/uep_theme.dart';
 import '../../core/theme/uep_tokens.dart';
 import '../../l10n/l10n.dart';
 import '../../models/message.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 目標離最新超過這麼多則，就改用預覽而不往回載。
 ///
@@ -140,7 +141,7 @@ class JumpLatestButton extends StatelessWidget {
       left: 0,
       right: 0,
       child: Center(
-        child: InkWell(
+        child: UepTap(
           key: const Key('jump-latest'),
           borderRadius: BorderRadius.circular(999),
           onTap: onTap,

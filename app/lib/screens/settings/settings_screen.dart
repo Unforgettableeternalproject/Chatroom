@@ -900,6 +900,8 @@ class _CodexDispatchStatusView extends StatelessWidget {
               : l10n.settingsCodexPendingNone,
           if (st.lastEvent.isNotEmpty)
             l10n.settingsCodexLastEvent(st.lastEvent),
+          if (st.geminiLocal > 0) l10n.settingsGeminiConversations(st.geminiLocal),
+          if (st.geminiNote.isNotEmpty) st.geminiNote,
         ];
         return Container(
           width: double.infinity,

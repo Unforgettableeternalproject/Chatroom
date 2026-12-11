@@ -18,6 +18,8 @@ import '../../widgets/host_mode_toggle.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/rename_dialog.dart';
 import '../../widgets/uep_button.dart';
+import 'board_delete_flow.dart';
+import '../../widgets/uep_tap.dart';
 
 /// Board Library：左欄 BOARDS 分頁的內容。
 ///
@@ -41,65 +43,19 @@ class _BoardListPaneState extends ConsumerState<BoardListPane> {
     await ref.read(boardLibraryProvider(_status).future);
   }
 
-  /// 永久刪除一塊板。**只有已收尾的板**（Hub 對未收尾的回 409
-  /// `board_not_settled`），限 owner，不可復原。
+  /// 永久刪除一塊板。Hub 只放行已收尾的板，或從沒掛過房的板（放棄，
+  /// `outcome_block_reason == never_attached`）；限 owner，不可復原。
   Future<void> _delete(BoardSummary board) async {
-    final s = context.uep;
-    final l10n = AppLocalizations.of(context);
-    final reasonCtl = ref.read(hostViewProvider) ? TextEditingController() : null;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.boardDeleteTitle,
-            style: UepText.pageTitle(color: s.inkTitle)),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(l10n.boardDeleteBody(board.name),
-                style:
-                    UepText.serif(size: 14.5, color: s.inkSoft, height: 1.6)),
-          ),
-          if (reasonCtl != null) ...[
-            const SizedBox(height: 12),
-            HostReasonField(controller: reasonCtl),
-          ],
-        ]),
-        actions: [
-          UepButton(
-            label: l10n.commonCancel,
-            variant: UepButtonVariant.outline,
-            small: true,
-            onPressed: () => Navigator.of(context).pop(false),
-          ),
-          UepButton(
-            label: l10n.boardDeleteAction,
-            variant: UepButtonVariant.danger,
-            small: true,
-            onPressed: () => Navigator.of(context).pop(true),
-          ),
-        ],
-      ),
+    final deleted = await confirmAndDeleteBoard(
+      context,
+      ref,
+      boardId: board.id,
+      boardName: board.name,
+      abandon: !board.isSettled && board.outcomeBlockReason == 'never_attached',
     );
-    if (ok != true || !mounted) return;
-    try {
-      await runWithHostReason(
-        reasonCtl?.text,
-        () => ref.read(boardsApiProvider).delete(board.id,
-            sessionKey: ref.read(appConfigProvider).deviceKey),
-      );
-      for (final v in ['active', 'settled']) {
-        ref.invalidate(boardLibraryProvider(v));
-      }
-      if (!mounted) return;
-      // 開著的正是這塊板的話，它的頁面已經沒有東西可以畫
-      if (widget.selectedBoardId == board.id) context.go('/rooms');
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(l10n.boardDeletedDone(board.name))));
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
-    }
+    if (!deleted || !mounted) return;
+    // 開著的正是這塊板的話，它的頁面已經沒有東西可以畫
+    if (widget.selectedBoardId == board.id) context.go('/rooms');
   }
 
   /// 改板的名字（c271c7ff）。限 owner——Hub 那邊也是。
@@ -291,9 +247,12 @@ class _BoardListPaneState extends ConsumerState<BoardListPane> {
                     onRename: boards[i].myRole == 'owner'
                         ? () => _rename(boards[i])
                         : null,
-                    // 刪除只給已收尾的板（Hub `board_not_settled`）
+                    // 刪除只給已收尾的板（Hub `board_not_settled`），或從沒掛過
+                    // 房、宣告不了結局的板（放棄）
                     onDelete: boards[i].myRole == 'owner' &&
-                            boards[i].isSettled
+                            (boards[i].isSettled ||
+                                boards[i].outcomeBlockReason ==
+                                    'never_attached')
                         ? () => _delete(boards[i])
                         : null,
                   ),
@@ -357,7 +316,7 @@ class _BoardStatusToggle extends StatelessWidget {
     Widget segment(String value, String label) {
       final active = status == value;
       return Expanded(
-        child: InkWell(
+        child: UepTap(
           onTap: () => onChanged(value),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 5),
@@ -493,7 +452,7 @@ class _BoardTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
@@ -754,7 +713,7 @@ class _VisibilityOption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 6),

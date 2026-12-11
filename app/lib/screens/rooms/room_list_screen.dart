@@ -27,6 +27,7 @@ import '../../widgets/empty_error_states.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/host_mode_toggle.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 房間列表（桌機左欄 / 手機整頁共用）。
 class RoomListPane extends ConsumerStatefulWidget {
@@ -190,7 +191,7 @@ class _RoomListPaneState extends ConsumerState<RoomListPane> {
                         ),
                       ),
                       if (_search.text.isNotEmpty)
-                        InkWell(
+                        UepTap(
                           onTap: () => setState(_search.clear),
                           child: Icon(Icons.close, size: 13, color: s.inkMute),
                         ),
@@ -299,7 +300,7 @@ class _StatusToggle extends StatelessWidget {
     Widget segment(String value, String label) {
       final active = status == value;
       return Expanded(
-        child: InkWell(
+        child: UepTap(
           onTap: () => onChanged(value),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 5),
@@ -362,7 +363,7 @@ class _RoomTile extends ConsumerWidget {
         !selected;
     final pinned = ref.watch(pinnedIdsProvider(PinKind.room)).contains(room.id);
 
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
@@ -941,7 +942,7 @@ class _KindPicker extends StatelessWidget {
       final usable = enabled && available;
       return Padding(
         padding: const EdgeInsets.only(bottom: 6),
-        child: InkWell(
+        child: UepTap(
           onTap: usable ? () => onChanged(kind) : null,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),

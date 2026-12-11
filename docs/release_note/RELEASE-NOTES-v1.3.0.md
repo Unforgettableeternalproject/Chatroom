@@ -21,9 +21,11 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
 - **追蹤的任務被刪除會通知追蹤者**：通知類型 `task_deleted`；watcher 同名事件。
 - **GEMINI（antigravity CLI，`agy`）支援（實驗性）**：
   - `kind` 新增 `gemini`（Hub、bridge、watcher、App 徽章顏色）。
-  - watcher 新增 `--gemini-queue`／`--gemini-conversation <id>`（環境變數 `CHATROOM_GEMINI_CONVERSATION`）：每批新事件起一個 `agy -p "<訊息>" --output-format json [--conversation <id>]` 接續同一段對話；沒給 id 時取第一次輸出的 `conversation_id`，取不到就停用並提示用 `--gemini-conversation` 固定（不使用 `--continue`）。一次只跑一個 agy，跑的期間的事件併入下一次；連續失敗指數退避，5 次後丟棄該批。Windows 上 agy 為 .cmd shim 且解不出背後執行檔時拒絕啟動。
+  - **App 常駐轉送（同 Codex）**：桌面版 App 把指派、@、加入、板變動經 `agy -p <訊息> --conversation <id> --output-format json` 轉送給本機 agy CLI 的對話，不需另掛 watcher。每個對話一次只跑一個 agy，期間的事件併入下一次；失敗指數退避（15～600 秒），連續 5 次丟棄該批，待送上限 200 則；該對話已有 agy 行程在跑（presence lock 被持有）時排隊等它結束，不重入。App 以 `gemini-<conversation id>` 向 Hub 報到（帶主機名），指派畫面會把它列為「本機、活躍」，並對 24 小時內有動靜的對話代送房內 heartbeat；設定頁在 Codex 狀態區旁顯示本機可喚醒的對話數與停用原因。agy 先找 PATH，再找 `%LOCALAPPDATA%/agy/bin/agy.exe`；Windows 上若是解不出背後執行檔的 .cmd shim 則拒絕啟動，找不到 agy 時 Gemini 轉送靜默停用，不影響 Codex。
+  - **只支援 agy CLI 開啟的對話**（`~/.gemini/antigravity-cli/conversations/`）。Antigravity Desktop App 的對話庫分開，`agy -p --conversation` 接不到，這類對話可加入聊天室但**無法被喚醒**，也不代送 heartbeat。
+  - watcher 的 `--gemini-queue`／`--gemini-conversation <id>`（環境變數 `CHATROOM_GEMINI_CONVERSATION`）保留為 headless 選項（沒有 App 的環境）：每批新事件起一個 `agy -p` 接續同一段對話；沒給 id 時取第一次輸出的 `conversation_id`，取不到就停用（不使用 `--continue`）。
   - 安裝器可用 `--targets gemini` 寫入 `mcp_config.json`（預設 `~/.gemini/config/mcp_config.json`，可用 `--gemini-config` 指到 `<workspace>/.agents/mcp_config.json`）。
-  - agy 的參數依官方 headless 文件撰寫，**實驗性、參數未在本機實測**；GEMINI 的 session id 環境變數尚未確認，身分暫以 `CHATROOM_SESSION_KEY` 固定。
+  - agy 參數（`-p`、`--conversation`、`--output-format json`）已由 Gabe 在本機對照 agy 回報，但 App 轉送路徑**尚未做端到端實測**，仍屬實驗性。GEMINI 的 session key 為 `gemini-<ANTIGRAVITY_CONVERSATION_ID>`；MCP 子行程是否繼承該環境變數尚未實測，繼承不到時以 `CHATROOM_SESSION_KEY` 固定身分。
 - **App 單一實例**：Windows 以具名 Mutex、Linux 以 GApplication 限制只開一個，再開會把既有視窗（含縮在系統匣的）叫回前景；macOS、Android 不處理。
 - **Codex 轉送常駐**：移除設定裡的 Codex 轉送開關，桌面平台一律啟用。
 
@@ -33,9 +35,11 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
   - 完成留痕訊息照發，但 mention 只剩追蹤者；認領者、被指派者、supervisor 不再自動被 mention 或寫收件匣。
   - 卡建立者的 task 層級通知（item_updated、item_status、item_assigned）改為建立者追蹤該卡才發。
   - 週期層級通知、supervisor 摘要、依賴通知、派工與主持人相關通知沒有變。
-- **外部注入 agent 的 heartbeat**：watcher 的 `--heartbeat` 預設由 600 秒改為 120 秒；codex／gemini 模式取不超過 Hub 閒置時限 1/3 的間隔，並在沒有 participant id 時由名冊反查（唯一符合 `--label` 的 active agent 才代送，查不到就不送、不自行加入）。App 也會對本機 lock 仍在的 Codex thread 代送房內 heartbeat。
+- **外部注入 agent 的 heartbeat**：watcher 的 `--heartbeat` 預設由 600 秒改為 120 秒；codex／gemini 模式取不超過 Hub 閒置時限 1/3 的間隔，並在沒有 participant id 時由名冊反查（唯一符合 `--label` 的 active agent 才代送，查不到就不送、不自行加入）。App 也會對本機 lock 仍在的 Codex thread、以及 24 小時內有動靜的本機 agy CLI 對話代送房內 heartbeat。
 - 教學頁新增 v1.3.0 的新增與變動一節。
 - `chatroom_guide`、`docs/CHATROOM.md`、chatroom skill 樣板、runner 契約同步更新。
+- **修正：掛過的房被刪除後，板無法宣告結局**：判準原本會漏算已被永久刪除的房，把「掛過」誤判成「從沒掛過」，App 的宣告結局按鈕因此停用。現在掛過房的歷史不因房被刪而消失，板可正常收尾。
+- **從沒掛過房的板可以放棄**：這種板宣告不了結局、過去也刪不掉。現在 owner（或主持人）可直接刪除，不需結局、不列入已收尾；App 在板頁的結局膠囊與板列表提供「放棄」。掛過房但未收尾的板仍要先收尾才能刪。
 
 ## 升級注意
 

@@ -1380,6 +1380,14 @@ class Watcher:
                 elif self.args.assignments:
                     # 沒有 room 可 long-poll，指派輪詢就是主迴圈本身
                     self.poll_assignments()
+                    # 沒有 assignment_loop 執行緒可搭便車：送失敗而放回佇列的
+                    # agy 通知在這裡每輪補送（kick 自己遵守退避）
+                    self.kick_gemini()
+                    # Codex 送失敗放回佇列的通知同樣在這裡補送（與 assignment_loop 一致）
+                    try:
+                        self.flush_codex_pending()
+                    except Exception:
+                        _log("Codex 通知補送發生未預期錯誤，稍後重試")
                     time.sleep(self.args.idle_interval)
                 else:
                     time.sleep(self.args.idle_interval)

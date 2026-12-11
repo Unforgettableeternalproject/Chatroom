@@ -8,6 +8,7 @@ import '../../state/runner_kit_providers.dart';
 import '../../widgets/empty_error_states.dart';
 import '../../widgets/uep_button.dart';
 import 'runner_workspaces_section.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 執行器層的「允許派工 agent 使用的 MCP 伺服器」。
 ///
@@ -260,7 +261,7 @@ class _RunnerMcpCardState extends ConsumerState<_RunnerMcpCard> {
       });
     }
 
-    return InkWell(
+    return UepTap(
       onTap: (_saving || required) ? null : () => toggle(!checked),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),

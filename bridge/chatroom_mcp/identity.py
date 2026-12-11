@@ -30,10 +30,12 @@ _PLATFORM_SESSION_VARS: dict[str, tuple[tuple[str, str], ...]] = {
     # （CODEX_THREAD_ID 只注入 shell 工具）。thread id 的實際管道是 tool call
     # 的 `_meta`，見 codex_thread_id_from_meta
     "codex": (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID")),
-    # Gemini（antigravity CLI，指令 agy）。它的 session id 環境變數尚未查證，
-    # 不編造——先留空，session_key 退回每進程各自生成；查到後在這裡補
-    # ("gemini", "<環境變數名>")，並以 CHATROOM_SESSION_KEY 固定身分作為過渡
-    "gemini": (),
+    # Gemini（antigravity CLI，指令 agy）。agy 執行環境有
+    # ANTIGRAVITY_CONVERSATION_ID（Gabe 在 agy 內回報；**MCP 子進程是否繼承
+    # 未實測**）。繼承不到時 session_key 退回每進程各自生成，可用
+    # CHATROOM_SESSION_KEY 固定身分。對外 key 為 `gemini-<conversation id>`，
+    # App 常駐轉送（gemini_dispatcher）以同一把 key 認人
+    "gemini": (("gemini", "ANTIGRAVITY_CONVERSATION_ID"),),
 }
 
 _UUID_RE = re.compile(
@@ -75,6 +77,9 @@ def session_key(kind: str | None = None) -> str:
          Codex 0.167.2 拉起的 MCP 子進程環境沒有它們；thread id 來自 tool
          call 的 ``_meta``（server.py 讀取，且對外用裸 UUID、不加前綴，
          與 App 掃到的 writer lock 同值）。見 codex_thread_id_from_meta
+
+       - Gemini（agy）：``ANTIGRAVITY_CONVERSATION_ID``，key 為
+         ``gemini-<conversation id>``（MCP 子進程是否繼承該變數尚未實測）
 
        以它當識別符，同一個 session 重連時身分與游標延續，新 session 天然
        是新 participant。

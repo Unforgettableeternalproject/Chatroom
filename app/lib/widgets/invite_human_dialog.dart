@@ -12,6 +12,7 @@ import '../state/app_providers.dart';
 import '../state/assignments_providers.dart';
 import 'kind_badge.dart';
 import 'uep_button.dart';
+import 'uep_tap.dart';
 
 /// 邀請一位已連上 Hub 的人類進這個房間。
 ///
@@ -200,7 +201,7 @@ class _HumanRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     final active = session.isActive;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 6),

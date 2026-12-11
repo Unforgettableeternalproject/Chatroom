@@ -12,6 +12,7 @@ import 'kind_badge.dart';
 import 'markdown_body.dart';
 import 'message_reactions.dart';
 import 'copyable_id.dart';
+import 'uep_tap.dart';
 
 /// 訊息操作回呼（由 ChatScreen 提供實作）。
 class MessageActions {
@@ -459,7 +460,7 @@ class _HoverAddReactionSlot extends StatelessWidget {
                   child: Builder(
                     builder: (btnContext) => Tooltip(
                       message: l10n.reactionAddTooltip,
-                      child: InkWell(
+                      child: UepTap(
                         key: const Key('reaction-add-button'),
                         borderRadius: BorderRadius.circular(999),
                         onTap: () => _open(btnContext),

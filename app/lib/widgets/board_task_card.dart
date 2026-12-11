@@ -8,6 +8,7 @@ import '../models/board.dart';
 import 'actor_name.dart';
 import 'copyable_id.dart';
 import 'kind_badge.dart';
+import 'uep_tap.dart';
 
 /// Board 的 Task 卡片。
 ///
@@ -91,7 +92,7 @@ class BoardTaskCard extends StatelessWidget {
         : axis == ClaimAxis.orphaned
             ? UepColors.error.withValues(alpha: .3)
             : s.hairline;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
@@ -372,7 +373,7 @@ class BoardTaskCard extends StatelessWidget {
     final moved = task.status == 'moved';
     // 搬走與取消同樣退到 .5：兩者都不是這裡的成果
     final faded = cancelled || moved;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Opacity(
         // 取消退得比完成更遠：完成是一個成果，取消只是一筆不再發生的事
@@ -676,7 +677,7 @@ class _TinyAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     final c = color ?? s.inkSoft;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -745,7 +746,7 @@ class _WatchToggle extends StatelessWidget {
       message: watching
           ? AppLocalizations.of(context).boardWatchOffTooltip
           : AppLocalizations.of(context).boardWatchOnTooltip,
-      child: InkWell(
+      child: UepTap(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),

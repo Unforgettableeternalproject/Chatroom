@@ -8,6 +8,7 @@ import '../core/theme/uep_tokens.dart';
 import '../l10n/l10n.dart';
 import '../state/app_providers.dart';
 import '../ws/realtime_service.dart';
+import 'uep_tap.dart';
 
 /// 標題列的連線狀態 pill（設計稿 top bar 三態 + syncing）。
 class ConnectionPill extends ConsumerWidget {
@@ -115,7 +116,7 @@ class _RetryCountdownState extends ConsumerState<_RetryCountdown> {
     final secs = remaining.inSeconds.clamp(0, 999).toInt();
     return Tooltip(
       message: AppLocalizations.of(context).commonRetryNowTooltip,
-      child: InkWell(
+      child: UepTap(
         borderRadius: BorderRadius.circular(999),
         onTap: () => ref.read(realtimeServiceProvider).retryNow(),
         child: _pill(
