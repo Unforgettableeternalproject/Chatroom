@@ -724,48 +724,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         ]),
         if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) ...[
           const SizedBox(height: 22),
-          Row(children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(l10n.settingsCodexForwardLabel,
-                      style: UepText.sans(size: 13.5, color: s.inkTitle)),
-                  const SizedBox(height: 3),
-                  Text(l10n.settingsCodexForwardHint,
-                      style: UepText.serif(size: 12, color: s.inkMute)),
-                ],
-              ),
-            ),
-            Switch(
-              value: ref.watch(settingsRepoProvider).codexDispatchEnabled,
-              activeThumbColor: UepColors.gold,
-              activeTrackColor: UepColors.gold.withValues(alpha: .28),
-              onChanged: (v) async {
-                await ref.read(settingsRepoProvider).setCodexDispatchEnabled(v);
-                ref.read(codexDispatcherProvider).enabled = v;
-                setState(() {});
+          SettingsInputBox(
+            child: TextField(
+              controller: _codexThreadController,
+              style: UepText.sans(size: 13, color: s.ink),
+              decoration: settingsInputDecoration(l10n.settingsCodexThreadHint, s),
+              onSubmitted: (v) async {
+                await ref
+                    .read(settingsRepoProvider)
+                    .setCodexDispatchThread(v);
+                ref.read(codexDispatcherProvider).threadOverride = v.trim();
               },
             ),
-          ]),
-          if (ref.watch(settingsRepoProvider).codexDispatchEnabled) ...[
-            const SizedBox(height: 8),
-            SettingsInputBox(
-              child: TextField(
-                controller: _codexThreadController,
-                style: UepText.sans(size: 13, color: s.ink),
-                decoration: settingsInputDecoration(l10n.settingsCodexThreadHint, s),
-                onSubmitted: (v) async {
-                  await ref
-                      .read(settingsRepoProvider)
-                      .setCodexDispatchThread(v);
-                  ref.read(codexDispatcherProvider).threadOverride = v.trim();
-                },
-              ),
-            ),
-            const SizedBox(height: 10),
-            _CodexDispatchStatusView(ref.read(codexDispatcherProvider)),
-          ],
+          ),
+          const SizedBox(height: 10),
+          _CodexDispatchStatusView(ref.read(codexDispatcherProvider)),
         ],
       ],
     );

@@ -84,7 +84,7 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
     },
   );
   dispatcher
-    ..enabled = _canDispatchCodex && settings.codexDispatchEnabled
+    ..enabled = _canDispatchCodex
     ..threadOverride = settings.codexDispatchThread;
   return dispatcher;
 });
@@ -110,6 +110,7 @@ final notificationBootstrapProvider = Provider<void>((ref) {
   final settings = ref.read(settingsRepoProvider);
 
   center.mode = settings.notifyMode;
+  center.isMemberMuted = settings.isMemberDnd;
   // 系統匣選單改的通知模式走 AppConfigNotifier（它碰不到這裡：通知中心
   // 經 realtime 反過來依賴 appConfigProvider），所以由這邊接住那次變更
   ref.listen(appConfigProvider.select((c) => c.notifyModeRevision), (_, _) {

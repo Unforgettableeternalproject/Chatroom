@@ -134,6 +134,10 @@ class NotificationCenter {
   /// 不由發送的這一端預先替它決定。
   Stream<String> get mentionsOfMe => _mentionsOfMe.stream;
 
+  /// 這位成員此刻是否被我設為勿擾。每則訊息到達時才查，所以到期與設定
+  /// 變更都不必另外同步。null＝不套用。
+  bool Function(String roomId, String memberId)? isMemberMuted;
+
   Set<String> get followedRoomIds => _rooms.keys.toSet();
 
   /// 開始跟隨一個房間。重複呼叫會更新房名/身分（冪等）。
@@ -273,10 +277,21 @@ class NotificationCenter {
       _fresh.add(RoomFreshBatch(
           roomId: roomId, roomName: room.roomName, messages: everything));
     }
-    final fresh = fromOthers;
-    if (fresh.isEmpty) return;
+    if (fromOthers.isEmpty) return;
 
+    // 未讀照算：勿擾只管「要不要跳出來」，不管「有沒有新訊息」
     if (!_activity.isClosed) _activity.add(roomId);
+
+    // 勿擾中的成員：他的訊息（含 @ 我）不產生 OS 通知與 @ 徽章。
+    // 只作用在這之後的提示路徑——上面的 [everything]（Codex 轉送）與
+    // [activity]（未讀）都不看它。
+    final muted = isMemberMuted;
+    final fresh = muted == null
+        ? fromOthers
+        : fromOthers
+            .where((m) => m.senderId == null || !muted(roomId, m.senderId!))
+            .toList();
+    if (fresh.isEmpty) return;
 
     // 被 @ 的事實先發出去，任何抑制之前——見 mentionsOfMe 的說明
     final myName = room.myDisplayName;

@@ -253,14 +253,6 @@
   "@settingsNotifyOff": {
     "description": "通知模式：關閉"
   },
-  "settingsCodexForwardLabel": "轉送通知給 Codex",
-  "@settingsCodexForwardLabel": {
-    "description": "個人化分頁：Codex 轉送開關"
-  },
-  "settingsCodexForwardHint": "把提及與 Board 變動送到本機 Codex。",
-  "@settingsCodexForwardHint": {
-    "description": "Codex 轉送的說明"
-  },
   "settingsCodexThreadHint": "覆寫 thread id（選填）",
   "@settingsCodexThreadHint": {
     "description": "Codex thread id 欄位的提示文字"
@@ -9440,5 +9432,127 @@
   "settingsCloseToTrayUnsupported": "此桌面環境不支援",
   "@settingsCloseToTrayUnsupported": {
     "description": "Linux 偵測不到系統匣宿主時，開關旁的短句"
+  },
+  "dndMenuSet": "勿擾",
+  "@dndMenuSet": {
+    "description": "成員選單：對這位成員開啟勿擾（本機通知靜音）"
+  },
+  "dndMenuClear": "解除勿擾（剩 {remain}）",
+  "@dndMenuClear": {
+    "description": "成員選單：解除勿擾",
+    "placeholders": {
+      "remain": {
+        "type": "String"
+      }
+    }
+  },
+  "dndPickTitle": "勿擾 {name}",
+  "@dndPickTitle": {
+    "description": "勿擾時長對話框標題",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dndDur30m": "30 分鐘",
+  "@dndDur30m": {
+    "description": "勿擾時長選項"
+  },
+  "dndDur1h": "1 小時",
+  "@dndDur1h": {
+    "description": "勿擾時長選項"
+  },
+  "dndDur4h": "4 小時",
+  "@dndDur4h": {
+    "description": "勿擾時長選項"
+  },
+  "dndDur8h": "8 小時",
+  "@dndDur8h": {
+    "description": "勿擾時長選項"
+  },
+  "dndDurTomorrow": "到明天早上 8 點",
+  "@dndDurTomorrow": {
+    "description": "勿擾時長選項"
+  },
+  "dndTooltip": "勿擾中，剩 {remain}",
+  "@dndTooltip": {
+    "description": "成員列圖示提示",
+    "placeholders": {
+      "remain": {
+        "type": "String"
+      }
+    }
+  },
+  "qPanelTitle": "問題",
+  "@qPanelTitle": {
+    "description": "右側欄問題窗格標題"
+  },
+  "qPanelOpenCount": "{count} 待答",
+  "@qPanelOpenCount": {
+    "description": "問題窗格標頭的進行中數量",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "qPanelEmpty": "沒有問題",
+  "@qPanelEmpty": {
+    "description": "問題窗格空狀態"
+  },
+  "qStatusPending": "待答",
+  "@qStatusPending": {
+    "description": "問題狀態"
+  },
+  "qStatusAnswered": "已回答",
+  "@qStatusAnswered": {
+    "description": "問題狀態"
+  },
+  "qStatusSkipped": "已略過",
+  "@qStatusSkipped": {
+    "description": "問題狀態"
+  },
+  "qStatusExpired": "已過期",
+  "@qStatusExpired": {
+    "description": "問題狀態"
+  },
+  "qStatusCancelled": "已取消",
+  "@qStatusCancelled": {
+    "description": "問題狀態"
+  },
+  "qTargetAnyone": "任何人",
+  "@qTargetAnyone": {
+    "description": "問題對象未指定"
+  },
+  "qAskerToTarget": "{asker} → {target}",
+  "@qAskerToTarget": {
+    "description": "發問者與對象",
+    "placeholders": {
+      "asker": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "qAnsweredBy": "{name} 回答",
+  "@qAnsweredBy": {
+    "description": "回答者",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "qProxyAnsweredBy": "代答：{name}",
+  "@qProxyAnsweredBy": {
+    "description": "代答者",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   }
 }

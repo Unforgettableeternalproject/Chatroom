@@ -10,6 +10,8 @@ Color kindColor(String kind, {required BuildContext context}) {
       return UepColors.kindClaude;
     case 'codex':
       return UepColors.kindCodex;
+    case 'gemini':
+      return UepColors.kindGemini;
     case 'human':
       return UepColors.kindHuman;
     case 'uep':
