@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../core/theme/uep_theme.dart';
 import '../core/theme/uep_tokens.dart';
 import '../l10n/l10n.dart';
+import 'uep_tap.dart';
 
 /// 開發者模式用的 ID 小標：mono 小字、低調色，點一下複製 [value]。
 ///
@@ -30,7 +31,7 @@ class CopyableId extends StatelessWidget {
     final s = context.uep;
     return Tooltip(
       message: AppLocalizations.of(context).commonCopy,
-      child: InkWell(
+      child: UepTap(
         onTap: () => copyIdToClipboard(context, value),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),

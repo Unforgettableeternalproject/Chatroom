@@ -36,6 +36,7 @@ import 'board_split_inbox_dialog.dart';
 import 'board_task_drawer.dart';
 import 'board_task_edit_dialog.dart';
 import 'supervisor_panel.dart';
+import '../../widgets/uep_tap.dart';
 
 /// Board 全頁畫面（設計稿 artboard 01）。
 ///
@@ -1142,7 +1143,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (final o in done)
-                    InkWell(
+                    UepTap(
                       onTap: () {
                         setState(() => _selectedObjectiveId = o.id);
                         onPicked?.call();
@@ -1188,7 +1189,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     final l10n = AppLocalizations.of(context);
     return Material(
       color: s.bgSoft,
-      child: InkWell(
+      child: UepTap(
         key: const ValueKey('board-objective-switcher'),
         onTap: () => _openObjectivePicker(context, selected),
         child: Container(
@@ -1252,7 +1253,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     final accepts = !_readOnly &&
         _boardIdOrNull != null &&
         (o.status == 'active' || o.status == 'review');
-    final tile = InkWell(
+    final tile = UepTap(
       onTap: () {
         setState(() => _selectedObjectiveId = o.id);
         onPicked?.call();
@@ -2118,7 +2119,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
                 ),
               // 摺疊控制。三層樹在一個週期有五、六個階段時就會超過一屏，
               // 沒有它就只能一直捲
-              InkWell(
+              UepTap(
                 onTap: () => setState(() {
                   if (collapsed) {
                     _collapsed.remove(c.id);
@@ -2430,7 +2431,7 @@ class _AttachedRoomsBadge extends StatelessWidget {
           // 追蹤者只能自己回來看。改是改得動的
           ? AppLocalizations.of(context).boardNoAttachedRoomTooltip
           : AppLocalizations.of(context).boardSeeAttachedRoomsTooltip,
-      child: InkWell(
+      child: UepTap(
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -2594,7 +2595,7 @@ class _HeaderAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Padding(
         padding: EdgeInsets.zero,
@@ -2685,7 +2686,7 @@ class _OutcomePill extends StatelessWidget {
           message: _reasonText(AppLocalizations.of(context), blockReason),
           child: pill);
       if (onAbandon == null) return tip;
-      return InkWell(
+      return UepTap(
         onTap: onAbandon,
         borderRadius: BorderRadius.circular(999),
         child: tip,
@@ -2694,7 +2695,7 @@ class _OutcomePill extends StatelessWidget {
     // 唯讀：不包 InkWell。包了的話它會有點擊水波，而那在畫面上就是
     // 「這裡可以按」——按下去卻什麼都不會發生
     if (onTap == null) return pill;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: pill,
@@ -2717,7 +2718,7 @@ class _SupervisorPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     final empty = name.isEmpty;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -2788,7 +2789,7 @@ class _BarButton extends StatelessWidget {
         : accent
             ? UepColors.gold
             : s.ink;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

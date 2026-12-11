@@ -13,6 +13,7 @@ import '../../widgets/reveal.dart';
 import '../../widgets/uep_button.dart';
 import 'host_directory_picker.dart';
 import 'host_value_row.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 執行器的工作區設定：工作區裡有哪些專案、公開給誰派工、優先載入哪個 skill。
 ///
@@ -530,7 +531,7 @@ class _RunnerWorkspaceCardState extends ConsumerState<_RunnerWorkspaceCard> {
 
   /// 標題列：工作區 key、資料夾、狀態 chip、展開箭頭、溢位選單。
   Widget _header(UepSurface s, AppLocalizations l10n) {
-    return InkWell(
+    return UepTap(
       onTap: () => setState(() => _expanded = !_expanded),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 11, 4, 11),
@@ -856,7 +857,7 @@ class _RunnerWorkspaceCardState extends ConsumerState<_RunnerWorkspaceCard> {
           ),
         ),
         const SizedBox(height: 10),
-        InkWell(
+        UepTap(
           onTap: () => setState(() => _advancedOpen = !_advancedOpen),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1071,7 +1072,7 @@ class _DashedChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: CustomPaint(
         painter: _DashedBorderPainter(color: s.hairlineStrong),
@@ -1106,7 +1107,7 @@ class _DashedCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: CustomPaint(
         painter: _DashedBorderPainter(color: s.hairlineStrong),

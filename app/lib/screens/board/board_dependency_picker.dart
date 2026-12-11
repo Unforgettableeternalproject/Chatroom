@@ -6,6 +6,7 @@ import '../../l10n/l10n.dart';
 import '../../models/board.dart';
 import '../../widgets/mention_field.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 依賴／影響欄可以選的卡。
 ///
@@ -144,7 +145,7 @@ class DependencyField extends StatelessWidget {
       Row(children: [
         Text(label, style: UepText.fieldLabel(color: s.inkSoft)),
         const Spacer(),
-        InkWell(
+        UepTap(
           key: ValueKey('dep-add-$label'),
           onTap: () => _add(context),
           child: Padding(

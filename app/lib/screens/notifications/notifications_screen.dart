@@ -11,6 +11,7 @@ import '../../models/app_notification.dart';
 import '../../state/notification_inbox_providers.dart';
 import '../../widgets/empty_error_states.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 點一則通知要去哪：有任務板就到板（任務類帶上那張卡），否則到房間。
 /// 都沒有就 null（只標已讀）。
@@ -184,7 +185,7 @@ class NotificationRow extends StatelessWidget {
     final source = n.sourceLabel;
     final kindLabel = actorKindLabel(l10n, n.actorKind);
     final hasActor = n.actorName.isNotEmpty || kindLabel.isNotEmpty;
-    return InkWell(
+    return UepTap(
       onTap: onOpen,
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),

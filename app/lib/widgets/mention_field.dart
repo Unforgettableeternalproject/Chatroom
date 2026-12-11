@@ -11,6 +11,7 @@ import '../models/participant.dart';
 import 'composer_attachments.dart';
 import 'kind_badge.dart';
 import 'uep_button.dart';
+import 'uep_tap.dart';
 
 /// 從送出內容萃取被 @ 提及的成員名單。
 ///
@@ -924,7 +925,7 @@ class _MessageComposerState extends State<MessageComposer> {
               padding: const EdgeInsets.all(5),
               children: [
                 for (final (i, option) in _candidates.indexed)
-                  InkWell(
+                  UepTap(
                     key: _optionKeys[i] ??= GlobalKey(),
                     borderRadius: BorderRadius.circular(5),
                     onTap: () => _pickMention(option),

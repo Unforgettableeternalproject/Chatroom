@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../models/question.dart';
 import '../state/composer_drafts.dart';
 import 'uep_button.dart';
+import 'uep_tap.dart';
 
 /// agent 指名問「我」的問題卡。
 ///
@@ -397,7 +398,7 @@ class _OptionChip extends StatelessWidget {
       child: Material(
         color: selected ? s.bgSunken : s.bgSoft,
         borderRadius: BorderRadius.circular(999),
-        child: InkWell(
+        child: UepTap(
           borderRadius: BorderRadius.circular(999),
           onTap: enabled ? onTap : null,
           child: Container(

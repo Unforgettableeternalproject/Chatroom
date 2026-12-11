@@ -68,6 +68,7 @@ import '../../ws/realtime_service.dart';
 import '../board/board_action_feedback.dart';
 import '../board/board_create_dialog.dart';
 import '../board/board_screen.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 成員側欄的寬度。回報面板要貼著它的左緣，所以這個數字有第二個讀者，
 /// 不能再寫死在 `Container` 裡。
@@ -1820,7 +1821,7 @@ class _HeaderAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     final dead = onTap == null;
-    final button = InkWell(
+    final button = UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2085,7 +2086,7 @@ class _PinnedStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: () => context.go('/rooms/$roomId/pinned'),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 9),
@@ -3182,7 +3183,7 @@ class _PendingQuestionsState extends ConsumerState<_PendingQuestions> {
         children: [
           // 標題列在收合時仍然看得見——問題被藏起來而沒有任何痕跡的話，
           // 就回到了這整個機制要消除的那件事：人沒看到，agent 重複發問
-          InkWell(
+          UepTap(
             onTap: () => setState(() => _collapsed = !_collapsed),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),

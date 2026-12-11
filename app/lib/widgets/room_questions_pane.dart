@@ -14,6 +14,7 @@ import '../state/room_questions_all_provider.dart';
 import 'kind_badge.dart';
 import 'question_card.dart';
 import 'reveal.dart';
+import 'uep_tap.dart';
 
 /// 右側欄的「問題」窗格：本房所有 agent 對人類的提問。
 ///
@@ -118,7 +119,7 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
     final canAnswer = widget.myId != null && !widget.archived;
 
     // 與成員窗格的標頭同款：置中、同字級；箭頭放右側，不影響置中
-    final header = InkWell(
+    final header = UepTap(
       onTap: widget.onToggle,
       child: Container(
         width: double.infinity,
@@ -195,7 +196,7 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
+          UepTap(
             borderRadius: BorderRadius.circular(8),
             onTap: tappable
                 ? () => setState(() {

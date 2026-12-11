@@ -27,6 +27,7 @@ import '../../state/mcp_kit_providers.dart';
 import '../../widgets/connection_pill.dart';
 import '../boards/board_list_screen.dart';
 import '../rooms/room_list_screen.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 設定不完整的診斷結果——`null` 表示設定齊全。
 ///
@@ -412,7 +413,7 @@ class _LeftPaneState extends State<_LeftPane> {
     final s = context.uep;
     final l10n = AppLocalizations.of(context);
     Widget tab(String label, bool active, VoidCallback onTap) => Expanded(
-          child: InkWell(
+          child: UepTap(
             onTap: onTap,
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 9),
@@ -478,7 +479,7 @@ class _TopIconButton extends StatelessWidget {
     final s = context.uep;
     return Tooltip(
       message: tooltip,
-      child: InkWell(
+      child: UepTap(
         onTap: onTap,
         child: Container(
           width: 28,

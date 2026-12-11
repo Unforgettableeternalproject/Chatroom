@@ -14,6 +14,7 @@ import '../../state/rooms_providers.dart';
 import '../../widgets/empty_error_states.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/markdown_body.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 釘選訊息（pinned_only 直接問 server；client 端再濾掉 deleted）。
 ///
@@ -181,7 +182,7 @@ class _PinnedCard extends ConsumerWidget {
         ),
         const SizedBox(height: 10),
         Row(children: [
-          InkWell(
+          UepTap(
             onTap: () =>
                 context.go('/rooms/$roomId?focusSeq=${message.seq}'),
             child: MonoLabel(AppLocalizations.of(context).chatJumpToOriginal,
@@ -189,7 +190,7 @@ class _PinnedCard extends ConsumerWidget {
           ),
           const SizedBox(width: 14),
           if (!archived)
-            InkWell(
+            UepTap(
               onTap: () async {
                 try {
                   final identity =

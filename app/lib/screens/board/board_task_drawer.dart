@@ -23,6 +23,7 @@ import 'board_move_dialog.dart';
 import 'board_screen.dart' show cardRoute;
 import 'board_task_edit_dialog.dart';
 import 'task_notice_dialog.dart';
+import '../../widgets/uep_tap.dart';
 
 /// Task 詳情抽屜（設計稿 artboard 03，420px）。
 ///
@@ -221,7 +222,7 @@ class BoardTaskDrawer extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     BoardTask? lookup(String id) => snap?.tasks[id];
 
-    Widget row(String id, String title, Widget trailing) => InkWell(
+    Widget row(String id, String title, Widget trailing) => UepTap(
           key: ValueKey('dep-row-$id'),
           onTap: () => _openTask(context, id),
           child: Padding(
@@ -318,7 +319,7 @@ class BoardTaskDrawer extends ConsumerWidget {
           ),
         ),
         if (!readOnly) ...[
-          InkWell(
+          UepTap(
             onTap: () => _edit(context, ref),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -329,7 +330,7 @@ class BoardTaskDrawer extends ConsumerWidget {
           ),
           const SizedBox(width: 4),
         ],
-        InkWell(
+        UepTap(
           onTap: onClose,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -515,7 +516,7 @@ class BoardTaskDrawer extends ConsumerWidget {
             style:
                 UepText.mono(size: 10, color: s.inkMute, letterSpacing: 1.6)),
         const SizedBox(height: 8),
-        InkWell(
+        UepTap(
           onTap: () => context.go('/rooms/$rid?focusSeq=$seq'),
           child: IntrinsicHeight(
             child: Row(
@@ -1298,7 +1299,7 @@ class _DrawerAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     final disabled = onTap == null || muted;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: bordered

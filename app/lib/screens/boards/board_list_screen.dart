@@ -19,6 +19,7 @@ import '../../widgets/kind_badge.dart';
 import '../../widgets/rename_dialog.dart';
 import '../../widgets/uep_button.dart';
 import 'board_delete_flow.dart';
+import '../../widgets/uep_tap.dart';
 
 /// Board Library：左欄 BOARDS 分頁的內容。
 ///
@@ -315,7 +316,7 @@ class _BoardStatusToggle extends StatelessWidget {
     Widget segment(String value, String label) {
       final active = status == value;
       return Expanded(
-        child: InkWell(
+        child: UepTap(
           onTap: () => onChanged(value),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 5),
@@ -451,7 +452,7 @@ class _BoardTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
@@ -712,7 +713,7 @@ class _VisibilityOption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 6),

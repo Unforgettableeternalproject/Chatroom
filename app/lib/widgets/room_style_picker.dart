@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/theme/uep_theme.dart';
 import '../core/theme/uep_tokens.dart';
 import '../models/room_style.dart';
+import 'uep_tap.dart';
 
 /// 四個說話方式的單選清單（建立房間與變更說話方式共用）。
 ///
@@ -29,7 +30,7 @@ class RoomStylePicker extends StatelessWidget {
         for (final o in kRoomStyles)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: InkWell(
+            child: UepTap(
               onTap: enabled ? () => onChanged(o.value) : null,
               child: Container(
                 padding:

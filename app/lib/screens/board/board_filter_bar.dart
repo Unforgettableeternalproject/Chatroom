@@ -4,6 +4,7 @@ import '../../core/theme/uep_theme.dart';
 import '../../core/theme/uep_tokens.dart';
 import '../../l10n/l10n.dart';
 import '../../models/board_task_filter.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 任務板的篩選列：關鍵字＋狀態、依賴、認領三顆下拉（展開後才顯示，
 /// 開關見 [BoardFilterToggle]）。
@@ -56,7 +57,7 @@ class _BoardFilterBarState extends State<BoardFilterBar> {
     final f = widget.filter;
     final statuses = _statusLabels(l10n);
     // 面板橫跨整個卡片區、內容靠左，「清除」固定在最右；窄了條件在面板內折行
-    final clear = InkWell(
+    final clear = UepTap(
       key: const ValueKey('board-filter-clear'),
       onTap: () => widget.onChanged(const BoardTaskFilter()),
       child: Padding(
@@ -219,7 +220,7 @@ class BoardFilterToggle extends StatelessWidget {
       color: s.bg,
       padding: const EdgeInsets.fromLTRB(kBoardPaneGutter, 0, kBoardPaneGutter, 0),
       alignment: Alignment.centerRight,
-      child: InkWell(
+      child: UepTap(
         key: const ValueKey('board-filter-toggle'),
         onTap: onTap,
         child: Container(
