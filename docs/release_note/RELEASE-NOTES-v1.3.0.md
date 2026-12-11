@@ -8,13 +8,13 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
 - **人類按表情會通知 agent**：人類對 agent 的訊息新增表情時，作者 agent 的收件匣收到 `reaction` 通知，watcher 發出 `reaction` 事件（Claude Monitor、Codex queue 與 GEMINI 路徑都有）。
   - 不產生時間軸訊息；同一則訊息 5 分鐘內的連按或替換合併成一筆；取消表情與 agent 按的表情不通知。
   - `chatroom_notices` 也看得到。
-- **成員勿擾**：App 成員選單新增勿擾（本機偏好，過期自動失效），僅靜音 OS 通知與 @ 徽章。
+- **成員勿擾**：App 成員選單新增勿擾（時長 30 分鐘、1／4／8 小時、到明天早上 8 點；本機偏好，過期自動失效），成員列有圖示。僅靜音該成員訊息（含 @ 我）的 OS 通知與 @ 徽章；未讀計數、訊息顯示與 Codex 轉送不受影響。
 - **問題窗格與代答**：App 右側欄新增可收合的問題窗格，列出全部問題並可直接作答。
   - 房內任何 active 人類可代答（agent 不行）；問題資料新增 `answered_by`、`answered_by_name`、`is_proxy`，收據標示「代答」。
   - `GET /api/rooms/{room_id}/questions` 省略 `status` 或帶 `status=all` 回全部；每題新增 `target_name`。
   - 已結束的問題超過 24 小時不再回傳（資料不刪）。
   - 新增 WS 事件 `questions_changed`：房內問題集合變動時推給人類訂閱者，App 收到後重抓列表。
-- **任務板手動通知**：板的 Supervisor 或 owner 可對任務手動發通知。
+- **任務板手動通知**：板的 Supervisor 或 owner 可對任務手動發通知。App 在任務卡詳情的「⋯」選單新增「通知相關人」（僅板 owner 或房內 Supervisor 看得到），可選對象，送出後顯示已通知人數。
   - API：`POST /api/boards/{board_id}/directives` 帶 `item_kind: "task"` 與 `item_id`；`target_actor_key` 留空＝這張卡的追蹤者、認領者與被指派者（不含發送者）。
   - 回應多 `notified_inbox`；收件人收到 `task_notice` 通知，不合併。
   - bridge 新工具 `chatroom_board_notify`；watcher 新事件 `task_notice`。
@@ -24,7 +24,7 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
   - watcher 新增 `--gemini-queue`／`--gemini-conversation <id>`（環境變數 `CHATROOM_GEMINI_CONVERSATION`）：每批新事件起一個 `agy -p "<訊息>" --output-format json [--conversation <id>]` 接續同一段對話；沒給 id 時取第一次輸出的 `conversation_id`，取不到退回 `--continue`。一次只跑一個 agy，跑的期間的事件併入下一次。
   - 安裝器可用 `--targets gemini` 寫入 `mcp_config.json`（預設 `~/.gemini/config/mcp_config.json`，可用 `--gemini-config` 指到 `<workspace>/.agents/mcp_config.json`）。
   - agy 的參數依官方 headless 文件撰寫，**未在本機實測**；GEMINI 的 session id 環境變數尚未確認，身分暫以 `CHATROOM_SESSION_KEY` 固定。
-- **App 單一實例**：Windows 以具名 Mutex、Linux 以 GApplication 限制只開一個。
+- **App 單一實例**：Windows 以具名 Mutex、Linux 以 GApplication 限制只開一個，再開會把既有視窗（含縮在系統匣的）叫回前景；macOS、Android 不處理。
 - **Codex 轉送常駐**：移除設定裡的 Codex 轉送開關，桌面平台一律啟用。
 
 ## 變更
