@@ -2035,5 +2035,5 @@
   "readonlyNoneIssued": "No read-only tokens issued yet",
   "readonlyShownTitle": "Read-only token",
   "readonlyShownTitleLabeled": "Read-only token for {label}",
-  "readonlyShownNote": "This token is shown only once. Copy it now."
+  "readonlyShownNote": "Copy and store this token now."
 }

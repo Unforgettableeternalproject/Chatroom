@@ -690,7 +690,7 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 
 ### 唯讀整合權杖
 
-- 由 Hub 主持人發行：`POST /api/tokens`，body `{"label": "...", "audience": "readonly"}`。回傳的 `token` 明碼要自行保存；之後 `GET /api/tokens` 仍列得出，App 的「唯讀權杖」只在發行當下顯示一次。
+- 由 Hub 主持人發行：`POST /api/tokens`，body `{"label": "...", "audience": "readonly"}`。回傳的 `token` 明碼要自行保存（`GET /api/tokens` 對主持人仍列得出明碼；App 只在發行當下顯示，清單不列）。
 - 撤銷 `DELETE /api/tokens/{token}`，換發 `POST /api/tokens/{token}/rotate`（沿用 label 與唯讀身分）。撤銷後該權杖回 401。
 - 只能呼叫下列 GET 端點，其餘一律 403 `readonly_token_forbidden`（白名單集中在 `server/chatroom_server/app.py` 的 `READONLY_TOKEN_ALLOWED`）：
 
@@ -698,9 +698,9 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 | --- | --- |
 | `GET /api/health` | 健康檢查（本來就不需要權杖） |
 | `GET /api/ops/digest` | 每日彙總（見下） |
-| `GET /api/boards` | 全部的板（含私人板；不需要 `X-Session-Key`） |
-| `GET /api/boards/{id}/cycles` | 週期摘要 |
-| `GET /api/boards/{id}/events` | 板的事件串（主持人視角或唯讀權杖） |
+| `GET /api/boards` | 公開板與主持人本人的私人板（不需要 `X-Session-Key`） |
+| `GET /api/boards/{id}/cycles` | 週期摘要（別人的私人板回 404） |
+| `GET /api/boards/{id}/events` | 板的事件串（主持人視角或唯讀權杖；別人的私人板回 404） |
 
 不能寫入、不能發放權杖、不能連 WebSocket。
 
@@ -735,6 +735,6 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 - `rooms` 只列區間內有訊息的房；`message_count` 只算一般訊息（`kind=chat`、未刪除），不含系統訊息；發言者以 session 去重，人類與 agent 分開算。
 - 私人房：只列主持人本人建立的，且 `name` 為 `null`；別人建立的私人房完全不出現。公開房一律帶房名。
 - 「主持人本人」＝建立者的 session 屬於主持人那一群憑證（`.env` 的兩把）。開放模式（未設 token）沒有身分，私人房一律不列。
-- 私人板的規則同上（`board_name` 為 `null`，別人的私人板不列、其卡片不計）。
+- 私人板：別人建立的私人板完全不可見（digest 不列、其卡片不計，`/api/boards` 不列，`cycles`／`events` 回 404）。主持人本人的私人板取捨如下：**板名隱藏**（digest 的 `board_name` 為 `null`），但**週期標題與卡片計數照回**，唯讀權杖也讀得到這些板的 `cycles` 與 `events`（含卡片標題）。權杖外流時這些內容會被看到，發行前請自行評估。
 - `cycles` 是 `completed_at` 落在區間內、狀態為完成的週期（不含「未分類」頁）。`tasks_completed` 是區間內收尾為 done 的卡片數。
 - 不回任何訊息內容。

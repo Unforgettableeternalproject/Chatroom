@@ -1407,11 +1407,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             if not _readonly_token_allows(request.method, request.url.path):
                 raise _err(403, "readonly_token_forbidden",
                            "這是唯讀權杖，不能使用這個端點")
+            # 🔒 **刻意不走 `_HOST_CTX`**：那會讓 `_board_role` 把它當成
+            # 所有板的 owner，連別人的私人板都看得到。板的可見範圍由
+            # `_readonly_board_visible` 單獨判，與每日彙總同一份規則
             request.state.readonly_token = True
-            # 白名單內的板讀取端點沿用「主持人視角」的讀取門檻（看得到所有
-            # 板）。權杖由主持人發行、只能讀，所以這是把既有的讀取能力
-            # 交出去，不是新權限；寫入端點在上面就被擋了
-            _HOST_CTX.set(True)
         elif cfg.human_api_token:
             # 舊 token 沒有這一欄（migration 補的預設是 agent），所以取不到
             # 值時也只能是 agent——見 db.py 那條 migration 的理由
@@ -11062,10 +11061,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         """
         actor = await _actor_from_headers(x_session_key, x_participant_id,
                                           session_key)
-        # 唯讀整合權杖沒有 session，視同主持人視角讀取（見 `require_auth`）
-        if getattr(request.state, "readonly_token", False):
-            host = True
-        if not actor and not host:
+        # 唯讀整合權杖沒有 session，也**不是**主持人視角：只看得到公開板與
+        # 主持人本人的私人板（`_readonly_board_visible`）
+        ro = getattr(request.state, "readonly_token", False)
+        if not actor and not host and not ro:
             raise _err(400, "session_key_required",
                        "請求缺少 X-Session-Key")
         db = app.state.db
@@ -11099,9 +11098,16 @@ def create_app(config: Config | None = None) -> FastAPI:
         # ⚠️ 放寬的只有「**看得到誰的板**」這一個維度。下面的 `status` 篩選
         # 照樣套用：放寬一個維度時順手把別的也放掉不會報錯，只會讓「進行中／
         # 已封存」切換在主持人模式下靜靜失效。
-        if host:
+        if ro:
+            keys = sorted(await _host_actor_keys())
+            marks = ",".join("?" for _ in keys)
+            sql = ("SELECT b.*, ? AS my_role FROM board b WHERE"
+                   " (b.visibility != 'private'"
+                   f"  OR b.owner_actor_key IN ({marks}))")
+            params: list = ["", *keys]
+        elif host:
             sql = "SELECT b.*, ? AS my_role FROM board b WHERE 1=1"
-            params: list = ["", ]
+            params = ["", ]
         else:
             sql, params = _library_scope_sql(actor)
         # 刪掉的板誰都不列，主持人也一樣——他要的是「看得到別人的板」，
@@ -11933,6 +11939,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/boards/{board_id}/cycles",
              dependencies=[Depends(require_auth)])
     async def read_board_cycles_v2(
+        request: Request,
         board_id: str, limit: int = Query(default=30, ge=1, le=200),
         session_key: str = "",
         x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
@@ -11940,10 +11947,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         host: bool = Depends(host_view),
     ):
         """列出週期（含「未分類」頁），最近修改的在前。只有摘要。"""
-        await _board_or_404(board_id)
+        board = await _board_or_404(board_id)
         actor = await _actor_from_headers(x_session_key, x_participant_id,
                                           session_key)
-        await _board_member_or_403(board_id, actor, host=host)
+        if getattr(request.state, "readonly_token", False):
+            await _readonly_board_or_404(board)
+        else:
+            await _board_member_or_403(board_id, actor, host=host)
         return {"board_id": board_id,
                 **await _cycles_view("board_id=?", [board_id], limit)}
 
@@ -12894,6 +12904,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/boards/{board_id}/events",
              dependencies=[Depends(require_auth)])
     async def read_board_events(
+        request: Request,
         board_id: str,
         after_board_seq: int = 0,
         limit: int = Query(default=100, le=500),
@@ -12921,7 +12932,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         board = await _board_or_404(board_id)
         actor = await _actor_from_headers(x_session_key, x_participant_id,
                                           session_key)
-        await _board_member_or_403(board_id, actor, board=board, host=host)
+        if getattr(request.state, "readonly_token", False):
+            await _readonly_board_or_404(board)
+        else:
+            await _board_member_or_403(board_id, actor, board=board,
+                                       host=host)
         cur = await app.state.db.execute(
             "SELECT board_seq, event_type, actor_key, actor_name,"
             " target_actor_key, origin_room_id, item_kind, item_id,"
@@ -20154,6 +20169,31 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     # ---------- 每日彙總（唯讀） ----------
 
+    async def _host_session_keys() -> set[str]:
+        """主持人這一群的 session_key。開放模式沒有身分，回空集合。"""
+        if not cfg.api_token:
+            return set()
+        cur = await app.state.db.execute(
+            "SELECT session_key FROM session WHERE party=?", (HOST_PARTY,))
+        return {r["session_key"] for r in await cur.fetchall()}
+
+    async def _host_actor_keys() -> set[str]:
+        return {actor_key(k) for k in await _host_session_keys()}
+
+    def _readonly_board_visible(board, host_actor_keys: set[str]) -> bool:
+        """唯讀權杖（與每日彙總）看得到的板：公開板，或主持人本人的私人板。
+
+        **判準只有這一份**：別人建立的私人板一律不可見。每日彙總的週期／
+        卡片計數與 `/api/boards` 系列端點都用它。
+        """
+        return (board["visibility"] != "private"
+                or board["owner_actor_key"] in host_actor_keys)
+
+    async def _readonly_board_or_404(board) -> None:
+        """唯讀權杖讀單一板：不可見回 404（不是 403，免得洩漏它存在）。"""
+        if not _readonly_board_visible(board, await _host_actor_keys()):
+            raise _err(404, "board_not_found", "找不到這塊板")
+
     _OFFSET_TZ_RE = re.compile(r"^([+-])(\d{2}):?(\d{2})$")
     DIGEST_MAX_DAYS = 93
 
@@ -20166,7 +20206,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         name = (name or "UTC").strip()
         m = _OFFSET_TZ_RE.match(name)
         if m:
-            delta = timedelta(hours=int(m.group(2)), minutes=int(m.group(3)))
+            hh, mm = int(m.group(2)), int(m.group(3))
+            if hh > 23 or mm > 59:
+                raise _err(422, "invalid_tz", "固定位移需在 -23:59 到 +23:59 之間")
+            delta = timedelta(hours=hh, minutes=mm)
             return timezone(-delta if m.group(1) == "-" else delta)
         if name.upper() == "UTC":
             return timezone.utc
@@ -20180,6 +20223,13 @@ def create_app(config: Config | None = None) -> FastAPI:
     def _digest_range(date: str, tz: str, since: str, until: str):
         """(since_utc, until_utc)；區間為 [since, until)。"""
         zone = _digest_tz(tz)
+        try:
+            return _digest_range_inner(date, zone, since, until)
+        except (ValueError, OverflowError):
+            # 極端日期（0001／9999 年）加上位移會溢位；回 422 不是 500
+            raise _err(422, "invalid_range", "日期超出可處理的範圍")
+
+    def _digest_range_inner(date: str, zone, since: str, until: str):
         if date and (since or until):
             raise _err(422, "invalid_range",
                        "date 與 since／until 擇一，不能同時給")
@@ -20249,12 +20299,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         lo, hi = start.isoformat(), end.isoformat()
         db = app.state.db
 
-        host_keys: set[str] = set()
-        if cfg.api_token:
-            cur = await db.execute(
-                "SELECT session_key FROM session WHERE party=?",
-                (HOST_PARTY,))
-            host_keys = {r["session_key"] for r in await cur.fetchall()}
+        host_keys = await _host_session_keys()
         host_actor_keys = {actor_key(k) for k in host_keys}
 
         # 房：只算 chat 類訊息、未刪除；發言者用 session_key 去重
@@ -20307,7 +20352,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             if board is None or board["status"] == "deleted":
                 continue
             private = board["visibility"] == "private"
-            if private and board["owner_actor_key"] not in host_actor_keys:
+            if not _readonly_board_visible(board, host_actor_keys):
                 continue
             for c in await _cycle_summaries("board_id=?", [bid]):
                 if c["id"] not in done_ids:
@@ -20341,8 +20386,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 " WHERE id=?", (r["board_id"],))).fetchone()
             if board is None or board["status"] == "deleted":
                 continue
-            if board["visibility"] == "private" and (
-                    board["owner_actor_key"] not in host_actor_keys):
+            if not _readonly_board_visible(board, host_actor_keys):
                 continue
             tasks_completed += r["n"]
 

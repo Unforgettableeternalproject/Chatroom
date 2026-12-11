@@ -102,7 +102,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.created, ['my-system']);
     expect(find.text('secret-plaintext'), findsOneWidget);
-    expect(find.text('權杖只顯示這一次，請現在複製保存。'), findsOneWidget);
+    expect(find.text('請立即複製保存這個權杖。'), findsOneWidget);
 
     await tester.tap(find.text('關閉'));
     await tester.pumpAndSettle();

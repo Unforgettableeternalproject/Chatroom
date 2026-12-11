@@ -9775,7 +9775,7 @@
       }
     }
   },
-  "readonlyShownNote": "權杖只顯示這一次，請現在複製保存。",
+  "readonlyShownNote": "請立即複製保存這個權杖。",
   "@readonlyShownNote": {
     "description": "唯讀權杖只顯示一次的提醒"
   }

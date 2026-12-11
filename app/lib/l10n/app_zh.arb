@@ -2036,5 +2036,5 @@
   "readonlyNoneIssued": "还没发行任何只读令牌",
   "readonlyShownTitle": "只读令牌",
   "readonlyShownTitleLabeled": "「{label}」的只读令牌",
-  "readonlyShownNote": "令牌只显示这一次，请现在复制保存。"
+  "readonlyShownNote": "请立即复制保存这个令牌。"
 }

@@ -492,3 +492,72 @@ async def test_readonly_whitelist_is_the_only_gate(tmp_path):
                     unguarded.append((method, path, r.status_code))
         # 沒掛 `require_auth` 的公開端點（health 在白名單內，其餘若有會列在這裡）
         assert unguarded == []
+
+
+# ---------- 唯讀權杖不可見別人的私人板 ----------
+
+async def test_readonly_token_cannot_see_others_private_boards(tmp_path):
+    app, client = await _hub(tmp_path, "ro_private_board")
+    async with client, app.router.lifespan_context(app):
+        guest = await _issue(client, "訪客", audience="human")
+        ro = await _issue(client, "唯讀")
+
+        async def board(token, key, room_name, visibility):
+            rid = await _room(client, token, key, room_name)
+            hdr = await _join(client, token, rid, key, "成員", role="human")
+            r = await client.post(f"/api/rooms/{rid}/board/tasks",
+                                  json={"title": "卡"}, headers=hdr)
+            assert r.status_code == 200, r.text
+            bid = (await client.get(f"/api/rooms/{rid}/board",
+                                    headers=hdr)).json()["board_id"]
+            await app.state.db.execute(
+                "UPDATE board SET visibility=? WHERE id=?", (visibility, bid))
+            await app.state.db.commit()
+            return bid
+
+        theirs_private = await board(guest, "guest-s", "別人私人板房", "private")
+        theirs_public = await board(guest, "guest-s2", "別人公開板房", "public")
+        mine_private = await board(ROOT, "host-s", "我的私人板房", "private")
+
+        r = await client.get("/api/boards", headers=_auth(ro))
+        assert r.status_code == 200, r.text
+        ids = {b["id"] for b in r.json()["boards"]}
+        assert ids == {theirs_public, mine_private}
+        assert theirs_private not in r.text
+
+        for tail in ("cycles", "events"):
+            r = await client.get(f"/api/boards/{theirs_private}/{tail}",
+                                 headers=_auth(ro))
+            assert r.status_code == 404, (tail, r.status_code)
+            assert r.json()["detail"]["code"] == "board_not_found"
+            for ok in (theirs_public, mine_private):
+                r = await client.get(f"/api/boards/{ok}/{tail}",
+                                     headers=_auth(ro))
+                assert r.status_code == 200, (tail, r.text)
+
+        # 主持人視角（人類憑證＋明示標頭）的行為不變：看得到別人的私人板
+        h = {**_auth(ROOT), "X-Host-View": "1"}
+        r = await client.get("/api/boards", headers=h)
+        assert theirs_private in {b["id"] for b in r.json()["boards"]}
+        assert (await client.get(f"/api/boards/{theirs_private}/cycles",
+                                 headers=h)).status_code == 200
+
+
+# ---------- digest 邊界輸入 ----------
+
+@pytest.mark.parametrize("params", [
+    {"date": "2026-12-11", "tz": "+24:00"},
+    {"date": "2026-12-11", "tz": "+99:99"},
+    {"date": "2026-12-11", "tz": "-08:60"},
+    {"date": "9999-12-31"},
+    {"date": "0001-01-01", "tz": "+08:00"},
+    {"since": "0001-01-01T00:00:00+08:00"},
+    {"since": "9999-12-31T23:59:59+00:00", "until": "9999-12-31T23:59:59-08:00"},
+])
+async def test_digest_edge_inputs_are_422_not_500(tmp_path, params):
+    app, client = await _hub(tmp_path, "edge")
+    async with client, app.router.lifespan_context(app):
+        r = await _digest(client, ROOT, **params)
+        assert r.status_code == 422, (params, r.status_code, r.text)
+        assert r.json()["detail"]["code"] in ("invalid_tz", "invalid_range",
+                                              "range_too_large")
