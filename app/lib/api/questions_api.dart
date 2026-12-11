@@ -35,6 +35,8 @@ class QuestionsApi {
         final res = await _dio.get<Map<String, dynamic>>(
           '/api/rooms/$roomId/questions',
           queryParameters: {'status': 'all'},
+          // Hub 的 list_questions 要房內身分；漏帶回 401 participant_header_required
+          options: Options(headers: {'X-Participant-Id': participantId}),
         );
         return ((res.data?['questions'] as List?) ?? const [])
             .map((e) => Question.fromJson(e as Map<String, dynamic>))

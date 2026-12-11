@@ -1986,6 +1986,7 @@
   "qPanelOpenCount": "{count} 待答",
   "qPanelTitleCount": "问题 {count}",
   "qPanelEmpty": "没有问题",
+  "qPanelLoadFailed": "问题加载失败：{reason}",
   "qStatusPending": "待答",
   "qStatusAnswered": "已回答",
   "qStatusSkipped": "已略过",

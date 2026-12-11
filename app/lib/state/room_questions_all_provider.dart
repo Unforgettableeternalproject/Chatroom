@@ -26,7 +26,12 @@ final roomAllQuestionsProvider = FutureProvider.autoDispose
   // watch：join 完才拿得到身分，之後要能自動重抓
   final pid = ref.watch(identityProvider(roomId)).value?.participantId ??
       ref.read(settingsRepoProvider).participantId(roomId);
-  if (pid == null) return const [];
+  if (pid == null) {
+    // 身分取不到是錯誤，不是「沒有問題」；還在 join 中則先回空，join 完會重抓
+    final err = ref.watch(identityProvider(roomId)).error;
+    if (err != null) throw err;
+    return const [];
+  }
   return ref
       .read(questionsApiProvider)
       .listAllForRoom(roomId, participantId: pid);

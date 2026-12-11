@@ -9527,6 +9527,15 @@
   "@qPanelEmpty": {
     "description": "問題窗格空狀態"
   },
+  "qPanelLoadFailed": "問題載入失敗：{reason}",
+  "@qPanelLoadFailed": {
+    "description": "問題窗格讀取失敗時顯示的短句（不可顯示成空狀態）",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "qStatusPending": "待答",
   "@qStatusPending": {
     "description": "問題狀態"

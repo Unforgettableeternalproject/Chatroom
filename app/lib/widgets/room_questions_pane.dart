@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:logging/logging.dart';
 
 import '../api/attachments_api.dart';
 import '../core/errors/api_exception.dart';
@@ -15,6 +16,8 @@ import 'kind_badge.dart';
 import 'question_card.dart';
 import 'reveal.dart';
 import 'uep_tap.dart';
+
+final _log = Logger('room_questions_pane');
 
 /// 右側欄的「問題」窗格：本房所有 agent 對人類的提問。
 ///
@@ -112,8 +115,13 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
   Widget build(BuildContext context) {
     final s = context.uep;
     final l10n = AppLocalizations.of(context);
-    final all =
-        ref.watch(roomAllQuestionsProvider(widget.roomId)).value ?? const [];
+    final async = ref.watch(roomAllQuestionsProvider(widget.roomId));
+    final all = async.value ?? const <Question>[];
+    // 讀取失敗不能講成「沒有問題」：有舊資料就照舊顯示，沒有才顯示錯誤
+    final loadError = async.hasError && !async.hasValue ? async.error : null;
+    if (loadError != null) {
+      _log.warning('問題列表讀取失敗', loadError, async.stackTrace);
+    }
     final pending = all.where((q) => q.isPending).toList();
     final ended = all.where((q) => !q.isPending).toList();
     final canAnswer = widget.myId != null && !widget.archived;
@@ -144,10 +152,20 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
       ),
     );
 
+    final emptyText = loadError == null
+        ? l10n.qPanelEmpty
+        : l10n.qPanelLoadFailed(
+            loadError is ApiException ? loadError.message : '$loadError');
     final list = all.isEmpty
         ? Center(
-            child: Text(l10n.qPanelEmpty,
-                style: UepText.mono(size: 10, color: s.inkMute)))
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(emptyText,
+                  textAlign: TextAlign.center,
+                  style: UepText.mono(
+                      size: 10,
+                      color: loadError == null ? s.inkMute : UepColors.gold)),
+            ))
         : ListView(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             children: [

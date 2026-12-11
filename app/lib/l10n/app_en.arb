@@ -1985,6 +1985,7 @@
   "qPanelOpenCount": "{count} open",
   "qPanelTitleCount": "Questions {count}",
   "qPanelEmpty": "No questions",
+  "qPanelLoadFailed": "Couldn't load questions: {reason}",
   "qStatusPending": "Open",
   "qStatusAnswered": "Answered",
   "qStatusSkipped": "Skipped",
