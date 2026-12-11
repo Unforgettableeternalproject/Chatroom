@@ -133,41 +133,34 @@ bool isGeminiDesktopConversation(String root, String id) {
   return File('$base.db').existsSync() || File('$base.pb').existsSync();
 }
 
-/// 有 agy 行程正在跑這段對話嗎。
+/// `agy -p --output-format json` 的結果是否成功。
 ///
-/// `<root>/<antigravity-cli>/presence/<id>.lock` 是空檔、行程結束後殘留，
-/// **檔案存在不代表活著**——要看 OS lock 有沒有被持有。用讀取探測
-/// （Windows 上讀被鎖範圍得到 ERROR_LOCK_VIOLATION=33），不取得 lock，
-/// App 絕不能反過來鎖住 agy 的檔。POSIX 只能用 shared lock 探測，
-/// **該路徑未實測**。拿來避免重入：它在跑就讓訊息排隊等它結束。
-bool isGeminiConversationRunning(String root, String id) {
-  final f = File(
-      '$root${Platform.pathSeparator}antigravity-cli${Platform.pathSeparator}presence${Platform.pathSeparator}$id.lock');
-  RandomAccessFile? r;
+/// exit 0 不代表成功：JSON 的 `status` 非 SUCCESS 或 `error` 非空都算失敗。
+/// 輸出不是 JSON 物件（或空）時無從判斷，以 exit code 為準。
+bool agyRunSucceeded(int exitCode, String stdout) {
+  if (exitCode != 0) return false;
+  final text = stdout.trim();
+  if (text.isEmpty) return true;
+  Object? decoded;
   try {
-    if (!f.existsSync()) return false;
-    r = f.openSync();
-  } on FileSystemException {
-    return false;
-  }
-  try {
-    if (Platform.isWindows) {
-      r.readSync(1);
-    } else {
-      r.lockSync(FileLock.shared);
-      r.unlockSync();
-    }
-    return false;
-  } on FileSystemException {
+    decoded = jsonDecode(text);
+  } catch (_) {
     return true;
-  } finally {
-    try {
-      r.closeSync();
-    } catch (_) {}
   }
+  if (decoded is! Map) return true;
+  final status = decoded['status'];
+  if (status != null && status.toString().toUpperCase() != 'SUCCESS') {
+    return false;
+  }
+  final error = decoded['error'];
+  if (error != null && error.toString().trim().isNotEmpty) return false;
+  return true;
 }
 
 /// 每個 conversation 一條佇列、一次只跑一個 `agy -p`。
+///
+/// 只防 App 自己對同一對話重入（以本佇列追蹤的子行程為準）；不看 agy 的
+/// presence lock——互動介面開著時 lock 一直被持有，但 `agy -p` 照樣注入得進去。
 ///
 /// `agy -p` 跑完整個回合才退出（watch.py 容許 1800 秒），所以**不可 await**：
 /// 呼叫端「入列」就算送達，執行、退避、上限都在這裡。規則比照 watch.py：
@@ -176,7 +169,6 @@ bool isGeminiConversationRunning(String root, String id) {
 class GeminiQueue {
   GeminiQueue({
     required this.argvProvider,
-    this.isBusy,
     Future<bool> Function(List<String> argv)? runProcess,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now {
@@ -196,8 +188,6 @@ class GeminiQueue {
   /// 目前可用的 agy argv 前綴；null＝此刻不可用（視為失敗、退避）。
   final List<String>? Function() argvProvider;
 
-  /// 這段對話現在有 agy 行程在跑嗎（有就不重入，排隊等它結束）。
-  final bool Function(String conv)? isBusy;
   final DateTime Function() _now;
   late final Future<bool> Function(List<String> argv) _run;
 
@@ -229,7 +219,6 @@ class GeminiQueue {
       final q = entry.value;
       if (q.running || q.pending.isEmpty) continue;
       if (q.nextTry != null && _now().isBefore(q.nextTry!)) continue;
-      if (isBusy?.call(entry.key) ?? false) continue;
       q.running = true;
       q.inflight = _work(entry.key, q);
     }
@@ -315,7 +304,10 @@ class GeminiQueue {
     _processes.add(p);
     try {
       unawaited(p.stdin.close().catchError((_) {}));
-      unawaited(p.stdout.drain<void>().catchError((_) {}));
+      final out = StringBuffer();
+      p.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(out.write, onError: (_) {});
       final err = StringBuffer();
       p.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -327,7 +319,10 @@ class GeminiQueue {
       if (code != 0) {
         _log.warning('agy 執行失敗（exit $code）：${err.toString().trim()}');
       }
-      return code == 0;
+      if (code != 0) return false;
+      final ok = agyRunSucceeded(code, out.toString());
+      if (!ok) _log.warning('agy 回報失敗（exit 0）：${out.toString().trim()}');
+      return ok;
     } catch (e) {
       _log.warning('agy 執行失敗：$e');
       return false;

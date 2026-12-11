@@ -139,12 +139,10 @@ class CodexDispatcher {
     Future<List<Assignment>> Function(String sessionKey)? fetchGeminiAssignments,
     Map<String, DateTime> Function()? geminiConversationsResolver,
     AgyResolution Function()? agyResolver,
-    bool Function(String conversationId)? geminiBusyResolver,
     Future<bool> Function(List<String> argv)? runAgy,
     String? geminiRoot,
   }) : _now = now ?? DateTime.now,
        _fetchGeminiAssignments = fetchGeminiAssignments,
-       _geminiBusyResolver = geminiBusyResolver,
        _runAgy = runAgy,
        _geminiConversationsResolver = geminiConversationsResolver,
        _agyResolver = agyResolver ?? resolveAgyArgv,
@@ -179,12 +177,9 @@ class CodexDispatcher {
   final Set<String> _desktopNoted = {};
   late final GeminiQueue _gemini = GeminiQueue(
     argvProvider: () => _geminiArgv,
-    isBusy: _geminiBusyResolver ??
-        (id) => isGeminiConversationRunning(_geminiRoot, id),
     runProcess: _runAgy,
     now: _now,
   );
-  final bool Function(String)? _geminiBusyResolver;
   final Future<bool> Function(List<String> argv)? _runAgy;
 
   /// 等 Gemini 佇列裡進行中的 agy 跑完（測試用）。
