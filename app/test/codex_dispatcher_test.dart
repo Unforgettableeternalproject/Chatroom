@@ -1110,4 +1110,90 @@ void main() {
       expect(runs, hasLength(4), reason: '兩則 × 兩個 thread');
     });
   });
+
+  group('代送房內 heartbeat', () {
+    const members = RoomMembers(
+      kinds: {'p-codex-a': 'codex'},
+      codexNames: {'Codex-Sol'},
+      allNames: {'Codex-Sol'},
+      activeIds: {'Codex-Sol': 'p-codex-a'},
+      idleTimeout: Duration(minutes: 10),
+    );
+
+    CodexDispatcher makeHb(
+      List<(String, String)> sent,
+      DateTime Function() now, {
+      Set<String>? live,
+      Future<void> Function(String, String)? onSend,
+      RoomMembers m = members,
+    }) {
+      liveThreads = live ?? {threadA};
+      final d = CodexDispatcher(
+        (_) async => m,
+        fetchSessions: () async => [session(threadA, 'Codex-Sol')],
+        activeThreadResolver: () => liveThreads,
+        codexHome: codexHome.path,
+        heartbeat: (room, pid) async {
+          sent.add((room, pid));
+          if (onSend != null) await onSend(room, pid);
+        },
+        now: now,
+      );
+      d.enabled = true;
+      return d;
+    }
+
+    test('活著的 thread 依週期代送，週期內不重送', () async {
+      var t = DateTime(2026, 12, 11, 10);
+      final sent = <(String, String)>[];
+      final d = makeHb(sent, () => t);
+      await d.pollAssignments();
+      expect(sent, [('r1', 'p-codex-a')]);
+      t = t.add(const Duration(seconds: 60));
+      await d.pollAssignments();
+      expect(sent, hasLength(1));
+      t = t.add(const Duration(seconds: 61));
+      await d.pollAssignments();
+      expect(sent, hasLength(2));
+    });
+
+    test('週期取 min(120s, idle_timeout/3)', () async {
+      var t = DateTime(2026, 12, 11, 10);
+      final sent = <(String, String)>[];
+      final d = makeHb(sent, () => t,
+          m: const RoomMembers(
+            activeIds: {'Codex-Sol': 'p-codex-a'},
+            idleTimeout: Duration(seconds: 60),
+          ));
+      await d.pollAssignments();
+      t = t.add(const Duration(seconds: 21));
+      await d.pollAssignments();
+      expect(sent, hasLength(2));
+    });
+
+    test('thread 失去 lock 就停止代送', () async {
+      var t = DateTime(2026, 12, 11, 10);
+      final sent = <(String, String)>[];
+      final d = makeHb(sent, () => t);
+      await d.pollAssignments();
+      liveThreads = {};
+      t = t.add(const Duration(minutes: 10));
+      await d.pollAssignments();
+      expect(sent, hasLength(1));
+    });
+
+    test('不是 active 成員不送；送失敗不在同一週期內重試', () async {
+      var t = DateTime(2026, 12, 11, 10);
+      final none = <(String, String)>[];
+      await (makeHb(none, () => t, m: const RoomMembers()))
+          .pollAssignments();
+      expect(none, isEmpty);
+
+      final sent = <(String, String)>[];
+      final d = makeHb(sent, () => t, onSend: (_, _) async => throw 'boom');
+      await d.pollAssignments();
+      await d.pollAssignments();
+      expect(sent, hasLength(1));
+    });
+  });
 }
