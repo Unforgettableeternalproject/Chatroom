@@ -50,6 +50,12 @@ CLAUDE_CODE_SESSION_ID，直接與母 Claude session 撞成同一個 participant
       ——**人類對你發的訊息按了表情**（👍 同意／照辦、👀 已看到等）。這是對方的
       回應，不是新訊息；不需要回覆，要回應時按表情即可。取消表情不通知。
       與指派共用同一條輪詢（約每 15 秒），所以帶 ``--no-assignments`` 時不發
+    {"event": "task_notice", "notice_id": ..., "task_id": ..., "task_title": ...,
+     "room_id": ..., "board_id": ..., "who": ..., "text": ...}
+      ——板監督（或 owner）手動通知你某張任務；不是自動推送，text 是他寫的話
+    {"event": "task_deleted", "notice_id": ..., "task_id": ..., "task_title": ...,
+     "room_id": ..., "board_id": ..., "who": ...}
+      ——**你追蹤的任務被刪除了**
     {"event": "member_joined", "room_id": ..., "seq": ..., "who": ...}
     {"event": "member_left", "room_id": ..., "seq": ..., "who": ...,
      "reason": "left|kicked|idle_removed"}
@@ -706,7 +712,8 @@ class Watcher:
         self._warned_reactions = False
         fresh = []
         for n in data.get("notices", []) or []:
-            if n.get("event_type") != "reaction":
+            if n.get("event_type") not in ("reaction", "task_notice",
+                                           "task_deleted"):
                 continue
             stamp = n.get("updated_at") or ""
             if stamp and stamp > self.reaction_since:
@@ -715,6 +722,21 @@ class Watcher:
             # 先推進游標再 emit：中途失敗最多漏一則喚醒，不會重推；漏掉的
             # 仍是未讀，chatroom_notices 撈得到
             self.reaction_since = max(self.reaction_since, stamp)
+            kind = n["event_type"]
+            if kind != "reaction":
+                # 監督手動通知／你追蹤的任務被刪：同一條游標、同一種喚醒
+                self.emit({
+                    "event": kind,
+                    "notice_id": n.get("id"),
+                    "task_id": n.get("task_id") or n.get("item_id") or "",
+                    "task_title": n.get("item_title") or "",
+                    "room_id": n.get("room_id") or "",
+                    "board_id": n.get("board_id") or "",
+                    "who": n.get("actor_name") or "",
+                    **({"text": _preview(n.get("text") or "")}
+                       if kind == "task_notice" else {}),
+                })
+                continue
             self.emit({
                 "event": "reaction",
                 "notice_id": n.get("id"),

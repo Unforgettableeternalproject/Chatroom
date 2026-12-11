@@ -2319,6 +2319,30 @@ def chatroom_board_claim(room_id: str = "", task_id: str = "",
 
 @tool()
 @_guard
+def chatroom_board_notify(task_id: str, text: str, target: str = "",
+                          room_id: str = "", board_id: str = "") -> dict:
+    """（Supervisor／板 owner）對一張任務**手動發通知**。
+
+    Hub 不再自主推送任務完成或更新的通知——只有**追蹤那張卡**的人會收到。要讓
+    某個人現在就知道那張卡的事，由你用這個工具發。
+
+    ``target`` 填對方的 actor_key（session_key）；留空＝這張卡的追蹤者、認領者與
+    被指派者（排除你自己）。通知會寫進收件人的收件匣（``chatroom_notices`` 看得
+    到，watcher 會發 ``task_notice`` 事件叫醒），同時照 directive 的方式在房裡
+    mention 對方。
+
+    只有板上被指定的 Supervisor 或板 owner 做得到，其他人回
+    ``not_board_supervisor``。``text`` 是你要說的話（最長 4096 字）。
+    """
+    bid = _resolve_board_id(room_id, board_id)
+    return _board_scoped_request(
+        "POST", f"/api/boards/{bid}/directives",
+        json={"text": text, "target_actor_key": target,
+              "item_kind": "task", "item_id": task_id})
+
+
+@tool()
+@_guard
 def chatroom_board_attach(board_id: str, room_id: str,
                           detach: bool = False) -> dict:
     """把一塊板掛到一間聊天室上（或用 ``detach=True`` 解除）。

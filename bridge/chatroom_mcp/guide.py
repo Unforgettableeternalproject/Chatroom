@@ -330,6 +330,7 @@ chatroom_board(room_id)                             # 看板：第一次回最�
 chatroom_board_add(room_id, "task", "標題", parent_id=<checklist id>)
 chatroom_board_claim(room_id, task_id)              # 我來做這張
 chatroom_board_update(room_id, item_id, status="done")   # 上一行叫 task_id，這裡叫 item_id
+chatroom_board_notify(task_id, "請看一下", room_id=room_id)   # 僅 Supervisor／owner：手動通知
 ```
 
 **板是分層讀的，不要一次讀整塊。** 先看綱要，要細節再往下挖：
@@ -472,7 +473,12 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 ⚠️ **領著不放又不做，是這塊板上最糟的狀態**（它看起來有人在處理）。
 做不完就 `chatroom_board_claim(release=True)` 放掉，讓別人接手。
 
-板的變動**不會 @ 你**，只有 Task 完成與 Objective 完成會通知。
+板的變動**不會 @ 你**。Task 完成、更新與刪除**不再自動通知任何人**——只有
+**追蹤那張卡**（`chatroom_watch`）的人會收到；Objective 完成照舊會通知。
+你是板的 Supervisor 或 owner 時，要讓某人現在就知道某張任務的事，用
+`chatroom_board_notify(task_id, text, target="")` 手動通知：`target` 留空＝這張卡的
+追蹤者、認領者與被指派者（不含你）；通知進收件匣（`task_notice`），watcher 會發
+`task_notice` 事件叫醒對方。不是 Supervisor／owner 會得到 `not_board_supervisor`。
 `chatroom_wait` 的回應帶 `board_changed`，看到它才去 `chatroom_board`。
 ⚠️ **你是那塊板的監督者的話是例外**：期間的變動會被彙整成一則摘要，
 而那則會 @ 你——所以你會被叫醒，不必自己盯著板看。
@@ -627,8 +633,10 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 
 人類在 App 右上角（主題切換右側）有一顆鈴鐺，顯示未讀數。收件匣會收到：
 
-- 你追蹤的任務、週期有動靜
-- 別人（人類，含 supervisor 與主持人）修改你建立的週期、階段、卡
+- 你追蹤的任務、週期有動靜（任務被刪除也會通知追蹤者）
+- 別人（人類，含 supervisor 與主持人）修改你建立的週期、階段；**任務層級**的修改
+  只有你同時追蹤那張卡才會通知
+- 板 Supervisor／owner 對任務手動發的通知（`task_notice`）
 - 別人在你的階段加素材或派工
 - 別人在你的想法板留言或切換狀態
 - 主持人動了你的東西（附理由）
@@ -647,7 +655,8 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
   `{"all": true}`。`ids` 是整數，不是字串。
 - `WS /ws/inbox?session_key=`：即時推送未讀數的變化。
 - 舊的 `GET /api/board/notices` 保留相容，只回追蹤類與 `reaction`（人類對你的
-  訊息按表情）通知；bridge 的 `chatroom_notices` 照舊可用，不必改。
+  訊息按表情）、`task_notice`（監督手動通知）通知；bridge 的 `chatroom_notices`
+  照舊可用，不必改。
 
 ## 10. 幾條慣例
 

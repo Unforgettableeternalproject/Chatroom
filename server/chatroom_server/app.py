@@ -2064,7 +2064,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                          item_kind: str = "", item_id: str = "",
                          item_title: str = "", reason: str = "",
                          payload: dict | None = None,
-                         skip_agents: bool = True) -> list[str]:
+                         skip_agents: bool = True,
+                         merge: bool = True) -> list[str]:
         """寫通知給一群收件人，回實際收到的人。**不 commit**，跟著呼叫端。
 
         - 一律排除觸發者本人。`skip_agents` 預設排除 agent 收件人（追蹤通知
@@ -2105,11 +2106,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                 continue
             if skip_agents and who != HOST_INBOX and await _key_is_agent(who):
                 continue
-            hit = await (await db.execute(
+            # merge=False：每一則都是獨立的一筆（例如監督手動寫的通知，合併
+            # 會把前一則的文字蓋掉）
+            hit = (await (await db.execute(
                 "SELECT id FROM notification WHERE recipient_key=? AND kind=?"
                 " AND item_kind=? AND item_id=? AND read_at IS NULL"
                 " AND updated_at>=? ORDER BY id DESC LIMIT 1",
                 (who, kind, item_kind, item_id, window))).fetchone()
+                if merge else None)
             if hit is not None:
                 nid = hit["id"]
                 await db.execute(
@@ -2191,6 +2195,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             "board_deleted": f"{who} 刪除了你建立的任務板{board}",
             "room_unarchived_by_creator":
                 f"{who} 解除了被主持人封存的聊天室{room}",
+            "task_deleted": f"{who} 刪除了你追蹤的任務{item}",
+            "task_notice": (f"{who} 通知了你任務{item}"
+                            + (f"：{payload.get('text')}"
+                               if payload.get("text") else "")),
             "reaction": (f"{who} 對你的訊息按了 {payload.get('emoji') or '表情'}"
                          + (f"：{item_title}" if item_title else "")),
             "run_done": f"階段{item}的派工已完成",
@@ -2359,6 +2367,18 @@ def create_app(config: Config | None = None) -> FastAPI:
             target_kind, item_id)
         if not creator:
             return
+        if target_kind == "task" and not host:
+            # task 層級的事件：**只有建立者追蹤這張卡才通知**（艾斯維爾
+            # 2026-12-11：不再自主推送任務更新）。完成與刪除另有追蹤通知
+            # （_fire_watch_notices）負責，這裡不再重複發一份
+            if event_type in ("task_done", "task_deleted"):
+                return
+            watching = await (await app.state.db.execute(
+                "SELECT 1 FROM board_watch WHERE board_id=? AND item_kind='task'"
+                " AND item_id=? AND actor_key=?",
+                (bid or board_id, item_id, creator))).fetchone()
+            if watching is None:
+                return
         if not title:
             title = data.get("title", "")
         if event_type in _INBOX_OBJECTIVE_TO:
@@ -6630,6 +6650,21 @@ def create_app(config: Config | None = None) -> FastAPI:
             actor=actor_key(me["session_key"]), actor_name=me["display_name"],
             origin_room_id=row["room_id"], item_kind=kind, item_id=item_id,
             payload={"title": row["title"]})
+        # 追蹤者收刪除通知（watch_item 的承諾）。被刪的 task 與連帶消失的
+        # task 各發一筆；board_watch 不在軟刪除時清，所以這裡查得到追蹤者
+        bid_del = _row_board_id(row)
+        if bid_del:
+            doomed = [(item_id, row["title"])] if kind == "task" else []
+            if gone:
+                marks = ",".join("?" for _ in gone)
+                doomed += [(r["id"], r["title"]) for r in await (
+                    await db.execute(
+                        f"SELECT id, title FROM board_task WHERE id IN"
+                        f" ({marks})", tuple(gone))).fetchall()]
+            for tid, ttitle in doomed:
+                await _fire_watch_notices(
+                    bid_del, "task", tid, ttitle, "task_deleted", seq,
+                    actor=me["session_key"], actor_name=me["display_name"])
         await _commit_with_retry(db)
         await _item_notify(row)
         await _dep_announce(dep_changes)
@@ -8053,13 +8088,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             # 走收件匣——追蹤者由上面的 `_fire_watch_notices` 落好，其餘
             # （認領者／被指派者／supervisor）在這裡補。
             bid = _row_board_id(row)
+            # 只有**追蹤者**會被 mention（艾斯維爾 2026-12-11：不再自主推送
+            # 任務完成通知，認領者／被指派者／supervisor 不自動收；supervisor
+            # 要通知誰，用 directive 手動發）。留痕訊息照發、mentions 可為空
             keys: set[str] = {actor_key(k) for k in watched if k}
-            for raw in (row["claim_actor_key"], row["assignee_actor_key"]):
-                k = actor_key((raw or "").strip())
-                if k:
-                    keys.add(k)
-            if bid:
-                keys |= await _board_supervisor_keys(bid, row["room_id"])
             keys.discard(actor_key(me["session_key"]))
 
             # 來源房已刪／已解除掛接時，留痕改發板目前的掛接房（見
@@ -8124,16 +8156,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                             reply_mentions_author=False,
                         )
                         remaining -= {k for _, k in hit}
-            missing = remaining - {actor_key(k) for k in watched if k}
-            if missing and bid:
-                await _inbox_add(
-                    sorted(missing), kind="task_done",
-                    actor=me["session_key"], actor_name=me["display_name"],
-                    room_id=src, board_id=bid, item_kind="task",
-                    item_id=task_id, item_title=row["title"],
-                    payload={"src": "watch", "board_seq": seq},
-                    skip_agents=False)
-                await _commit_with_retry(db)
+            # 追蹤者的收件匣已由 `_fire_watch_notices` 落好；非追蹤者不再補發
         await _dep_announce(dep_changes)
         await _item_notify(row)
         return {"ok": True, "id": task_id, "status": body.status,
@@ -12672,6 +12695,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(403, "not_board_supervisor",
                        "只有這塊板的 Supervisor 或 owner 能送出判斷")
         target = actor_key(body.target_actor_key)
+        # 針對任務的手動通知：先確認那張卡真的在這塊板上（守門要在領號之前）
+        task_row = None
+        if body.item_kind.strip() == "task" and body.item_id.strip():
+            task_row = await _board_scoped_item_or_404(
+                board_id, "task", body.item_id.strip())
         db = app.state.db
         me = await (await db.execute(
             "SELECT display_name FROM board_member WHERE board_id=?"
@@ -12766,6 +12794,29 @@ def create_app(config: Config | None = None) -> FastAPI:
             item_kind=body.item_kind.strip(), item_id=body.item_id.strip(),
             target_actor_key=target,
             payload={"text": body.text.strip()})
+        # 手動任務通知：寫進收件人的收件匣（落地，不只靠房內 mention）。
+        # target 空＝這張卡的追蹤者 ∪ 認領者 ∪ 被指派者（排除發送者）。
+        # 不標 src=watch：這不是追蹤通知，也不合併（每則文字都要留）
+        notified: list[str] = []
+        if task_row is not None:
+            if target:
+                recips = [target]
+            else:
+                watchers = await (await db.execute(
+                    "SELECT actor_key FROM board_watch WHERE board_id=? AND"
+                    " item_kind='task' AND item_id=?",
+                    (board_id, task_row["id"]))).fetchall()
+                recips = [(w["actor_key"] or "").strip() for w in watchers]
+                recips += [(task_row["claim_actor_key"] or "").strip(),
+                           (task_row["assignee_actor_key"] or "").strip()]
+            notified = await _inbox_add(
+                [k for k in recips if k], kind="task_notice", actor=actor,
+                actor_name=sender_name, actor_kind="human",
+                room_id=task_row["room_id"] or "", board_id=board_id,
+                item_kind="task", item_id=task_row["id"],
+                item_title=task_row["title"],
+                payload={"src": "task_notice", "text": body.text.strip()},
+                skip_agents=False, merge=False)
         await _commit_with_retry(db)
 
         for r in rows:
@@ -12778,6 +12829,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             )
         await _notify_board_rooms(board_id)
         return {"ok": True, "board_id": board_id, "board_seq": seq,
+                "notified_inbox": notified,
                 "delivered": bool(rows),
                 "delivered_rooms": [r["room_id"] for r in rows],
                 # 單數欄位留著給既有 client；多房時它只是其中一間
@@ -14550,9 +14602,11 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     # agent 的收件匣相容端點涵蓋的通知種類：追蹤與人類表情回應
     _AGENT_NOTICE_SRC_BARE = (
-        "json_extract(payload_json,'$.src') IN ('watch','reaction')")
+        "json_extract(payload_json,'$.src') IN"
+        " ('watch','reaction','task_notice')")
     _AGENT_NOTICE_SRC = (
-        "json_extract(n.payload_json,'$.src') IN ('watch','reaction')")
+        "json_extract(n.payload_json,'$.src') IN"
+        " ('watch','reaction','task_notice')")
 
     @app.get("/api/board/notices", dependencies=[Depends(require_auth)])
     async def read_watch_notices(
@@ -14614,8 +14668,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                 d["summary"] = _notice_summary(
                     "reaction", d["actor_name"], "human", d["item_kind"],
                     d["item_title"], "", "", data, d["count"])
-            else:
-                # 追蹤類維持舊形狀，不多給欄位
+            elif d["event_type"] == "task_notice":
+                d["task_id"] = d["item_id"]
+                d["text"] = data.get("text") or ""
+                d["summary"] = _notice_summary(
+                    "task_notice", d["actor_name"], "human", d["item_kind"],
+                    d["item_title"], "", "", data, d["count"])
+            elif d["event_type"] != "task_deleted":
+                # 其餘追蹤類維持舊形狀，不多給欄位
                 for k in ("room_id", "count", "updated_at"):
                     d.pop(k, None)
             d["id"] = str(d["id"])

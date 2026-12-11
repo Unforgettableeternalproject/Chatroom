@@ -79,6 +79,10 @@ async def _tree(client, creator_key="h-a", creator_name="甲"):
                              json={"title": "任務"}, headers=b)).json()["id"]
     bid = (await client.get(f"/api/rooms/{rid}/board",
                             headers=a)).json()["board_id"]
+    # task 層級的「他人動到你建立的卡」只在建立者追蹤那張卡時才通知
+    # （2026-12-11），所以乙追蹤自己建的卡
+    assert (await client.post(f"/api/boards/{bid}/watches", json={
+        "item_kind": "task", "item_id": tid}, headers=b)).status_code == 200
     return rid, bid, oid, cid, tid, a, b, bot
 
 
@@ -123,8 +127,10 @@ async def test_b_others_edits_reach_the_creator_but_not_self_nor_agents(tmp_path
         assert r.status_code == 200 and r.json()["assigned"] is True, r.text
         await client.delete(f"/api/board/tasks/{tid}", headers=a)
         kinds = set(await _kinds(client, "h-b"))
+        # 刪除由追蹤通知（task_deleted）涵蓋，不再另發 item_deleted
         assert {"item_updated", "item_status", "item_assigned",
-                "item_deleted"} <= kinds
+                "task_deleted"} <= kinds
+        assert "item_deleted" not in kinds
         st = [x for x in (await _inbox(client, "h-b"))["notifications"]
               if x["kind"] == "item_status"][0]
         assert "進行中" in st["summary"]
@@ -142,7 +148,9 @@ async def test_b_agent_edits_do_not_count_and_agent_creators_are_not_recipients(
                           json={"status": "in_progress"}, headers=bot)
         await client.post(f"/api/board/tasks/{tid}/status",
                           json={"status": "done"}, headers=bot)
-        assert await _kinds(client, "h-b") == [], (
+        # 乙追蹤這張卡，所以只會收到追蹤通知（task_done），不會有「他人動到
+        # 你的內容」那一類（item_*）
+        assert await _kinds(client, "h-b") == ["task_done"], (
             "agent 的修改被當成通知了——派工完成通知才是它的出口")
 
         # agent 建的卡，人類去改：agent 不是通知收件人
@@ -595,6 +603,9 @@ def test_ws_inbox_pushes_on_new_notification_and_on_read(tmp_path):
             "title": "階段"}, headers=a).json()["id"]
         tid = tc.post(f"/api/board/checklists/{cid}/tasks", json={
             "title": "任務"}, headers=b).json()["id"]
+        bid = tc.get(f"/api/rooms/{rid}/board", headers=a).json()["board_id"]
+        assert tc.post(f"/api/boards/{bid}/watches", json={
+            "item_kind": "task", "item_id": tid}, headers=b).status_code == 200
 
         with tc.websocket_connect(
                 f"/ws/inbox?token={ROOT}&session_key=h-b") as ws:

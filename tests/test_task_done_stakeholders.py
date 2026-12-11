@@ -13,6 +13,11 @@ mention 全房 4~5 人 ⇒ **約 45 次 agent 喚醒**，而多數對收件人�
 
 利害關係人 = 認領者 ∪ 被指派者 ∪ supervisor ∪ 追蹤者，完成者自己不算。
 
+⚠️ 2026-12-11 起收斂為**只有追蹤者**（艾斯維爾：不再自主推送任務完成通知）：
+認領者、被指派者、supervisor 不再自動被 mention 或寫收件匣；supervisor 要通知
+誰用 directive 手動發。留痕訊息照發。新規則見
+`test_task_notice_only_when_watched.py`。
+
 順帶關掉一個既有的洞：舊的定向分支掃每一間 active 掛接房、每房各 mention
 一次 ⇒ **同一個追蹤者在兩間房裡被叫兩次**。「一個事件叫醒一個人一次」。
 """
@@ -95,9 +100,7 @@ async def test_only_stakeholders_get_woken(tmp_path):
         msg = await _done_message(client, rid, human)
         assert msg is not None, "完成一張卡連留痕都沒有"
         got = set(msg["mentions"])
-        assert "監督者" in got, f"supervisor 沒被叫到：{got}"
-        assert "路人" not in got, f"路人被叫醒了：{got}"
-        assert "認領的人" not in got, f"完成者被自己的動作叫醒了：{got}"
+        assert got == set(), f"沒有人追蹤卻有人被叫醒：{got}"
 
 
 async def test_the_assignee_counts_too(tmp_path):
@@ -119,8 +122,7 @@ async def test_the_assignee_counts_too(tmp_path):
                           json={"status": "done"}, headers=human)
 
         got = set((await _done_message(client, rid, human))["mentions"])
-        assert "被指派的人" in got, f"被指派者沒被叫到：{got}"
-        assert "路人" not in got, f"路人被叫醒了：{got}"
+        assert got == set(), f"被指派者沒追蹤卻被叫醒了：{got}"
 
 
 async def test_it_does_not_leak_into_other_attached_rooms(tmp_path):
@@ -151,12 +153,8 @@ async def test_it_does_not_leak_into_other_attached_rooms(tmp_path):
         )
 
 
-async def test_an_absent_claimer_is_not_mentioned_but_still_told(tmp_path):
-    """認領者離房（孤兒卡）：**不 mention 不在的人**，改走收件匣。
-
-    mention 一個已經離開的人只會進 `unresolved_mentions`——看起來 tag 了，
-    實際上沒有任何人收到，是典型的靜默失效。
-    """
+async def test_an_absent_claimer_is_neither_mentioned_nor_told(tmp_path):
+    """認領者離房（孤兒卡）：沒追蹤就不 mention、也不寫收件匣（2026-12-11）。"""
     app, client = await _client(tmp_path, "stake_orphan")
     async with app.router.lifespan_context(app), client:
         rid = await _room(client, "工作房", "human-1")
@@ -178,9 +176,7 @@ async def test_an_absent_claimer_is_not_mentioned_but_still_told(tmp_path):
             f"mention 了一個不在房裡的人：{msg['mentions']}"
         )
         got = {n["event_type"] for n in await _notices(client, "agent-worker")}
-        assert "task_done" in got, (
-            f"離房的認領者既沒被 mention 也沒收到收件匣——他永遠不會知道：{got}"
-        )
+        assert "task_done" not in got, f"沒追蹤的認領者收到收件匣通知：{got}"
 
 
 async def test_the_trace_survives_with_nobody_to_mention(tmp_path):

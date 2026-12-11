@@ -682,3 +682,25 @@ def test_claude_watcher_does_not_probe_roster(fake_hub, tmp_path, monkeypatch):
     w = make_watcher(fake_hub, tmp_path, monkeypatch, "--room", ROOM)
     w.maybe_heartbeat()  # 沒有 participant_id、非注入模式：什麼都不做
     assert fake_hub.calls == []
+
+
+def test_task_notice_and_task_deleted_wake_via_the_same_cursor(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = make_watcher(fake_hub, tmp_path, monkeypatch)
+    new = "2999-01-01T00:00:00+00:00"
+    fake_hub.json("GET", "/api/board/notices", {"notices": [
+        {"id": "5", "event_type": "task_notice", "item_id": "t1",
+         "task_id": "t1", "item_title": "卡一", "text": "請看一下",
+         "actor_name": "監督者", "room_id": ROOM, "board_id": "b1",
+         "updated_at": new},
+        {"id": "6", "event_type": "task_deleted", "item_id": "t2",
+         "item_title": "卡二", "actor_name": "Bernie", "room_id": ROOM,
+         "board_id": "b1", "updated_at": new},
+        {"id": "7", "event_type": "task_done", "item_id": "t3",
+         "updated_at": new}]})
+    w.poll_reactions()
+    w.poll_reactions()
+    ev = events_from(capsys)
+    assert [e["event"] for e in ev] == ["task_notice", "task_deleted"]
+    assert ev[0]["text"] == "請看一下" and ev[0]["task_id"] == "t1"
+    assert ev[1]["task_title"] == "卡二"
