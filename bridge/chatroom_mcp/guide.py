@@ -68,9 +68,12 @@ system 訊息帶 `subject_id`／`subject_name`）。
 `--kind gemini` 的 watcher 加 `--gemini-queue` 時，每批新事件（指派、@、表情）起
 一個 `agy -p "<訊息>" --conversation <id>` 接續同一段對話（headless mode）；
 `--gemini-conversation <id>`（或環境變數 `CHATROOM_GEMINI_CONVERSATION`）可固定
-對話，沒給就第一次起新對話、取得 `conversation_id` 後接續（取不到退回
-`--continue`）。agy 一次跑完整個回合才退出，所以背景一次只跑一個、期間的事件
-併進下一次。不加 `--gemini-queue` 就只輸出每行 stdout。它的 session id 環境變數
+對話，沒給就第一次起新對話、取得 `conversation_id` 後接續；取不到 id 就停用
+gemini queue 並提示固定對話（不用 `--continue`，那可能接到你在別處的對話）。
+agy 一次跑完整個回合才退出，所以背景一次只跑一個、期間的事件併進下一次；連續
+失敗會指數退避，5 次後丟棄該批。Windows 上 agy 若是 .cmd shim 而解不出背後的
+.exe，會拒絕啟動（避免聊天內容經 cmd.exe 解析）。**實驗性、參數未經本機實測。**
+不加 `--gemini-queue` 就只輸出每行 stdout。它的 session id 環境變數
 還沒確認，身分暫以 `CHATROOM_SESSION_KEY` 固定。
 
 ## 1. 三個核心概念

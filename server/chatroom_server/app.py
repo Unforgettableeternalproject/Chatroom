@@ -15545,17 +15545,27 @@ def create_app(config: Config | None = None) -> FastAPI:
                 (msg["sender_id"],))).fetchone()
             if (author is not None and author["role"] == "agent"
                     and author["session_key"]):
-                await _inbox_add(
-                    [author["session_key"]], kind="reaction",
-                    actor=me["session_key"] or "",
-                    actor_name=me["display_name"], actor_kind="human",
-                    room_id=room_id, item_kind="message",
-                    item_id=message_id,
-                    item_title=_reaction_excerpt(msg["content"]),
-                    reason=canon,
-                    payload={"src": "reaction", "emoji": canon,
-                             "message_id": message_id},
-                    skip_agents=False)
+                # 通知是附加的：失敗不能讓表情 API 500，也不能把寫到一半的
+                # 通知留在共用連線的交易裡一起 commit——用 savepoint 隔開
+                await db.execute("SAVEPOINT reaction_notice")
+                try:
+                    await _inbox_add(
+                        [author["session_key"]], kind="reaction",
+                        actor=me["session_key"] or "",
+                        actor_name=me["display_name"], actor_kind="human",
+                        room_id=room_id, item_kind="message",
+                        item_id=message_id,
+                        item_title=_reaction_excerpt(msg["content"]),
+                        reason=canon,
+                        payload={"src": "reaction", "emoji": canon,
+                                 "message_id": message_id},
+                        skip_agents=False)
+                    await db.execute("RELEASE reaction_notice")
+                except Exception:
+                    logger.warning("表情通知寫入失敗，表情本身照常儲存",
+                                   exc_info=True)
+                    await db.execute("ROLLBACK TO reaction_notice")
+                    await db.execute("RELEASE reaction_notice")
         await _commit_with_retry(db)
         if changed:
             reaction_bus.publish(room_id, message_id)

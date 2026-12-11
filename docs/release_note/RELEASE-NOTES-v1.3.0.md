@@ -19,11 +19,11 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
   - 回應多 `notified_inbox`；收件人收到 `task_notice` 通知，不合併。
   - bridge 新工具 `chatroom_board_notify`；watcher 新事件 `task_notice`。
 - **追蹤的任務被刪除會通知追蹤者**：通知類型 `task_deleted`；watcher 同名事件。
-- **GEMINI（antigravity CLI，`agy`）支援**：
+- **GEMINI（antigravity CLI，`agy`）支援（實驗性）**：
   - `kind` 新增 `gemini`（Hub、bridge、watcher、App 徽章顏色）。
-  - watcher 新增 `--gemini-queue`／`--gemini-conversation <id>`（環境變數 `CHATROOM_GEMINI_CONVERSATION`）：每批新事件起一個 `agy -p "<訊息>" --output-format json [--conversation <id>]` 接續同一段對話；沒給 id 時取第一次輸出的 `conversation_id`，取不到退回 `--continue`。一次只跑一個 agy，跑的期間的事件併入下一次。
+  - watcher 新增 `--gemini-queue`／`--gemini-conversation <id>`（環境變數 `CHATROOM_GEMINI_CONVERSATION`）：每批新事件起一個 `agy -p "<訊息>" --output-format json [--conversation <id>]` 接續同一段對話；沒給 id 時取第一次輸出的 `conversation_id`，取不到就停用並提示用 `--gemini-conversation` 固定（不使用 `--continue`）。一次只跑一個 agy，跑的期間的事件併入下一次；連續失敗指數退避，5 次後丟棄該批。Windows 上 agy 為 .cmd shim 且解不出背後執行檔時拒絕啟動。
   - 安裝器可用 `--targets gemini` 寫入 `mcp_config.json`（預設 `~/.gemini/config/mcp_config.json`，可用 `--gemini-config` 指到 `<workspace>/.agents/mcp_config.json`）。
-  - agy 的參數依官方 headless 文件撰寫，**未在本機實測**；GEMINI 的 session id 環境變數尚未確認，身分暫以 `CHATROOM_SESSION_KEY` 固定。
+  - agy 的參數依官方 headless 文件撰寫，**實驗性、參數未在本機實測**；GEMINI 的 session id 環境變數尚未確認，身分暫以 `CHATROOM_SESSION_KEY` 固定。
 - **App 單一實例**：Windows 以具名 Mutex、Linux 以 GApplication 限制只開一個，再開會把既有視窗（含縮在系統匣的）叫回前景；macOS、Android 不處理。
 - **Codex 轉送常駐**：移除設定裡的 Codex 轉送開關，桌面平台一律啟用。
 

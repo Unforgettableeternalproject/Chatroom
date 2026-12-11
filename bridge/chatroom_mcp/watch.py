@@ -16,7 +16,9 @@
 
   `--gemini-conversation`（或環境變數 CHATROOM_GEMINI_CONVERSATION）固定對話；
   沒給就第一次起新對話、從 ``--output-format json`` 的 ``conversation_id``
-  取得 id，之後都接同一段（取不到 id 時退回 ``--continue``＝最近一次）。
+  取得 id，之後都接同一段；取不到 id 就停用並提示固定對話（不用
+  ``--continue``，它可能接到使用者在別處的 agy 對話）。連續失敗指數退避、5 次後
+  丟棄該批。Windows 的 .cmd shim 解不出背後的 exe 時拒絕啟動。
   agy 一次執行會跑完整個回合才退出，所以在背景執行緒跑、一次只跑一個，跑的
   期間累積的事件併進下一次。不帶 --gemini-queue 時只輸出每行 stdout（同 claude）。
   ⚠️ 參數名依官方文件，**未經本機實測**。
@@ -97,6 +99,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -123,6 +126,11 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 PREVIEW_LEN = 160
+# gemini（agy）佇列：連續失敗上限、指數退避（秒）與待送事件上限
+_GEMINI_MAX_FAILURES = 5
+_GEMINI_BACKOFF_BASE = 15.0
+_GEMINI_BACKOFF_CAP = 600.0
+_GEMINI_PENDING_MAX = 200
 TRANSIENT_RETRY_SECS = 5.0
 
 # 離場原因 → 能不能自己加回去。被踢是人為決定，agent 自己 rejoin 等於推翻它。
@@ -233,16 +241,45 @@ def _resolve_codex_argv() -> list[str]:
     return [str(path)]
 
 
-def _resolve_agy_argv() -> list[str]:
-    """找出 antigravity CLI（agy）的呼叫方式。
+_SHIM_TARGET_RE = re.compile(
+    r'"%~?dp0%?\\?([^"]+?\.(?:exe|js|mjs|cjs))"', re.IGNORECASE)
 
-    ⚠️ 依官方文件寫成、未經本機實測（開發機沒裝 agy）。Windows 上若是 .cmd
-    shim，subprocess 以 argv 清單呼叫，不經 shell。
+
+def _resolve_agy_argv() -> list[str]:
+    """找出可直接 spawn 的 agy（antigravity CLI）呼叫方式（不經過 shell）。
+
+    事件內容（聊天訊息）是不可信輸入，會放進 ``-p`` 參數。Windows 上若 agy 是
+    .cmd／.bat／.ps1 shim，子進程執行它必須經過 cmd.exe，訊息裡的 ``& | ^``
+    等就會被 cmd 解析（命令注入）。所以比照 `_resolve_codex_argv`：解出 shim
+    背後的 .exe（或 node＋.js）直接執行；**解不出來就拒絕啟動**，不退回經 shell
+    的路徑。
+
+    ⚠️ shim 的解析方式（讀 npm 風格 shim 裡 ``%dp0%`` 開頭的路徑指到的 exe／js）是
+    依通用慣例寫的，**未經本機實測**（開發機沒裝 agy）；解不開時請改指 agy 的
+    真正執行檔路徑到 PATH 前面，或不要啟用 --gemini-queue。
     """
-    exe = shutil.which("agy")
-    if not exe:
+    found = shutil.which("agy")
+    if not found:
         raise SystemExit("[watch] 找不到 agy CLI，--gemini-queue 無法使用")
-    return [exe]
+    path = Path(found)
+    if os.name != "nt" or path.suffix.lower() == ".exe":
+        return [str(path)]
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    m = _SHIM_TARGET_RE.search(text)
+    target = (path.parent / m.group(1).replace("\\", os.sep)) if m else None
+    if target is not None and target.is_file():
+        if target.suffix.lower() == ".exe":
+            return [str(target)]
+        node = path.parent / "node.exe"
+        return [str(node) if node.exists() else (shutil.which("node") or "node"),
+                str(target)]
+    raise SystemExit(
+        f"[watch] agy 是 {path.suffix} shim（{path}），解不出背後的執行檔；"
+        "經 cmd.exe 執行會讓聊天內容被當成命令解析，已拒絕啟動 --gemini-queue。"
+        "請讓 PATH 上的 agy 指向 .exe，或不要啟用 gemini queue。")
 
 
 def _codex_thread_busy(thread: str) -> bool:
@@ -433,7 +470,10 @@ class Watcher:
         # 時間戳）為準而不是 id——同一則訊息被連按時 Hub 會合併成同一筆通知
         # （id 不變、updated_at 前進），用 id 會漏掉後來的那一下。起點是啟動
         # 當下：更早的留在收件匣（chatroom_notices 撈得到），不在重掛時整批重推
-        self.reaction_since = datetime.now(timezone.utc).isoformat()
+        # None＝還沒輪詢過。第一次成功輪詢時以 Hub 回的 max(updated_at) 當基準
+        # （啟動時既有的不推），之後只用 Hub 的時間比較——不拿本機時鐘去比
+        # Hub 的時間戳，兩邊有偏差就會漏推或重推
+        self.reaction_since: str | None = None
         self._warned_reactions = False
         # 注入模式（codex／gemini）的 heartbeat 事實：server 的閒置時限與名冊
         self._idle_timeout: float | None = None
@@ -465,7 +505,11 @@ class Watcher:
         self._gemini_pending: list[dict[str, Any]] = []
         self._gemini_lock = threading.Lock()
         self._gemini_running = False
-        self._gemini_started = False  # 已經成功跑過至少一次（沒有 id 時用 --continue）
+        # 失敗退避：連續失敗 N 次就丟棄該批並記 log；沒有 conversation id 又取不到
+        # 時整個停用（不用 --continue，那可能接到使用者在別處的 agy 對話）
+        self._gemini_failures = 0
+        self._gemini_next_try = 0.0
+        self._gemini_disabled = False
 
     # ---------- 各事件來源 ----------
 
@@ -711,9 +755,15 @@ class Watcher:
             return
         self._warned_reactions = False
         fresh = []
+        wake_kinds = ("reaction", "task_notice", "task_deleted")
+        if self.reaction_since is None:
+            stamps = [n.get("updated_at") or ""
+                      for n in data.get("notices", []) or []
+                      if n.get("event_type") in wake_kinds]
+            self.reaction_since = max(stamps, default="")
+            return
         for n in data.get("notices", []) or []:
-            if n.get("event_type") not in ("reaction", "task_notice",
-                                           "task_deleted"):
+            if n.get("event_type") not in wake_kinds:
                 continue
             stamp = n.get("updated_at") or ""
             if stamp and stamp > self.reaction_since:
@@ -785,9 +835,11 @@ class Watcher:
                  ).strip()
         if not label:
             return
+        my_kind = self.args.kind or identity.agent_kind()
         match = [p for p in data.get("participants", [])
                  if p.get("status") == "active"
                  and p.get("role", "agent") == "agent"
+                 and p.get("kind") == my_kind
                  and p.get("display_name") == label and p.get("id")]
         if len(match) == 1:
             self.participant_id = match[0]["id"]
@@ -820,7 +872,14 @@ class Watcher:
             self.last_heartbeat = now
         except HubError as exc:
             _log(f"heartbeat 失敗：{exc.reason}")
-            if exc.departure:
+            if self._injected_mode() and (
+                    exc.identity_invalid or exc.status in (401, 404)
+                    or exc.departure in ("idle", "idle_removed")):
+                # 注入模式的身分是反查來的：失效了就丟掉、立刻重新反查，
+                # 不要結束整個 watcher（它還要負責把事件送進 agent）
+                self.participant_id = None
+                self._last_roster_lookup = -1e9
+            elif exc.departure:
                 # 這裡常是最早看到離場的地方——heartbeat 週期通常比 long-poll
                 # 的一輪還短。吞掉的話要等下一次 poll_room 才發得出事件。
                 self.depart(exc.departure, exc.reason)
@@ -1103,14 +1162,22 @@ class Watcher:
 
     def dispatch_gemini(self, event: dict[str, Any]) -> None:
         """把事件排入 agy 佇列並確保背景執行緒在跑。"""
+        if self._gemini_disabled:
+            return
         with self._gemini_lock:
             self._gemini_pending.append(event)
+            excess = len(self._gemini_pending) - _GEMINI_PENDING_MAX
+            if excess > 0:
+                del self._gemini_pending[:excess]
+                _log(f"agy 佇列超過 {_GEMINI_PENDING_MAX} 則，丟棄最舊的 {excess} 則")
         self.kick_gemini()
 
     def kick_gemini(self) -> None:
         """有待送事件且沒有 agy 在跑就起一條執行緒；送失敗的事件靠這個重試。"""
-        if not self.gemini_argv:
+        if not self.gemini_argv or self._gemini_disabled:
             return
+        if time.monotonic() < self._gemini_next_try:
+            return  # 失敗退避中
         with self._gemini_lock:
             if self._gemini_running or not self._gemini_pending:
                 return
@@ -1125,10 +1192,27 @@ class Watcher:
                     events, self._gemini_pending = self._gemini_pending, []
                 if not events:
                     return
-                if not self.run_gemini(events):
-                    with self._gemini_lock:
-                        self._gemini_pending[:0] = events
+                if self.run_gemini(events):
+                    self._gemini_failures = 0
+                    if self._gemini_disabled:
+                        with self._gemini_lock:
+                            self._gemini_pending.clear()
+                        return
+                    continue
+                self._gemini_failures += 1
+                if self._gemini_failures >= _GEMINI_MAX_FAILURES:
+                    _log(f"agy 連續失敗 {self._gemini_failures} 次，丟棄這批 "
+                         f"{len(events)} 則通知")
+                    self._gemini_failures = 0
+                    self._gemini_next_try = 0.0
                     return
+                delay = min(_GEMINI_BACKOFF_CAP,
+                            _GEMINI_BACKOFF_BASE * 2 ** (self._gemini_failures - 1))
+                self._gemini_next_try = time.monotonic() + delay
+                with self._gemini_lock:
+                    self._gemini_pending[:0] = events
+                _log(f"agy 失敗，{delay:.0f} 秒後重試（第 {self._gemini_failures} 次）")
+                return
         except Exception as exc:  # 執行緒死掉會靜默失去所有喚醒
             _log(f"agy 派送發生未預期錯誤：{exc}")
         finally:
@@ -1141,10 +1225,10 @@ class Watcher:
             "[chatroom 通知] " + json.dumps(e, ensure_ascii=False) for e in events
         )
         argv = [*self.gemini_argv, "-p", text, "--output-format", "json"]
+        # 沒有 conversation id 時**不**用 --continue：它接的是「最近一次」，可能
+        # 是使用者在別處開的 agy 對話。第一次一律起新對話並取回 id
         if self.gemini_conversation:
             argv += ["--conversation", self.gemini_conversation]
-        elif self._gemini_started:
-            argv += ["--continue"]
         try:
             done = subprocess.run(
                 argv, capture_output=True, text=True, timeout=1800,
@@ -1156,7 +1240,6 @@ class Watcher:
         if done.returncode != 0:
             _log(f"agy 執行失敗（exit {done.returncode}）：{done.stderr.strip()}")
             return False
-        self._gemini_started = True
         if not self.gemini_conversation:
             try:
                 cid = json.loads(done.stdout).get("conversation_id")
@@ -1164,8 +1247,15 @@ class Watcher:
                 cid = None
             if isinstance(cid, str) and cid:
                 self.gemini_conversation = cid
-        _log(f"agy OK（{len(events)} 則，conversation="
-             f"{self.gemini_conversation or '--continue'}）")
+            else:
+                # 這一批已經送進一段新對話了，但之後沒辦法接續它——停用，免得
+                # 每批都開一段新對話（或接到別人的）
+                self._gemini_disabled = True
+                _log("agy 沒有回報 conversation_id，無法接續同一段對話，"
+                     "已停用 gemini queue。請用 --gemini-conversation <id> "
+                     "（或 CHATROOM_GEMINI_CONVERSATION）固定對話。")
+                return True
+        _log(f"agy OK（{len(events)} 則，conversation={self.gemini_conversation}）")
         return True
 
     def dispatch_codex(self, event: dict[str, Any]) -> None:

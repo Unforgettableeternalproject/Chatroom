@@ -1128,6 +1128,9 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("question", "answer_extra", "answer_extra TEXT NOT NULL DEFAULT ''"),
     ("question", "answer_attachments",
      "answer_attachments TEXT NOT NULL DEFAULT '[]'"),
+    # 實際回答的人（代答）。舊資料 NULL；DATA_VERSION 14 回填已回答的題目。
+    # ⚠️ 欄位遷移要先於資料遷移跑——回填的 UPDATE 需要這個欄位已存在
+    ("question", "answered_by", "answered_by TEXT"),
     # 加入當下的房內 seq，@ 判定的界線。**刻意不 backfill**：舊成員的
     # NULL 一律當 0（計入全部歷史＝這個欄位存在之前的行為），語意只對新
     # join 生效才叫零破壞；猜一個值回填反而會讓舊成員漏掉真正該收的 @

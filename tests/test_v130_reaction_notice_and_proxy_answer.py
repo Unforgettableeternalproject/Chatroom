@@ -242,8 +242,9 @@ async def test_migration_14_backfills_answered_by_and_is_idempotent(tmp_path):
             await client.post(f"/api/questions/{qid}/answer",
                               json={"kind": "free_text", "answer": "好"},
                               headers=_pid(alice))
+            # 真的舊庫：沒有 answered_by 這個欄位（正式 DB 升級時的樣子）
             await app.state.db.execute(
-                "UPDATE question SET answered_by=NULL")
+                "ALTER TABLE question DROP COLUMN answered_by")
             await app.state.db.execute("PRAGMA user_version=13")
             await app.state.db.commit()
     db = await open_db(path)
@@ -271,3 +272,25 @@ async def test_gemini_kind_can_join(tmp_path):
                 json={"kind": "gemini", "session_key": "gemini-abc",
                       "preferred_name": "G", "role": "agent"})
             assert r.status_code == 200, r.text
+
+
+async def test_reaction_survives_a_failing_notice_write(tmp_path):
+    """通知寫入失敗不能讓表情 API 500，表情本身要照常儲存。"""
+    app, client = await _make(tmp_path, "rn_fail")
+    async with client:
+        async with app.router.lifespan_context(app):
+            room_id, alice, bob, bot = await _setup(client)
+            m = (await client.post(
+                f"/api/rooms/{room_id}/messages", json={"content": "完成"},
+                headers=_pid(bot))).json()
+            await app.state.db.execute("DROP TABLE notification")
+            await app.state.db.commit()
+            r = await client.put(_rx(m["id"], THUMB), headers=_pid(alice))
+            assert r.status_code == 200, r.text
+            assert r.json()["changed"] is True
+            msgs = (await client.get(
+                f"/api/rooms/{room_id}/messages",
+                params={"include_reactions": "true"},
+                headers=_pid(alice))).json()["messages"]
+            mine = next(x for x in msgs if x["id"] == m["id"])
+            assert any(x["emoji"] == THUMB for x in mine["reactions"])

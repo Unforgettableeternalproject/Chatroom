@@ -512,8 +512,14 @@ def test_reaction_notice_wakes_once_and_merged_update_wakes_again(
     old = "2000-01-01T00:00:00+00:00"
     new1 = "2999-01-01T00:00:00+00:00"
     new2 = "2999-01-01T00:05:00+00:00"
+    # 第一次輪詢只建立基準（Hub 時間的 max），啟動時既有的不推；本機時鐘
+    # 偏差因此無關
     fake_hub.json("GET", "/api/board/notices", {"notices": [
-        _reaction_notice(1, old),            # 啟動前的：不推
+        _reaction_notice(1, old)]})
+    w.poll_reactions()
+    assert events_from(capsys) == []
+    fake_hub.json("GET", "/api/board/notices", {"notices": [
+        _reaction_notice(1, old),
         _reaction_notice(2, new1),
         {"id": "3", "event_type": "task_done", "updated_at": new1},  # 非表情
     ]})
@@ -540,6 +546,7 @@ def test_reaction_events_also_go_to_codex_queue(
     w.codex_argv = ["codex"]
     w.args.codex_thread = "t-1"
     monkeypatch.setattr(w, "dispatch_codex", lambda e: sent.append(e))
+    w.reaction_since = ""   # 已建立過基準（沒有既有通知）
     fake_hub.json("GET", "/api/board/notices", {"notices": [
         _reaction_notice(1, "2999-01-01T00:00:00+00:00")]})
     w.poll_reactions()
@@ -600,12 +607,15 @@ def test_gemini_fixed_conversation_and_continue_fallback(
                         lambda argv, **kw: calls.append(argv) or _Done("{}"))
     w.run_gemini([{"event": "x"}])
     assert calls[0][calls[0].index("--conversation") + 1] == "fixed-id"
-    # 沒給 id 且取不到 conversation_id：第二次起退回 --continue
+    # 沒給 id 且取不到 conversation_id：不用 --continue（可能接到別的對話），
+    # 改為停用並提示用 --gemini-conversation 固定
     w2 = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
     calls.clear()
     w2.run_gemini([{"event": "x"}])
-    w2.run_gemini([{"event": "y"}])
-    assert "--continue" not in calls[0] and "--continue" in calls[1]
+    assert w2._gemini_disabled is True
+    w2.dispatch_gemini({"event": "y"})
+    assert len(calls) == 1 and "--continue" not in calls[0]
+    assert w2._gemini_pending == []
 
 
 def test_gemini_failure_requeues_and_emit_dispatches(
@@ -622,6 +632,49 @@ def test_gemini_failure_requeues_and_emit_dispatches(
     w._gemini_worker()
     assert w._gemini_pending == [{"event": "assignment"}]
     assert w._gemini_running is False
+
+
+def test_gemini_backoff_and_drop_after_repeated_failures(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue",
+                        "--gemini-conversation", "c1")
+    monkeypatch.setattr(watch.subprocess, "run",
+                        lambda argv, **kw: _Done("", 1, "boom"))
+    w._gemini_pending = [{"event": "a"}]
+    for n in range(1, watch._GEMINI_MAX_FAILURES):
+        w._gemini_running = True
+        w._gemini_worker()
+        assert w._gemini_failures == n and w._gemini_pending == [{"event": "a"}]
+        assert w._gemini_next_try > 0           # 退避中，kick 不會立刻重跑
+        w._gemini_next_try = 0.0
+    w._gemini_running = True
+    w._gemini_worker()                           # 第 N 次：丟棄這批
+    assert w._gemini_pending == [] and w._gemini_failures == 0
+
+
+def test_gemini_pending_is_capped(fake_hub, tmp_path, monkeypatch):
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
+    monkeypatch.setattr(w, "kick_gemini", lambda: None)
+    for i in range(watch._GEMINI_PENDING_MAX + 10):
+        w.dispatch_gemini({"event": str(i)})
+    assert len(w._gemini_pending) == watch._GEMINI_PENDING_MAX
+    assert w._gemini_pending[-1]["event"] == str(watch._GEMINI_PENDING_MAX + 9)
+
+
+def test_agy_cmd_shim_is_never_run_through_a_shell(monkeypatch, tmp_path):
+    """Windows 的 .cmd shim：解得出 .exe 就直接用，解不出就拒絕啟動。"""
+    shim = tmp_path / "agy.cmd"
+    shim.write_text('@echo off\r\n"%~dp0\\bin\\agy-real.exe" %*\r\n',
+                    encoding="utf-8")
+    (tmp_path / "bin").mkdir()
+    real = tmp_path / "bin" / "agy-real.exe"
+    real.write_text("x")
+    monkeypatch.setattr(watch.shutil, "which", lambda n: str(shim))
+    monkeypatch.setattr(watch.os, "name", "nt")
+    assert watch._resolve_agy_argv() == [str(real)]
+    shim.write_text("@echo off\r\nsomething-else %*\r\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        watch._resolve_agy_argv()
 
 
 def test_gemini_off_without_flag_and_codex_unchanged(
@@ -651,10 +704,12 @@ def test_injected_watcher_finds_identity_in_roster_and_heartbeats(
     w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue",
                         "--room", ROOM)
     fake_hub.json("GET", f"/api/rooms/{ROOM}", _room_detail([
+        {"id": "p-claude-sol", "display_name": "Sol", "status": "active",
+         "role": "agent", "kind": "claude"},   # 同名但不是 gemini：不能認領
         {"id": "p-sol", "display_name": "Sol", "status": "active",
-         "role": "agent"},
+         "role": "agent", "kind": "gemini"},
         {"id": "p-bob", "display_name": "Bob", "status": "active",
-         "role": "human"}]))
+         "role": "human", "kind": "human"}]))
     fake_hub.json("POST", f"/api/rooms/{ROOM}/heartbeat", {"ok": True})
     w.maybe_heartbeat()
     assert w.participant_id == "p-sol"
@@ -671,8 +726,10 @@ def test_injected_watcher_without_unique_match_sends_nothing(
     w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue",
                         "--room", ROOM)
     fake_hub.json("GET", f"/api/rooms/{ROOM}", _room_detail([
-        {"id": "a", "display_name": "Sol", "status": "active", "role": "agent"},
-        {"id": "b", "display_name": "Sol", "status": "active", "role": "agent"}]))
+        {"id": "a", "display_name": "Sol", "status": "active", "role": "agent",
+         "kind": "gemini"},
+        {"id": "b", "display_name": "Sol", "status": "active", "role": "agent",
+         "kind": "gemini"}]))
     w.maybe_heartbeat()
     assert w.participant_id is None
     assert not any(c.url.path.endswith("/heartbeat") for c in fake_hub.calls)
@@ -687,6 +744,7 @@ def test_claude_watcher_does_not_probe_roster(fake_hub, tmp_path, monkeypatch):
 def test_task_notice_and_task_deleted_wake_via_the_same_cursor(
         fake_hub, tmp_path, monkeypatch, capsys):
     w = make_watcher(fake_hub, tmp_path, monkeypatch)
+    w.reaction_since = ""   # 已建立過基準
     new = "2999-01-01T00:00:00+00:00"
     fake_hub.json("GET", "/api/board/notices", {"notices": [
         {"id": "5", "event_type": "task_notice", "item_id": "t1",
@@ -704,3 +762,18 @@ def test_task_notice_and_task_deleted_wake_via_the_same_cursor(
     assert [e["event"] for e in ev] == ["task_notice", "task_deleted"]
     assert ev[0]["text"] == "請看一下" and ev[0]["task_id"] == "t1"
     assert ev[1]["task_title"] == "卡二"
+
+
+def test_injected_heartbeat_drops_dead_identity_and_relooks_up(
+        fake_hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("CHATROOM_DEFAULT_NAME", "Sol")
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue",
+                        "--room", ROOM)
+    w.participant_id = "p-old"
+    w._idle_timeout = 600.0
+    w._last_roster_lookup = watch.time.monotonic()   # 名冊限流中，不會重查
+    fake_hub.error("POST", f"/api/rooms/{ROOM}/heartbeat", 404,
+                   {"code": "participant_not_found", "message": "沒有"})
+    w.maybe_heartbeat()
+    assert w.participant_id is None and not w.departed
+    assert w._last_roster_lookup < 0          # 下一輪立刻重新反查
