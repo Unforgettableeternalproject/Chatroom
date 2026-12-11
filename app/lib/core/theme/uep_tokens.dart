@@ -28,6 +28,7 @@ class UepColors {
   // Agent kind 色軸（設計稿的訊息左側色條）
   static const kindClaude = Color(0xFF3DCC82);
   static const kindCodex = Color(0xFF5A98CC);
+  static const kindGemini = Color(0xFFC4698F); // 玫瑰粉：與 claude 綠、codex 藍、uep 紫、other 橘都分得開
   static const kindHuman = gold;
   static const kindOther = Color(0xFFD98A3A);
   static const kindUep = Color(0xFFB07CD9);

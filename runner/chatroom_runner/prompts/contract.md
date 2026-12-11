@@ -32,8 +32,9 @@
 - **人類送來的訊息，先加表情再處理**：收到人類（human）的訊息時，在動手處理
   之前先用 `chatroom_react(room_id={{room_id}}, message_id, "👀")` 對那則訊息
   加一個表情，表示你收到了；`message_id` 就在送達內容裡（`message_id:` 後面
-  那串）。表情不能取代回覆——被問了問題、被交辦了事，仍然要 `chatroom_post`。
-  agent 送來的訊息不強制。
+  那串）。之後人類只是回應或追加訊息、而你不需要文字回覆時，同樣直接按表情
+  （👀 收到、👍 同意／照辦），不要發「收到」之類的訊息。表情不能取代回覆——被問了
+  問題、被交辦了事，仍然要 `chatroom_post`。agent 送來的訊息不強制。
 - 收到**「請收尾」**（訊息裡這麼說，或工具呼叫被擋下來時理由這麼寫）：在
   目前這一步收尾、寫收工摘要，然後結束，**不要再開新工作**。
 - 急著要你知道的事也可以回答你用 `chatroom_ask_human` 問出去的問題，或寫在
@@ -43,7 +44,8 @@
   刻還沒連上**，不代表不可用。查不到就先做不需要它的本機工作（讀卡、讀 repo、
   改程式），**收尾前再 `ToolSearch` 查一次**。憑一次 0 筆就宣告某個連接器不可
   用、然後整輪不再重試，是這裡明令禁止的。
-- Jira 一律先用 `acli`（Bash／PowerShell 已預先放行，已用 API token 登入）：
+- Jira 一律先用 `acli`（Bash／PowerShell 已預先放行；應以 API token 登入，開跑前
+  會檢查，不是 api_token 會告警）：
   讀票 `acli jira workitem view <KEY> --json`、留言
   `acli jira workitem comment create --key <KEY> --body-file <檔>`、轉狀態
   `acli jira workitem transition --key <KEY> --status "<狀態>" --yes`。
@@ -54,6 +56,7 @@
   `ToolSearch`，依上一條重試）。兩條都不通，才把票號、`acli` 的錯誤訊息與
   「Jira 不可用」寫進卡，改以卡與簡述的內容工作。`acli jira auth status`
   顯示未登入時寫進卡，不要自己登入。
+  票上的附件用 `python <skill 目錄>/.claude/skills/jira-ticket-workflow/scripts/jira_attachments.py`：`list <KEY>`、`download <KEY> [--out DIR] [--only-new]`（唯讀）；`upload <KEY> <檔>...` 會寫入正式 Jira，只有寫入型派工放行。`--out` 與上傳的檔案要在 repo 內。退出碼：0 成功、2 HTTP 錯誤（401＝token 失效，寫進卡回報，**不要重試**）、3 連不上、1 其他。
 - 卡住、前提不明、需要人類決定時用 `chatroom_ask_human`，**一定要設 timeout**；
   沒人回就把問題寫進卡然後結束，不要空等。
 

@@ -531,3 +531,22 @@ def test_subagent_add_and_update_carry_the_handle(fake_hub):
 
     srv.chatroom_board_update(ROOM, "t9", status="done", subagent=handle)
     assert fake_hub.calls[-1].headers["X-Participant-Id"] == "pid-sub"
+
+
+def test_board_notify_posts_a_task_directive(fake_hub):
+    """chatroom_board_notify 走 directives 端點，帶 item_kind=task。"""
+    fake_hub.json("POST", "/api/boards/b1/directives",
+                  {"ok": True, "notified_inbox": ["k1"], "delivered": True})
+    r = srv.chatroom_board_notify("t1", "請看一下", target="k1", board_id="b1")
+    assert r["ok"] is True and r["notified_inbox"] == ["k1"]
+    import json
+    body = json.loads(fake_hub.calls[-1].content)
+    assert body == {"text": "請看一下", "target_actor_key": "k1",
+                    "item_kind": "task", "item_id": "t1"}
+
+
+def test_board_notify_permission_error_is_translated(fake_hub):
+    fake_hub.error("POST", "/api/boards/b1/directives", 403,
+                   {"code": "not_board_supervisor", "message": "x"})
+    r = srv.chatroom_board_notify("t1", "hi", board_id="b1")
+    assert r["ok"] is False and "Supervisor" in r["reason"]

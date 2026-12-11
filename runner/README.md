@@ -77,6 +77,7 @@ state_dir 下（與 `claude-config` 同層）放一個 `claude-oauth-token` 檔�
 | `require_gpg` | 自檢要不要驗簽章（預設 true） |
 | `gpg_bin` | 自檢用哪一支 gpg。留空＝跟 git 同源（`git config --get gpg.program`），再退回 PATH 上的 `gpg`。排程工作的 PATH 跟互動 shell 不一樣 |
 | `agent_signing_key` | **暫時措施，清空即停用**（預設空）。SSH 私鑰路徑：有值時 run 進程的 commit 改用這把 key 做 SSH 簽章（以 `GIT_CONFIG_*` 覆寫 `gpg.format=ssh`、`user.signingkey`、`gpg.ssh.program`），自檢也改驗 `ssh-keygen -Y sign`、不跑 gpg 探針。本機 git 設定與互動 session 不受影響，仍是 GPG。給 GPG passphrase 快取會過期、又沒有人能按 pinentry 的期間用。私鑰**必須放在 `.ssh` 或 `.gnupg` 目錄下**（例如 `~/.ssh/chatroom_agent_signing`），否則設定載入失敗（啟動不起來；重讀時維持舊設定）：路徑會交給 run，guard 只對這類目錄擋 Read 與 shell 參數。guard 是指令層的防護，擋不住經環境變數或腳本的間接讀取；GitHub 上只登記為 Signing Key，不要登記成 Authentication Key |
+| `jira_env_file` | Jira 附件腳本（`jira-ticket-workflow/scripts/jira_attachments.py`）讀的憑證檔路徑（內含 `JIRA_EMAIL`／`JIRA_API_TOKEN`；腳本也認進程環境裡的這兩個變數，優先於檔案）。有值時 run 的 claude 進程會多一個環境變數 `JIRA_ENV_FILE`（只傳路徑），這個檔案同時列入守衛的保護路徑（agent 讀不到內容）。留空＝不帶。部署值例：`E:/ProgramFiles/Chatroom/Runner/jira.env` |
 | `agent_allowed_signers` | 搭配 `agent_signing_key`：`gpg.ssh.allowedSignersFile` 的路徑。可空，空＝不覆寫 |
 | `ssh_keygen_bin` | 搭配 `agent_signing_key`：簽章與自檢用的 `ssh-keygen`。留空＝PATH 上的 `ssh-keygen`（排程工作的 PATH 可能沒有，Git for Windows 自帶一支） |
 | `claude_bin` | `claude` 的路徑。要帶參數請給陣列 |
@@ -180,7 +181,51 @@ matcher：`Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep`
 - 讀取型工具（`Read`／`Glob`／`Grep`）：**不限 cwd**，但路徑或 glob 命中
   `.env*`／`*.pem`／`*.key`／`*.p12`／`id_rsa*`／`.ssh`／`.gnupg`／`.claude`／
   `.claude.json`／`credentials*`／執行器自己的目錄就擋。
+- **Jira 附件腳本**（`<允許根>/.claude/skills/jira-ticket-workflow/scripts/jira_attachments.py`）：`list`／`download` 以 `--allowedTools` 的精確前綴規則（`python`／`python3`／`py` × Bash／PowerShell，路徑為允許根解析後的絕對路徑）對所有派工放行，`upload`（寫入正式 Jira）只給 WRITE_KINDS。cwd 在子 repo 時寫的相對或反斜線路徑，由 PreToolUse hook 改寫成規則比對得到的絕對路徑（只改腳本那一個 token，且指令必須是單一指令，pipe／串接不改寫）。`--out` 與 `upload` 的檔案參數須落在 repo／`extra_write_dirs`／run 附件目錄以內，含 `~`、變數或相對路徑而 cwd 不明者一律擋。開跑前會跑 `acli jira auth status`，登入方式不是 `api_token`（或看不出）時在 running 回報附註告警，不擋開跑。
+- **`.claude/skills/` 的唯讀例外**：路徑正規化後（相對路徑以 hook 事件的 `cwd`
+  解析——官方文件：呼叫當下 shell 的目錄，隨 Claude 的 `cd` 移動；`..`／大小寫／
+  反斜線／Git Bash 的 `/c/...` 都先解開）落在**允許根目錄**（專案的 repo 與設定的
+  `skill_dirs`）底下的 `.claude/skills/`，才有這條例外，而且只准「唯讀引用」：
+  - **指令頭白名單**：`cat`／`ls`／`dir`／`head`／`tail`／`wc`／`grep`／`rg`／`file`／
+    `stat`／`less`／`more`／`type`／`Get-Content`／`Get-ChildItem`／`Select-String`、
+    `sed -n '1,60p'`（只有行號範圍加 p／d／q／=）、不帶 `-delete`／`-exec`／`-ok`／
+    `-fprint*`／`-fls` 的 `find`；或以 `node`／`python`／`py`／`uv run`／`npx tsx`／
+    `bash` 執行該腳本（skills 路徑必須就是被執行的腳本，不能是輸出參數）。其餘
+    指令頭一律拒絕。白名單指令也擋 `-o`／`--output`／`of=` 與重導向目標。
+  - **管線**：含 skills 路徑的片段後面接 `|`／`|&` 時，同一條管線的每個下游片段都
+    必須是唯讀過濾指令（`head`／`tail`／`wc`／`grep`／`rg`／`sort`（不帶 `-o`）／`uniq`／
+    `cut`／`tr`／`cat`／`less`／`more`／`findstr`、`Select-Object`／`Select-String`／
+    `Measure-Object`／`Format-*`／`Out-String`／`Where-Object`／`Sort-Object`，後者不能帶
+    腳本區塊），且不能重導向到檔案（`2>&1`、`>/dev/null` 可以）；`xargs`／`while`／
+    `for`／`tee`／`sh`／`node`／`ForEach-Object` 一律拒絕。`$(...)`、反引號、`<(...)`、
+    群組會整則停用這條例外。
+  - 輸出型參數依指令頭判斷：`-o`／`-o值`／`-O`／`--output*`／`--log-file*`／`of=` 擋掉，
+    但 `grep`／`rg`／`ls`／`find` 的 `-o` 不是輸出檔；`sed -n` 的每個腳本（`-e`、
+    `--expression`）都只能是行號範圍加 p／d／q／=，`-f` 拒絕；`rg --pre`／`--pre-glob` 拒絕。
+  - 事件 `cwd` 在 `.claude`／`.ssh`／`.gnupg` 內時：Write／Edit／MultiEdit／NotebookEdit
+    的相對路徑、沒給 `path` 的 Grep／Glob 也一律拒絕。
+  - 寫入型工具、`.claude` 的其餘一切（settings、hooks）、`~/.claude`、`.ssh`、
+    `.gnupg` 照擋。
+  - **cd 進 `.claude`（含 skills）一律拒絕**——cd 之後的相對路徑（`../../settings.json`）
+    字面上沒有 `.claude`，後面沒人查得到。要讀 skills 裡的檔案請用絕對路徑、從工作區根
+    的相對路徑（`.claude/skills/...`），或 Read 工具。`cd <工作區根> && node
+    .claude/skills/...`（含 `-P`／`--`／`2>&1`、`;`、PowerShell 的 `Set-Location`）照常可用：
+    追蹤的是 `cd <字面路徑>`（不含變數、指令替換、萬用字元、`~`，且是存在的目錄）。
+  - **追不準就整則停用例外**：`pushd`／`popd`、`||`／`|`／`&` 之後的 cd、子 shell 或
+    群組裡的 cd、`cd $VAR`，任何一個出現，整則指令裡字面含 `.claude` 的 token 都拒絕。
+  - 事件 `cwd` 不可用，或本身在 `.claude`／`.ssh`／`.gnupg` 裡時，相對路徑一律拒絕
+    （只認絕對路徑）。事件 `cwd` 只用在這條例外，寫入範圍仍以 `guard.json` 的固定
+    cwd 與 repo 為準；它也會寫進 `tool.log` 的 `cwd` 欄位供事後對照。
+- UNC（`\\host\share`、`//host/share`）與擴充長度前綴（`\\?\`）的路徑一律拒絕（解析它會連網路）；指令超過 40 萬字元或 4 萬個參數
+  也拒絕（守衛要在時限內檢查完）。
 - 其餘放行，並寫進該 run 的 `tool.log`。
+- **fail-closed**：hook 以 UTF-8 讀 stdin；空輸入、非 UTF-8、壞 JSON、缺
+  `tool_name`、受守衛的工具帶非物件的 `tool_input`、`guard.py`／`config.py` 載入失敗
+  （語法錯、缺檔）與任何未預期的內部錯誤都 exit 2（這一輪不放行）。寫 `tool.log`
+  失敗不影響判決。
+- **逾時**：Claude Code 對 command hook 的預設逾時是 600 秒，**逾時是非阻斷**
+  （工具不被擋，照常走權限流程）。所以守衛自己有 25 秒的時限，到了就 exit 2；
+  run 的 `settings.json` 另外明設 `"timeout": 60` 當外層保險（`run.HOOK_TIMEOUT_SECONDS`）。
 
 被擋時 stderr 的理由會原樣回給模型，開頭一定是「這是系統限制」並指出替代路徑
 ——實測模型被擋之後會換工具再試一次然後放棄，不講清楚它只會在那裡繞。

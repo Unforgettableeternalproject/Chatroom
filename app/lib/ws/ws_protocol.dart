@@ -45,6 +45,9 @@ class WsProtocol {
               .map((e) => Question.fromJson(e as Map<String, dynamic>))
               .toList(),
         );
+      case 'questions_changed':
+        return WsQuestionsChangedEvent(
+            roomId: (data['room_id'] as String?) ?? '');
       case 'error':
         // Hub 拒絕這個房的訂閱。原本沒有這個 case，於是它掉進 unknown 被
         // 安靜忽略——被踢的人畫面上什麼事都沒發生，內容照樣看得到，

@@ -16,6 +16,7 @@ install.py 只用標準庫且不在 import 時做任何事，可直接載入來�
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -462,7 +463,27 @@ def test_watch_rejects_unknown_kind():
     from chatroom_mcp import watch
 
     with pytest.raises(SystemExit):
-        watch.build_parser().parse_args(["--kind", "gemini"])
+        watch.build_parser().parse_args(["--kind", "no-such-agent"])
+    assert watch.build_parser().parse_args(["--kind", "gemini"]).kind == "gemini"
+
+
+def test_setup_gemini_merges_mcp_config_and_keeps_other_servers(tmp_path):
+    """agy 的 mcp_config.json：只動 mcpServers.chatroom，其餘保留，並備份。"""
+    spec = importlib.util.spec_from_file_location("kit_install", INSTALL_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cfg = tmp_path / "mcp_config.json"
+    cfg.write_text(json.dumps({"other": 1, "mcpServers": {
+        "keep": {"command": "x"}}}), encoding="utf-8")
+    mod.setup_gemini(Path("/py/python"), "小明", cfg)
+    mod.setup_gemini(Path("/py/python"), "小明", cfg)   # 冪等
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["other"] == 1 and data["mcpServers"]["keep"] == {"command": "x"}
+    chat = data["mcpServers"]["chatroom"]
+    assert chat["command"] == str(Path("/py/python")) and chat["args"] == []
+    assert chat["env"]["CHATROOM_AGENT_KIND"] == "gemini"
+    assert chat["env"]["CHATROOM_DEFAULT_NAME"] == "小明"
+    assert list(tmp_path.glob("mcp_config.json.bak-*"))
 
 
 def test_hub_kit_never_ships_real_data(tmp_path):

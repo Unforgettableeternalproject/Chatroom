@@ -14,20 +14,26 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
-    run_dir = Path(os.environ.get("CHATROOM_RUNNER_RUN_DIR", "."))
+    # 不是守門的 hook：任何失敗都維持不阻斷（exit 0），但不能崩
     try:
-        raw = sys.stdin.read()
-    except (OSError, ValueError):
-        raw = ""
-    try:
-        event = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        event = {}
-    try:
-        with (run_dir / "compacted").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"trigger": event.get("trigger", "")},
-                                ensure_ascii=False) + "\n")
-    except OSError:
+        run_dir = Path(os.environ.get("CHATROOM_RUNNER_RUN_DIR", "."))
+        try:
+            # stdin 以 UTF-8 讀 bytes：Windows 預設的 cp950 會把中文解成孤立
+            # surrogate，後面寫檔就丟 UnicodeEncodeError
+            raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            raw = ""
+        try:
+            event = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            event = {}
+        if not isinstance(event, dict):
+            event = {}
+        line = json.dumps({"trigger": event.get("trigger", "")},
+                          ensure_ascii=False) + "\n"
+        with (run_dir / "compacted").open("ab") as fh:
+            fh.write(line.encode("utf-8", errors="backslashreplace"))
+    except Exception:  # noqa: BLE001
         pass
     return 0
 

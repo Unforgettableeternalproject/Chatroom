@@ -110,6 +110,11 @@ class RealtimeService {
   /// （那條講的是「連得上嗎」，重連會自己好；這條重連一百次也不會好）。
   Stream<String> get kicked => _kickedCtrl.stream;
 
+  final _questionsChangedCtrl = StreamController<String>.broadcast();
+
+  /// 房內問題集合變動（含已結束的）。只帶 roomId，收到後自行重抓列表。
+  Stream<String> get questionsChanged => _questionsChangedCtrl.stream;
+
   final _boardCtrl = StreamController<({String roomId, int boardSeq})>
       .broadcast();
 
@@ -477,6 +482,8 @@ class RealtimeService {
         f.setRoomStatus(roomStatus);
       case WsQuestionsEvent(:final roomId, :final questions):
         _feeds[roomId]?.setQuestions(questions);
+      case WsQuestionsChangedEvent(:final roomId):
+        if (!_questionsChangedCtrl.isClosed) _questionsChangedCtrl.add(roomId);
       case WsReactionEvent(:final roomId, :final messageId, :final reactions):
         _feeds[roomId]?.setReactions(messageId, reactions);
       case WsBoardEvent(:final roomId, :final boardSeq):
@@ -520,5 +527,6 @@ class RealtimeService {
     await _statusCtrl.close();
     await _kickedCtrl.close();
     await _boardCtrl.close();
+    await _questionsChangedCtrl.close();
   }
 }

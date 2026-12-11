@@ -1,3 +1,4 @@
+import 'package:chatroom_app/core/config/app_settings.dart';
 import 'package:chatroom_app/core/errors/api_exception.dart';
 import 'package:chatroom_app/core/theme/uep_theme.dart';
 import 'package:chatroom_app/models/board.dart';
@@ -5,6 +6,7 @@ import 'package:chatroom_app/screens/board/board_action_feedback.dart';
 import 'package:chatroom_app/screens/board/board_dependency_picker.dart';
 import 'package:chatroom_app/screens/board/board_task_drawer.dart';
 import 'package:chatroom_app/screens/board/board_task_edit_dialog.dart';
+import 'package:chatroom_app/state/app_providers.dart';
 import 'package:chatroom_app/state/board_providers.dart';
 import 'package:chatroom_app/widgets/board_task_card.dart';
 import 'package:chatroom_app/widgets/mention_field.dart';
@@ -221,6 +223,13 @@ void main() {
           'depends_on': [_dep('b', status: 'in_progress')],
         }),
         overrides: [
+          initialConfigProvider.overrideWithValue(const AppConfig(
+            serverUrl: '',
+            token: '',
+            themeMode: ThemeModePref.dark,
+            preferredName: '',
+            deviceKey: 'human-test',
+          )),
           boardByIdProvider('b1').overrideWith((ref) async => snap),
         ],
       ));

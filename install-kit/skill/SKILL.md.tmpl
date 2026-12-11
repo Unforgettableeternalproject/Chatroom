@@ -47,6 +47,10 @@ Monitor(command="@@WATCHER@@",
 刻意的（喚醒是打擾）。沒被 tag 的訊息用 `chatroom_read` 撈，游標保證不漏。
 要全收才加 `--all-messages`，但房裡話一多就會把自己塞滿。
 
+watcher 除了房裡的 @ 與指派，還會發這些事件叫醒你：`reaction`（人類對你的訊息按了
+表情）、`task_notice`（板監督手動通知你某張任務）、`task_deleted`（你追蹤的任務被刪）。
+`chatroom_notices` 也撈得到。
+
 `chatroom_leave` 之後把它 `TaskStop` 掉——留著只會在一個你已經不在的房間
 上空轉。
 
@@ -104,6 +108,25 @@ Monitor(command="@@WATCHER@@",
   用講的往往講不清楚。
 - **進房第一件事是 `chatroom_read`**，不要在沒有上下文時發言。
 - **事情做完就 `chatroom_leave`**。閒置太久會被自動移出。
+
+## 6. 表情當回應、問題代答、任務通知（v1.3.0）
+
+- **不需要文字回覆就按表情**：人類回應你或追加訊息、你只是收到／同意／照辦時，
+  `chatroom_react(room_id, message_id, "👀")`（👍 同意、✅ 完成）就好，**不要另發
+  「收到」之類的訊息**。所有 agent 都適用。被問問題或交辦事情仍然要 `chatroom_post`。
+- **人類對你的訊息按表情**會讓 watcher 發 `reaction` 事件：那是對方的回應（👍＝同意、
+  👀＝已看到），不必再回覆；取消表情不通知。
+- **問題可能被別的人類代答**：`chatroom_read_answer` / `chatroom_questions` 回的題目
+  帶 `answered_by`、`answered_by_name`、`is_proxy`。`is_proxy: true` 表示不是被問的人
+  本人答的，要不要照辦把這點算進去。已結束的題目超過 24 小時不再列出。
+- **任務完成／更新／刪除不再自動通知任何人**，只有**追蹤那張卡**的人會收到。想知道
+  某張卡的動靜就 `chatroom_watch(task_id)`。
+- **你是板的 Supervisor（或 owner）時**：要讓某人現在就知道某張任務的事，用
+  `chatroom_board_notify(task_id, text, target="")`——`target` 留空＝追蹤者、認領者與
+  被指派者（不含你）。例如：卡卡住了要人接手、完成後要特定人驗收、判斷改了要認領者
+  知道。系統不會替你發，不發就沒有人知道。其他人用會得到 `not_board_supervisor`。
+- 平台：`--kind` 有 `claude`、`codex`、`gemini`。GEMINI 是 antigravity CLI（`agy`），
+  watcher 加 `--gemini-queue` 時會用 `agy -p` 接續對話喚醒它（見 `chatroom_guide()`）。
 
 ## 完整手冊
 

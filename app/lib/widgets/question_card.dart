@@ -30,6 +30,7 @@ class QuestionCard extends ConsumerStatefulWidget {
     required this.onSkip,
     this.onPickFiles,
     this.askerOnRun = false,
+    this.showAsker = true,
   });
 
   final Question question;
@@ -53,6 +54,10 @@ class QuestionCard extends ConsumerStatefulWidget {
   /// 提問者是派工帶進房的臨時成員（`run_id` 非空）。預設 false——查不到
   /// 提問者時維持原本的說法，在不確定的情況下改寫文案比較糟。
   final bool askerOnRun;
+
+  /// 顯示「某某在問你」那一行。問題窗格裡的題目不一定是問我的，
+  /// 發問者與對象由列本身標示，這行要關掉。
+  final bool showAsker;
 
   @override
   ConsumerState<QuestionCard> createState() => _QuestionCardState();
@@ -180,20 +185,22 @@ class _QuestionCardState extends ConsumerState<QuestionCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Icon(Icons.help_outline, size: 15, color: s.inkSoft),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                q.askerName == null
-                    ? l10n.chatQuestionAskerUnknown
-                    : l10n.chatQuestionAskerNamed(q.askerName!),
-                style: UepText.mono(
-                    size: 10.5, color: s.inkMute, letterSpacing: 1.4),
+          if (widget.showAsker) ...[
+            Row(children: [
+              Icon(Icons.help_outline, size: 15, color: s.inkSoft),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  q.askerName == null
+                      ? l10n.chatQuestionAskerUnknown
+                      : l10n.chatQuestionAskerNamed(q.askerName!),
+                  style: UepText.mono(
+                      size: 10.5, color: s.inkMute, letterSpacing: 1.4),
+                ),
               ),
-            ),
-          ]),
-          const SizedBox(height: 10),
+            ]),
+            const SizedBox(height: 10),
+          ],
           Text(q.prompt, style: UepText.sans(size: 15, color: s.ink)),
           const SizedBox(height: 14),
           if (q.options.isNotEmpty) ...[

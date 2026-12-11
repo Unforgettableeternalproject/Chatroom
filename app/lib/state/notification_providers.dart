@@ -39,12 +39,17 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
       final kinds = <String, String>{};
       final codexNames = <String>{};
       final allNames = <String>{};
+      final activeIds = <String, String>{};
       for (final p in detail.participants) {
         kinds[p.id] = p.kind;
         for (final alias in p.aliasIds) {
           kinds[alias] = p.kind; // 改名重進的舊 id 也對得上
         }
         allNames.add(p.displayName);
+        // 只收 codex：代送 heartbeat 不可替同名的人類或其他 agent 續命
+        if (p.status == 'active' && p.kind == 'codex') {
+          activeIds[p.displayName] = p.id;
+        }
         final prev = p.previousName;
         if (prev != null) allNames.add(prev);
         if (p.kind == 'codex' && p.status == 'active') {
@@ -55,9 +60,13 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
         kinds: kinds,
         codexNames: codexNames,
         allNames: allNames,
+        activeIds: activeIds,
+        idleTimeout: detail.limits.idleTimeout,
       );
     },
     fetchSessions: assignmentsApi.scanSessions,
+    heartbeat: (roomId, participantId) =>
+        roomsApi.heartbeat(roomId, participantId: participantId),
     // 水位落盤：Hub 在訂閱時會推當前 board 水位，不記住的話每次
     // App／Hub 重啟都會把現況當成新變動再喚醒一次，而已經進 Codex
     // queue 的東西撤不回來
@@ -83,8 +92,9 @@ final codexDispatcherProvider = Provider<CodexDispatcher>((ref) {
       );
     },
   );
+  unawaited(settings.removeLegacyCodexDispatch());
   dispatcher
-    ..enabled = _canDispatchCodex && settings.codexDispatchEnabled
+    ..enabled = _canDispatchCodex
     ..threadOverride = settings.codexDispatchThread;
   return dispatcher;
 });
@@ -110,6 +120,7 @@ final notificationBootstrapProvider = Provider<void>((ref) {
   final settings = ref.read(settingsRepoProvider);
 
   center.mode = settings.notifyMode;
+  center.isMemberMuted = settings.isMemberDnd;
   // 系統匣選單改的通知模式走 AppConfigNotifier（它碰不到這裡：通知中心
   // 經 realtime 反過來依賴 appConfigProvider），所以由這邊接住那次變更
   ref.listen(appConfigProvider.select((c) => c.notifyModeRevision), (_, _) {

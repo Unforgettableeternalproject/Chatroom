@@ -83,8 +83,13 @@ async def test_task_done_only_wakes_the_stakeholders(tmp_path):
     async with app.router.lifespan_context(app), client:
         rid, human, a1, a2 = await _room(client)
         _, _, (tid,) = await _tree(client, rid, a1)
-        # Miller 認領 ⇒ 他是利害關係人；Novia 把它標完成
+        # Miller 認領並追蹤 ⇒ 他是利害關係人（2026-12-11 起只有追蹤者才被
+        # mention）；Novia 把它標完成
         await client.post(f"/api/board/tasks/{tid}/claim", headers=a2)
+        bid = (await client.get(f"/api/rooms/{rid}/board",
+                                headers=human)).json()["board_id"]
+        assert (await client.post(f"/api/boards/{bid}/watches", json={
+            "item_kind": "task", "item_id": tid}, headers=a2)).status_code == 200
         await _status(client, tid, "in_progress", a1)
         await _status(client, tid, "done", a1)
 
@@ -185,6 +190,10 @@ async def test_subagents_are_not_in_the_audience(tmp_path):
 
         _, _, (tid,) = await _tree(client, rid, a1)
         await client.post(f"/api/board/tasks/{tid}/claim", headers=a2)
+        bid = (await client.get(f"/api/rooms/{rid}/board",
+                                headers=human)).json()["board_id"]
+        assert (await client.post(f"/api/boards/{bid}/watches", json={
+            "item_kind": "task", "item_id": tid}, headers=a2)).status_code == 200
         await _status(client, tid, "in_progress", a1)
         await _status(client, tid, "done", a1)
 

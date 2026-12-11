@@ -648,6 +648,39 @@ def setup_codex(exe: Path, name: str, config_path: Path) -> None:
     print(f"✅ Codex 設定完成：{config_path}")
 
 
+def setup_gemini(exe: Path, name: str, config_path: Path) -> None:
+    """GEMINI（antigravity CLI，agy）的 MCP 設定：mcp_config.json。
+
+    位置 `~/.gemini/config/mcp_config.json`（或專案內
+    `<workspace>/.agents/mcp_config.json`，用 `--gemini-config` 指過去）；
+    格式 `mcpServers.{name}.command/args/env`。只動 `mcpServers.chatroom`，
+    其他伺服器與欄位原樣保留；寫之前備份。⚠️ 依官方文件寫成，未經本機實測。
+    """
+    data: dict = {}
+    if config_path.exists():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            die(f"{config_path} 不是有效的 JSON，不敢動它：{exc}")
+        if not isinstance(loaded, dict):
+            die(f"{config_path} 的最上層不是物件，不敢動它")
+        data = loaded
+        backup = config_path.with_suffix(
+            f".json.bak-{datetime.now():%Y%m%d%H%M%S}")
+        shutil.copy2(config_path, backup)
+        print(f"• 已備份原設定 → {backup.name}")
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        servers = {}
+    servers["chatroom"] = {"command": str(exe), "args": [],
+                           "env": mcp_env("gemini", name)}
+    data["mcpServers"] = servers
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"✅ GEMINI（agy）設定完成：{config_path}")
+
+
 # ---------- 主流程 ----------
 
 
@@ -749,12 +782,17 @@ def main() -> None:
     p.add_argument("--url", help="Hub 位址，例 http://192.0.2.10:8787")
     p.add_argument("--token", help="API token（主持人提供）")
     p.add_argument("--name", help="你在聊天室的預設代稱")
-    p.add_argument("--targets", help="要設定的 agent：claude,codex（預設兩者）")
+    p.add_argument("--targets", help="要設定的 agent：claude,codex,gemini"
+                   "（預設 claude,codex；gemini 要明確指定）")
     p.add_argument("--claude", choices=["auto", "manual"], default="auto",
                    help="auto=直接寫入設定；manual=只印出指令")
     p.add_argument("--codex-config", type=Path,
                    default=Path.home() / ".codex" / "config.toml",
                    help="Codex 設定檔位置（測試用）")
+    p.add_argument("--gemini-config", type=Path,
+                   default=Path.home() / ".gemini" / "config" / "mcp_config.json",
+                   help="GEMINI（agy）的 mcp_config.json 位置；專案內設定用 "
+                        "<workspace>/.agents/mcp_config.json")
     p.add_argument(
         "--yes", action="store_true",
         help="不互動：沒給的值一律留空（之後填進 kit 的 .env），"
@@ -834,7 +872,7 @@ def main() -> None:
     targets = {
         t.strip() for t in (args.targets or "claude,codex").split(",") if t.strip()
     }
-    unknown = targets - {"claude", "codex"}
+    unknown = targets - {"claude", "codex", "gemini"}
     if unknown:
         die(f"未知的 target：{', '.join(sorted(unknown))}")
     # 在動任何檔案之前檢查：裝到一半才發現環境不支援，使用者要自己收拾殘骸
@@ -872,6 +910,8 @@ def main() -> None:
                                     else "python"), name)
     if "codex" in targets:
         setup_codex(exe, name, args.codex_config)
+    if "gemini" in targets:
+        setup_gemini(exe, name, args.gemini_config)
 
     print()
     # 連線資訊的唯一真相：bridge 靠 CHATROOM_ENV_FILE 找到它，watcher

@@ -891,6 +891,32 @@ class BoardsApi {
         return (res.data?['delivered'] as bool?) ?? false;
       });
 
+  /// 對一張任務卡的相關人發通知（`POST /directives`，`item_kind=task`）。
+  ///
+  /// [targetActorKey] 空＝該卡的追蹤者∪認領者∪被指派者（Hub 排除送出者自己）。
+  /// 回傳實際進收件匣的人數；403 `not_board_supervisor`、404 任務不在板上、
+  /// 409 `room_archived`、422 內容為空由呼叫端依 code 翻成文案。
+  Future<int> notifyTask(
+    String boardId, {
+    required String sessionKey,
+    required String taskId,
+    required String text,
+    String targetActorKey = '',
+  }) =>
+      unwrap(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/boards/$boardId/directives',
+          data: {
+            'text': text,
+            'item_kind': 'task',
+            'item_id': taskId,
+            'target_actor_key': targetActorKey,
+          },
+          options: Options(headers: {'X-Session-Key': sessionKey}),
+        );
+        return ((res.data?['notified_inbox'] as List?) ?? const []).length;
+      });
+
   /// 改板的名字（c271c7ff，決策 2026-09-07 定契約）。權限是**板 owner**。
   ///
   /// 回傳更新後的名字——呼叫端拿它當事實，不要拿自己送出去的那份，

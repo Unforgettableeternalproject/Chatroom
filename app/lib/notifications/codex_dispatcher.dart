@@ -19,8 +19,16 @@ class RoomMembers {
     this.kinds = const {},
     this.codexNames = const {},
     this.allNames = const {},
+    this.activeIds = const {},
+    this.idleTimeout = const Duration(minutes: 10),
     this.resolved = true,
   });
+
+  /// active 成員 display_name → participant_id。房內 heartbeat 要用 id。
+  final Map<String, String> activeIds;
+
+  /// Hub 的閒置移出門檻（決定代送 heartbeat 的週期）。
+  final Duration idleTimeout;
 
   /// 這份快照是不是真的查到了。
   ///
@@ -112,7 +120,10 @@ class CodexDispatcher {
     this.onBoardNotified,
     Timer Function(Duration, void Function())? scheduleTimer,
     String? codexHome,
-  }) : _scheduleTimer = scheduleTimer ?? Timer.new,
+    this.heartbeat,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now,
+       _scheduleTimer = scheduleTimer ?? Timer.new,
        _runProcess = runProcess ?? _defaultRun,
        _codexArgvResolver = codexArgvResolver ?? _codexArgv,
        _fetchSessions = fetchSessions ?? (() async => const <AgentSession>[]),
@@ -126,6 +137,14 @@ class CodexDispatcher {
   /// roomId → 房內成員快照。
   final Future<RoomMembers> Function(String roomId) _fetchMembers;
   final Future<List<AgentSession>> Function() _fetchSessions;
+
+  /// 代送房內 heartbeat。null＝不代送。
+  final Future<void> Function(String roomId, String participantId)? heartbeat;
+  final DateTime Function() _now;
+
+  /// `roomId|房內名稱` → 上次嘗試代送的時間。**失敗也記**：401、
+  /// participant_removed_idle 之類重試也不會好，只會轟炸 Hub。
+  final Map<String, DateTime> _heartbeatAt = {};
   final Future<List<Assignment>> Function(String threadId) _fetchAssignments;
   final Future<bool> Function(List<String> argv) _runProcess;
   final List<String>? Function() _codexArgvResolver;
@@ -783,8 +802,8 @@ class CodexDispatcher {
   int _tick = 0;
 
   /// 掃描本機 Codex sessions、向 Hub 報到並投遞各自的 pending assignment。
-  /// 即使轉送開關關閉仍會輪詢，讓指派 UI 能看見活躍 session；只有 queue 受
-  /// [enabled] 控制。
+  /// [enabled] 為 false 時仍會輪詢（讓指派 UI 能看見活躍 session），
+  /// 只有 queue 與代送 heartbeat 受它控制。
   Future<void> pollAssignments() async {
     if (_pollingAssignments) return;
     _pollingAssignments = true;
@@ -822,6 +841,11 @@ class CodexDispatcher {
           _log.warning('Codex session 報到／指派輪詢失敗（thread=$thread）：$e');
         }
       }
+      try {
+        await _proxyHeartbeats();
+      } catch (e) {
+        _log.warning('代送房內 heartbeat 失敗：$e');
+      }
     } finally {
       _pollingAssignments = false;
       // 計數要等所有增減都做完才發布：投遞成功那次的 `_publish` 發生在
@@ -832,6 +856,51 @@ class CodexDispatcher {
   }
 
   static const _codexKeyPrefix = 'codex-';
+
+  /// 代本機仍活著的外部注入型 agent 送房內 heartbeat。
+  ///
+  /// Codex 閒置時不呼叫任何工具，房內 `last_seen` 就不更新，會被 sweeper 以
+  /// idle_timeout 移出。「活著」沿用 lock 存活判斷（[_localThreads]）：
+  /// thread 失去 lock 就不再代送，死掉的 agent 照常被 sweeper 清掉。
+  /// 週期 min(120s, idle_timeout/3)，與 Hub 實際門檻連動。
+  Future<void> _proxyHeartbeats() async {
+    final send = heartbeat;
+    if (send == null || !enabled) return;
+    final local = _localThreads();
+    if (local.isEmpty) return;
+    final sessions = await _fetchSessions();
+    final now = _now();
+    for (final session in sessions) {
+      if (session.kind != 'codex') continue;
+      final key = session.sessionKey;
+      final thread = key.startsWith(_codexKeyPrefix)
+          ? key.substring(_codexKeyPrefix.length)
+          : key;
+      if (!local.contains(thread)) continue;
+      for (final room in session.rooms) {
+        final k = '${room.roomId}|${room.displayName}';
+        final last = _heartbeatAt[k];
+        final cached = _memberCache[room.roomId];
+        final idle = cached?.idleTimeout ?? const Duration(minutes: 10);
+        final third = idle ~/ 3;
+        const cap = Duration(seconds: 120);
+        final interval = third < cap ? third : cap;
+        if (last != null && now.difference(last) < interval) continue;
+        _heartbeatAt[k] = now;
+        try {
+          // 到期才重查成員：改名重進會換 participant id，用舊快取的 id
+          // 送出去只會得到 participant_removed
+          final members = await _fetchMembers(room.roomId);
+          _memberCache[room.roomId] = members;
+          final pid = members.activeIds[room.displayName];
+          if (pid == null) continue; // 不是 active 成員（已被移出）就不送
+          await send(room.roomId, pid);
+        } catch (e) {
+          _log.warning('代送 heartbeat 失敗（${room.roomId}，$thread）：$e');
+        }
+      }
+    }
+  }
 
   Future<Map<String, Set<String>>> _roomRoutes(String roomId) async {
     try {

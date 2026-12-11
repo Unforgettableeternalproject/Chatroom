@@ -56,6 +56,7 @@ import '../../widgets/message_bubble.dart';
 import '../../widgets/message_reactions.dart';
 import '../../widgets/pane_divider.dart';
 import '../../widgets/question_card.dart';
+import '../../widgets/room_questions_pane.dart';
 import '../../widgets/run_report_panel.dart';
 import '../../widgets/system_message_tile.dart';
 import '../../widgets/uep_button.dart';
@@ -2171,10 +2172,91 @@ class _MembersPanelState extends ConsumerState<_MembersPanel> {
   /// 不是一個偏好。
   bool _showHidden = false;
 
+  /// 勿擾中的成員（id → 到期時間）。與 [_hidden] 同類的純本機偏好；
+  /// 通知中心每則訊息到達時直接讀設定，這裡只負責畫面與到期後的重畫。
+  late Map<String, DateTime> _dnd;
+  Timer? _dndTimer;
+
+  /// 問題窗格收合與否（記在本機設定）。
+  late bool _qCollapsed;
+
+  Widget _questionsPane() => RoomQuestionsPane(
+        roomId: widget.roomId,
+        members: widget.members,
+        myId: widget.myId,
+        archived: widget.archived,
+        collapsed: _qCollapsed,
+        onToggle: () {
+          setState(() => _qCollapsed = !_qCollapsed);
+          ref
+              .read(settingsRepoProvider)
+              .setQuestionsPanelCollapsed(_qCollapsed);
+        },
+      );
+
   @override
   void initState() {
     super.initState();
     _hidden = ref.read(settingsRepoProvider).hiddenMembers(widget.roomId);
+    _loadDnd();
+    _qCollapsed = ref.read(settingsRepoProvider).questionsPanelCollapsed;
+  }
+
+  @override
+  void dispose() {
+    _dndTimer?.cancel();
+    super.dispose();
+  }
+
+  void _loadDnd() {
+    _dnd = ref.read(settingsRepoProvider).dndMembers(widget.roomId);
+    _dndTimer?.cancel();
+    if (_dnd.isEmpty) return;
+    // 最近一筆到期時重載，圖示才會跟著消失
+    final next = _dnd.values.reduce((a, b) => a.isBefore(b) ? a : b);
+    _dndTimer = Timer(
+        next.difference(DateTime.now()) + const Duration(seconds: 1), () {
+      if (!mounted) return;
+      setState(_loadDnd);
+    });
+  }
+
+  Future<void> _setDnd(Participant p, DateTime? until) async {
+    await ref
+        .read(settingsRepoProvider)
+        .setMemberDnd(widget.roomId, p.id, until);
+    if (!mounted) return;
+    setState(_loadDnd);
+  }
+
+  /// 選勿擾時長。
+  Future<void> _pickDnd(BuildContext context, Participant p) async {
+    final l10n = AppLocalizations.of(context);
+    final now = DateTime.now();
+    // 文案是「明天」：一律隔天早上 8 點，凌晨也一樣
+    final tomorrow = DateTime(now.year, now.month, now.day + 1, 8);
+    final options = <(String, DateTime)>[
+      (l10n.dndDur30m, now.add(const Duration(minutes: 30))),
+      (l10n.dndDur1h, now.add(const Duration(hours: 1))),
+      (l10n.dndDur4h, now.add(const Duration(hours: 4))),
+      (l10n.dndDur8h, now.add(const Duration(hours: 8))),
+      (l10n.dndDurTomorrow, tomorrow),
+    ];
+    final picked = await showDialog<DateTime>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(l10n.dndPickTitle(p.displayName),
+            style: UepText.pageTitle(color: ctx.uep.inkTitle)),
+        children: [
+          for (final o in options)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(ctx).pop(o.$2),
+              child: Text(o.$1, style: UepText.sans(size: 14, color: ctx.uep.ink)),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) await _setDnd(p, picked);
   }
 
   @override
@@ -2184,6 +2266,7 @@ class _MembersPanelState extends ConsumerState<_MembersPanel> {
     if (old.roomId != widget.roomId) {
       _hidden = ref.read(settingsRepoProvider).hiddenMembers(widget.roomId);
       _showHidden = false;
+      _loadDnd();
     }
   }
 
@@ -2522,6 +2605,10 @@ class _MembersPanelState extends ConsumerState<_MembersPanel> {
                   highlighted: highlighted.contains(p.id),
                   onToggleHighlight:
                       p.id == myId ? null : () => _toggleHighlight(p),
+                  // 勿擾只對別人有意義：自己的訊息本來就不通知自己
+                  dndUntil: _dnd[p.id],
+                  onSetDnd: p.id == myId ? null : () => _pickDnd(context, p),
+                  onClearDnd: p.id == myId ? null : () => _setDnd(p, null),
                 ),
               if (gone.isNotEmpty) ...[
                 const SizedBox(height: 16),
@@ -2572,6 +2659,11 @@ class _MembersPanelState extends ConsumerState<_MembersPanel> {
             ],
           ),
         ),
+        // 問題窗格：本房所有 agent 對人類的提問。收合時只剩一條標頭
+        if (_qCollapsed)
+          _questionsPane()
+        else
+          Expanded(flex: 2, child: _questionsPane()),
         // 回報區：run 收工後的摘要（§12 待辦 2）。讀 `agent_run.result`
         // 而不是從訊息流撿——訊息會被後續發言推走
         if (widget.isOps)
@@ -2659,6 +2751,9 @@ class _MemberTile extends StatelessWidget {
     this.onUnhide,
     this.highlighted = false,
     this.onToggleHighlight,
+    this.dndUntil,
+    this.onSetDnd,
+    this.onClearDnd,
     this.idleTimeout = const Duration(minutes: 10),
   });
 
@@ -2706,11 +2801,19 @@ class _MemberTile extends StatelessWidget {
   final bool highlighted;
   final VoidCallback? onToggleHighlight;
 
+  /// 我對這位成員設的勿擾到期時間（純本機）；null＝沒有勿擾。
+  final DateTime? dndUntil;
+  final VoidCallback? onSetDnd;
+  final VoidCallback? onClearDnd;
+
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
     final l10n = AppLocalizations.of(context);
     final color = kindColor(p.kind, context: context);
+    final dndRemain = dndUntil == null
+        ? null
+        : humanDuration(dndUntil!.difference(DateTime.now()));
     final lastSeen = parseIso(p.lastSeenAt);
     final idleMinutes = lastSeen == null
         ? null
@@ -2760,6 +2863,12 @@ class _MemberTile extends StatelessWidget {
       if (onUnhide != null)
         _MemberAction(
             l10n.chatMemberUnhide, Icons.visibility_outlined, onUnhide!),
+      if (dndUntil != null && onClearDnd != null)
+        _MemberAction(l10n.dndMenuClear(dndRemain!),
+            Icons.notifications_active_outlined, onClearDnd!)
+      else if (onSetDnd != null)
+        _MemberAction(
+            l10n.dndMenuSet, Icons.notifications_off_outlined, onSetDnd!),
       if (onClaimAdmin != null)
         _MemberAction(l10n.chatMemberClaimAdmin,
             Icons.admin_panel_settings_outlined, onClaimAdmin!,
@@ -2849,6 +2958,14 @@ class _MemberTile extends StatelessWidget {
                         const SizedBox(width: 5),
                         _RoleBadge(
                             label: l10n.chatBadgeOnRun, color: UepColors.gold),
+                      ],
+                      if (dndUntil != null) ...[
+                        const SizedBox(width: 5),
+                        Tooltip(
+                          message: l10n.dndTooltip(dndRemain!),
+                          child: Icon(Icons.notifications_off_outlined,
+                              size: 12, color: s.inkMute),
+                        ),
                       ],
                       if (p.showsHostBadge) ...[
                         const SizedBox(width: 5),

@@ -411,6 +411,9 @@ class RunnerConfig:
     # 空＝依平台：Windows `manager`、macOS `osxkeychain`、其他平台**沿用使用者
     # 既有的 git 設定**（不覆寫、也不新增 helper）。見 `push_credential_helper_name`
     push_credential_helper: str = ""
+    # Jira 附件腳本讀的憑證檔路徑。非空時起 claude 會帶入環境變數
+    # `JIRA_ENV_FILE`（只傳路徑）；空＝不帶，沿用執行器自己的環境
+    jira_env_file: str = ""
     version: str = "0.1.0"
 
     @property
@@ -783,5 +786,6 @@ def config_from_dict(raw: dict, base_dir: Path | None = None) -> RunnerConfig:
         agent_allowed_signers=str(raw.get("agent_allowed_signers") or ""),
         ssh_keygen_bin=str(raw.get("ssh_keygen_bin") or ""),
         push_credential_helper=str(raw.get("push_credential_helper") or ""),
+        jira_env_file=str(raw.get("jira_env_file") or ""),
         version=raw.get("version") or "0.1.0",
     )
