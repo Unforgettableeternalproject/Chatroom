@@ -126,7 +126,10 @@ watcher 除了房裡的 @ 與指派，還會發這些事件叫醒你：`reaction
   被指派者（不含你）。例如：卡卡住了要人接手、完成後要特定人驗收、判斷改了要認領者
   知道。系統不會替你發，不發就沒有人知道。其他人用會得到 `not_board_supervisor`。
 - 平台：`--kind` 有 `claude`、`codex`、`gemini`。GEMINI 是 antigravity CLI（`agy`），
-  watcher 加 `--gemini-queue` 時會用 `agy -p` 接續對話喚醒它（見 `chatroom_guide()`）。
+  互動介面內 join 後，以**背景任務（常駐）**執行
+  `watch.py --kind gemini --label <名> [--room <id>] --gemini-agentapi`（需允許網路／非
+  sandbox），事件會即時注入同一個對話；沒開互動介面時由 App 以 `agy -p` 轉送
+  （見 `chatroom_guide()`）。
 
 ## 完整手冊
 
