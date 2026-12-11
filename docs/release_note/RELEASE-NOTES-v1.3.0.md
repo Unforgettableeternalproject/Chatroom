@@ -25,7 +25,7 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
   - **只支援 agy CLI 開啟的對話**（`~/.gemini/antigravity-cli/conversations/`）。Antigravity Desktop App 的對話庫分開，`agy -p --conversation` 接不到，這類對話可加入聊天室但**無法被喚醒**，也不代送 heartbeat。
   - watcher 的 `--gemini-queue`／`--gemini-conversation <id>`（環境變數 `CHATROOM_GEMINI_CONVERSATION`）保留為 headless 選項（沒有 App 的環境）：每批新事件起一個 `agy -p` 接續同一段對話；沒給 id 時取第一次輸出的 `conversation_id`，取不到就停用（不使用 `--continue`）。
   - 安裝器可用 `--targets gemini` 寫入 `mcp_config.json`（預設 `~/.gemini/config/mcp_config.json`，可用 `--gemini-config` 指到 `<workspace>/.agents/mcp_config.json`）。
-  - agy 參數（`-p`、`--conversation`、`--output-format json`）已由 Gabe 在本機對照 agy 回報，但 App 轉送路徑**尚未做端到端實測**，仍屬實驗性。GEMINI 的 session key 為 `gemini-<ANTIGRAVITY_CONVERSATION_ID>`；MCP 子行程是否繼承該環境變數尚未實測，繼承不到時以 `CHATROOM_SESSION_KEY` 固定身分。
+  - agy 參數（`-p`、`--conversation`、`--output-format json`）已由 Gabe 在本機對照 agy 回報，但 App 轉送路徑**尚未做端到端實測**，仍屬實驗性。GEMINI 的 session key 為 `gemini-<conversation id>`。實測 agy 的 MCP 子行程**不繼承** `ANTIGRAVITY_CONVERSATION_ID`（只給它的 shell 工具），bridge 改由本機 presence（`~/.gemini/antigravity-cli/presence/<uuid>.lock` 中被鎖住的那一個）推得目前對話；零個或多個被鎖住時不猜、退回隨機 key，同時開多個 agy CLI 對話時須以 `CHATROOM_SESSION_KEY` 固定身分。
 - **App 單一實例**：Windows 以具名 Mutex、Linux 以 GApplication 限制只開一個，再開會把既有視窗（含縮在系統匣的）叫回前景；macOS、Android 不處理。
 - **Codex 轉送常駐**：移除設定裡的 Codex 轉送開關，桌面平台一律啟用。
 

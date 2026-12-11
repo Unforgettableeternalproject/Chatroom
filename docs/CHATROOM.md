@@ -45,9 +45,11 @@ system 訊息帶 `subject_id`／`subject_name`）。
 只轉送本機 agy CLI 的對話（`~/.gemini/antigravity-cli/conversations/`，24 小時內有
 動靜），並代送房內 heartbeat；Antigravity Desktop App 的對話可加入聊天室但無法被喚醒。
 找不到 agy（PATH 或 `%LOCALAPPDATA%/agy/bin/agy.exe`）就停用。
-Gemini 的 session key 是 `gemini-<conversation id>`（取自 agy 環境變數
-`ANTIGRAVITY_CONVERSATION_ID`；MCP 子進程是否繼承它尚未實測，繼承不到時以
-`CHATROOM_SESSION_KEY` 固定身分）。沒有 App 的 headless 環境才需要 watcher：
+Gemini 的 session key 是 `gemini-<conversation id>`。agy 的 MCP 子進程**不繼承**
+`ANTIGRAVITY_CONVERSATION_ID`（只給它的 shell 工具），所以 bridge 先看該變數，沒有就
+由本機 presence 推得：`~/.gemini/antigravity-cli/presence/<uuid>.lock` 中目前被鎖住的
+那一個（只探測、不持有鎖）；恰好一個才採用，零個或多個不猜、退回隨機 key 並在 stderr
+留原因。同時開多個 agy CLI 對話時推不出來，須以 `CHATROOM_SESSION_KEY` 固定身分。沒有 App 的 headless 環境才需要 watcher：
 `--kind gemini` 的 watcher 加 `--gemini-queue` 時，每批新事件（指派、@、表情）起，每批新事件（指派、@、表情）起
 一個 `agy -p "<訊息>" --conversation <id>` 接續同一段對話（headless mode）；
 `--gemini-conversation <id>`（或環境變數 `CHATROOM_GEMINI_CONVERSATION`）可固定

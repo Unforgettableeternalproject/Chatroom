@@ -11,6 +11,8 @@ fallback 上，兩者沒有任何 join/route 關係——**指派送到一把 ke
 繼承母環境變數，不設防就會與母 session 撞 key。
 """
 
+import sys
+
 import pytest
 
 from chatroom_mcp import identity
@@ -30,6 +32,14 @@ def _clean_env(monkeypatch):
     洩進來，結果隨開發者的環境而變。"""
     for name in _ALL:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_agy_root(monkeypatch, tmp_path):
+    """gemini 的 presence 推導會讀本機 ~/.gemini；測試一律指到空的暫存根，
+    並清掉進程快取，否則開發機上正在跑的 agy 對話會洩進來。"""
+    monkeypatch.setattr(identity, "_agy_cli_root", lambda: tmp_path / "no-agy")
+    monkeypatch.setattr(identity, "_presence_cache", None)
 
 
 class TestCodex:
@@ -142,3 +152,105 @@ class TestGemini:
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "c1")
         key = identity.session_key("gemini")
         assert "t1" not in key and "c1" not in key
+
+
+class TestGeminiPresence:
+    """agy 的 MCP 子進程拿不到 ANTIGRAVITY_CONVERSATION_ID（v1.3.0-rc2 實測），
+    改由 presence lock 推導：**唯一被鎖住**的 UUID 檔才採用，其餘不猜。"""
+
+    A = "8974359d-401a-499a-8f0d-380ff07497e4"
+    B = "11111111-2222-3333-4444-555555555555"
+
+    @pytest.fixture(autouse=True)
+    def _presence_root(self, monkeypatch, tmp_path):
+        root = tmp_path / "antigravity-cli"
+        (root / "presence").mkdir(parents=True)
+        monkeypatch.setattr(identity, "_agy_cli_root", lambda: root)
+        monkeypatch.setattr(identity, "_presence_cache", None)
+        self.presence = root / "presence"
+        self._held = []
+        yield
+        for release in self._held:
+            release()
+
+    def _lock(self, name: str) -> None:
+        """真的鎖住 presence/<name>.lock（另一個 handle，模擬 agy 持鎖）。"""
+        path = self.presence / f"{name}.lock"
+        path.write_bytes(b"")
+        fh = open(path, "r+b", buffering=0)
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def release():
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                fh.close()
+        else:
+            import fcntl
+            fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def release():
+                fcntl.lockf(fh, fcntl.LOCK_UN)
+                fh.close()
+        self._held.append(release)
+
+    def test_single_held_lock_becomes_the_key(self):
+        self._lock(self.A)
+        (self.presence / f"{self.B}.lock").write_bytes(b"")  # 殘留、未鎖
+        assert identity.session_key("gemini") == f"gemini-{self.A}"
+
+    def test_result_is_cached_for_the_process(self):
+        self._lock(self.A)
+        assert identity.session_key("gemini") == f"gemini-{self.A}"
+        self._held.pop()()                        # 鎖放掉也不換身分
+        assert identity.session_key("gemini") == f"gemini-{self.A}"
+
+    def test_no_held_lock_falls_back_with_reason(self, capsys):
+        (self.presence / f"{self.A}.lock").write_bytes(b"")
+        key = identity.session_key("gemini")
+        assert key.startswith("gemini-") and self.A not in key
+        assert "沒有被鎖住" in capsys.readouterr().err
+
+    def test_missing_presence_dir_falls_back_with_reason(self, capsys):
+        self.presence.rmdir()
+        key = identity.session_key("gemini")
+        assert len(key) == len("gemini-") + 12
+        assert "沒有被鎖住" in capsys.readouterr().err
+
+    def test_multiple_held_locks_do_not_guess(self, capsys):
+        self._lock(self.A)
+        self._lock(self.B)
+        key = identity.session_key("gemini")
+        assert self.A not in key and self.B not in key
+        err = capsys.readouterr().err
+        assert "2 個" in err and "CHATROOM_SESSION_KEY" in err
+
+    def test_non_uuid_filenames_are_ignored(self):
+        self._lock("not-a-uuid")
+        self._lock(self.A)
+        assert identity.session_key("gemini") == f"gemini-{self.A}"
+
+    def test_env_var_beats_presence(self, monkeypatch):
+        self._lock(self.A)
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "from-env")
+        assert identity.session_key("gemini") == "gemini-from-env"
+
+    def test_explicit_key_beats_presence(self, monkeypatch):
+        self._lock(self.A)
+        monkeypatch.setenv("CHATROOM_SESSION_KEY", "gemini-main")
+        assert identity.session_key("gemini") == "gemini-main"
+
+    @pytest.mark.parametrize("kind", ["claude", "codex", "other"])
+    def test_other_kinds_ignore_presence(self, kind):
+        self._lock(self.A)
+        assert self.A not in identity.session_key(kind)
+
+    def test_probe_does_not_hold_the_lock(self):
+        """探測後 agy 的鎖仍只有它自己持有：另一個 handle 照樣讀得到被鎖狀態，
+        且我們沒有把檔案留在被鎖定的狀態（釋放後探測回 False）。"""
+        self._lock(self.A)
+        path = self.presence / f"{self.A}.lock"
+        assert identity._lock_is_held(path) is True
+        self._held.pop()()
+        assert identity._lock_is_held(path) is False
