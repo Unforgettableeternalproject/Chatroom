@@ -92,6 +92,21 @@ class TokensApi {
         );
       });
 
+  /// 發一張**唯讀整合權杖**（`audience: 'readonly'`）。只能讀 Hub 白名單內的
+  /// 彙總端點，不能寫入。只有人類憑證（主持人）能發，其餘 403。
+  Future<AccessToken> createReadonly({String label = ''}) => unwrap(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/tokens',
+          data: {'label': label, 'audience': 'readonly'},
+        );
+        return AccessToken(
+          token: res.data!['token'] as String,
+          label: (res.data!['label'] as String?) ?? label,
+          audience: 'readonly',
+          createdAt: '',
+        );
+      });
+
   Future<List<AccessToken>> list({bool includeRevoked = false}) =>
       unwrap(() async {
         final res = await _dio.get<Map<String, dynamic>>(
