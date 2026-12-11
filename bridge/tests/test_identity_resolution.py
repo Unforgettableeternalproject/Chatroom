@@ -16,6 +16,7 @@ import sys
 import pytest
 
 from chatroom_mcp import identity
+from presence_lock import hold_lock
 
 _ALL = (
     "CHATROOM_SESSION_KEY",
@@ -153,6 +154,13 @@ class TestGemini:
         assert key not in ("gemini-t1", "gemini-c1")  # 隨機尾碼可能含 "c1"，不能比子字串
 
 
+class _Held:
+    """讓 _hold 的回傳值維持 .close() 介面。"""
+
+    def __init__(self, release):
+        self.close = release
+
+
 class TestGeminiPresence:
     """agy 的 MCP 子進程拿不到 ANTIGRAVITY_CONVERSATION_ID（v1.3.0-rc2 實測），
     改由 presence lock 推導：**唯一被鎖住**的 UUID 檔才採用，其餘不猜。"""
@@ -173,25 +181,7 @@ class TestGeminiPresence:
 
     def _lock(self, name: str) -> None:
         """真的鎖住 presence/<name>.lock（另一個 handle，模擬 agy 持鎖）。"""
-        path = self.presence / f"{name}.lock"
-        path.write_bytes(b"")
-        fh = open(path, "r+b", buffering=0)
-        if sys.platform == "win32":
-            import msvcrt
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-
-            def release():
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                fh.close()
-        else:
-            import fcntl
-            fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-            def release():
-                fcntl.lockf(fh, fcntl.LOCK_UN)
-                fh.close()
-        self._held.append(release)
+        self._held.append(hold_lock(self.presence / f"{name}.lock"))
 
     def test_single_held_lock_becomes_the_key(self):
         self._lock(self.A)
@@ -310,15 +300,7 @@ class TestLatePresenceWatcherAndState:
         return root / "presence" / f"{self.CONV}.lock"
 
     def _hold(self, lock):
-        lock.write_bytes(b"")
-        fh = open(lock, "r+b", buffering=0)
-        if sys.platform == "win32":
-            import msvcrt
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fh
+        return _Held(hold_lock(lock))
 
     def test_watcher_picks_up_presence_after_construction(self, fake_hub, tmp_path, monkeypatch):
         from test_watch import make_watcher

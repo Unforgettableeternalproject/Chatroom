@@ -55,7 +55,7 @@ class FakeHub:
 
 @pytest.fixture
 def bridge(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "SESSION_KEY", PARENT_KEY)
+    monkeypatch.setattr(server, "_current_session_key", lambda: PARENT_KEY)
     st = BridgeState(tmp_path / "state.json")
     st.set_identity(ROOM, participant_id="parent-p", display_name="Novia",
                     session_key=PARENT_KEY)

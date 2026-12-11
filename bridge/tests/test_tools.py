@@ -6,6 +6,7 @@ import httpx
 
 from chatroom_mcp import server as srv
 from chatroom_mcp.state import BridgeState
+from presence_lock import hold_lock
 
 ROOM = "room-1"
 
@@ -475,18 +476,10 @@ def test_gemini_join_uses_presence_that_appeared_after_startup(fake_hub, monkeyp
     startup_key = resolver.get()                 # 啟動當下：沒有鎖
     assert conv not in startup_key
 
-    lock = root / "presence" / f"{conv}.lock"
-    lock.write_bytes(b"")
-    fh = open(lock, "r+b", buffering=0)
-    if sys.platform == "win32":
-        import msvcrt
-        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-        fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    release = hold_lock(root / "presence" / f"{conv}.lock")
     try:
         _join(fake_hub)
         body = json.loads(fake_hub.calls[-1].content)
         assert body["session_key"] == f"gemini-{conv}"
     finally:
-        fh.close()
+        release()
