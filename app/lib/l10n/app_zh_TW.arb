@@ -6125,7 +6125,7 @@
   "@boardOutcomeBlockedStillAttached": {
     "description": "宣告結局停用：還掛著房"
   },
-  "boardOutcomeBlockedNeverAttached": "從沒掛過聊天室，沒有東西可以收尾",
+  "boardOutcomeBlockedNeverAttached": "從沒掛過聊天室，沒有東西可以收尾，可點此放棄",
   "@boardOutcomeBlockedNeverAttached": {
     "description": "宣告結局停用：從沒掛過房"
   },
@@ -7670,6 +7670,23 @@
   "boardDeleteAction": "永久刪除",
   "@boardDeleteAction": {
     "description": "刪除任務板確認鈕"
+  },
+  "boardAbandonTitle": "放棄這塊板？",
+  "@boardAbandonTitle": {
+    "description": "放棄任務板確認框標題（從沒掛過房的板，直接刪除）"
+  },
+  "boardAbandonBody": "「{name}」從沒掛過聊天室。會直接刪除，不列入已收尾，無法復原。",
+  "@boardAbandonBody": {
+    "description": "放棄任務板確認框內文",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "boardAbandonAction": "放棄",
+  "@boardAbandonAction": {
+    "description": "放棄任務板確認鈕"
   },
   "boardDeletedDone": "已刪除「{name}」",
   "@boardDeletedDone": {

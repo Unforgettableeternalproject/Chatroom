@@ -28,6 +28,7 @@ import 'board_objective_description.dart';
 import 'board_outcome_dialog.dart';
 import 'board_release_dialog.dart';
 import 'board_create_dialog.dart';
+import '../boards/board_delete_flow.dart';
 import 'board_dependency_picker.dart';
 import 'board_filter_bar.dart';
 import 'board_move_dialog.dart';
@@ -920,6 +921,22 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
             blockReason: (snap != null && !snap.canDeclareOutcome)
                 ? snap.outcomeBlockReason
                 : '',
+            // 從沒掛過房的板宣告不了結局，改給 owner 一個「放棄」（直接刪除）
+            onAbandon: snap?.myRole == 'owner' &&
+                    snap != null &&
+                    !snap.canDeclareOutcome &&
+                    snap.outcomeBlockReason == 'never_attached'
+                ? () async {
+                    final deleted = await confirmAndDeleteBoard(
+                      context,
+                      ref,
+                      boardId: _boardIdOrNull!,
+                      boardName: snap.name,
+                      abandon: true,
+                    );
+                    if (deleted && context.mounted) context.go('/rooms');
+                  }
+                : null,
           ),
         ],
         // supervisor 只在真的有指定時出現。沒有指定就不畫一個空殼——
@@ -2602,9 +2619,14 @@ class _OutcomePill extends StatelessWidget {
     required this.outcome,
     required this.onTap,
     this.blockReason = '',
+    this.onAbandon,
   });
 
   final String outcome;
+
+  /// 從沒掛過房時 owner 的出口：放棄（直接刪除）。非 null 時被擋的膠囊
+  /// 可按，tooltip 同時說明可放棄。
+  final VoidCallback? onAbandon;
 
   /// 現在宣告不了的理由：`never_attached` / `still_attached` / `''`。
   ///
@@ -2659,9 +2681,15 @@ class _OutcomePill extends StatelessWidget {
       ),
     );
     if (blocked) {
-      return Tooltip(
+      final tip = Tooltip(
           message: _reasonText(AppLocalizations.of(context), blockReason),
           child: pill);
+      if (onAbandon == null) return tip;
+      return InkWell(
+        onTap: onAbandon,
+        borderRadius: BorderRadius.circular(999),
+        child: tip,
+      );
     }
     // 唯讀：不包 InkWell。包了的話它會有點擊水波，而那在畫面上就是
     // 「這裡可以按」——按下去卻什麼都不會發生

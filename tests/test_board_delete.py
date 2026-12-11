@@ -73,7 +73,10 @@ async def test_an_active_board_cannot_be_deleted(tmp_path):
     """刪除不可復原，收尾是它的緩衝——**要先按過一次「這份工作收尾了」**。"""
     app, client = await _client(tmp_path, "delete-needs-settled")
     async with app.router.lifespan_context(app), client:
+        rid, _me = await _room(client)
         bid = await _board(client)
+        # 有掛過房的歷史才算「該先收尾」；從沒掛過的是放棄，見下方測試
+        await client.post(f"/api/boards/{bid}/rooms/{rid}", headers=OWNER)
         r = await _delete(client, bid)
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["code"] == "board_not_settled"
@@ -89,6 +92,40 @@ async def test_a_settled_board_can_be_deleted(tmp_path):
         assert r.json()["deleted"]["board"] == 1
         assert (await client.get(f"/api/boards/{bid}",
                                  headers=OWNER)).status_code == 404
+
+
+async def test_a_board_that_never_had_a_room_can_be_abandoned(tmp_path):
+    """放棄：從沒掛過房的板不能宣告結局，所以不要求結局，owner 直接刪。"""
+    app, client = await _client(tmp_path, "delete-abandon")
+    async with app.router.lifespan_context(app), client:
+        bid = await _board(client)
+        r = await _delete(client, bid)
+        assert r.status_code == 200, r.text
+        assert (await client.get(f"/api/boards/{bid}",
+                                 headers=OWNER)).status_code == 404
+
+
+async def test_abandoning_is_still_owner_only(tmp_path):
+    app, client = await _client(tmp_path, "delete-abandon-owner")
+    async with app.router.lifespan_context(app), client:
+        bid = await _board(client)
+        r = await _delete(client, bid, headers={"X-Session-Key": "stranger"})
+        assert r.status_code in (403, 404), r.text
+        assert (await client.get(f"/api/boards/{bid}",
+                                 headers=OWNER)).status_code == 200
+
+
+async def test_a_board_with_history_but_unsettled_cannot_be_abandoned(tmp_path):
+    """掛過房、已解除、還沒收尾：不是放棄，要先收尾。"""
+    app, client = await _client(tmp_path, "delete-detached-unsettled")
+    async with app.router.lifespan_context(app), client:
+        rid, _me = await _room(client)
+        bid = await _board(client)
+        await client.post(f"/api/boards/{bid}/rooms/{rid}", headers=OWNER)
+        await client.delete(f"/api/boards/{bid}/rooms/{rid}", headers=OWNER)
+        r = await _delete(client, bid)
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "board_not_settled"
 
 
 # ---------- 善後：房間要說得出實話 ----------

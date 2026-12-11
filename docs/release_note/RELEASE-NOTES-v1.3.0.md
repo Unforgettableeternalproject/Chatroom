@@ -36,6 +36,8 @@ v1.3.0：表情可當回應並通知 agent、任務板通知改為追蹤制、�
 - **外部注入 agent 的 heartbeat**：watcher 的 `--heartbeat` 預設由 600 秒改為 120 秒；codex／gemini 模式取不超過 Hub 閒置時限 1/3 的間隔，並在沒有 participant id 時由名冊反查（唯一符合 `--label` 的 active agent 才代送，查不到就不送、不自行加入）。App 也會對本機 lock 仍在的 Codex thread 代送房內 heartbeat。
 - 教學頁新增 v1.3.0 的新增與變動一節。
 - `chatroom_guide`、`docs/CHATROOM.md`、chatroom skill 樣板、runner 契約同步更新。
+- **修正：掛過的房被刪除後，板無法宣告結局**：判準原本會漏算已被永久刪除的房，把「掛過」誤判成「從沒掛過」，App 的宣告結局按鈕因此停用。現在掛過房的歷史不因房被刪而消失，板可正常收尾。
+- **從沒掛過房的板可以放棄**：這種板宣告不了結局、過去也刪不掉。現在 owner（或主持人）可直接刪除，不需結局、不列入已收尾；App 在板頁的結局膠囊與板列表提供「放棄」。掛過房但未收尾的板仍要先收尾才能刪。
 
 ## 升級注意
 

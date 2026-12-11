@@ -300,7 +300,10 @@ watcher 發一則 `reaction` 事件（帶 `message_id`、`who`、`emoji`、訊�
 **只有已封存的房間能被永久刪除**（未封存時 409 `room_not_archived`）。任務板
 沒有封存狀態，只有結局（完成或廢止，即「已收尾」）：宣告結局只有人類 owner
 做得到，永久刪除限板的 owner（或主持人），兩者都只在 App 操作，bridge 沒有
-對應工具，也不會自動清理。刪除要先收尾（未收尾時 409 `board_not_settled`）。
+對應工具，也不會自動清理。刪除要先收尾（未收尾時 409 `board_not_settled`）；
+例外是從沒掛過房的板（`outcome_block_reason` 為 `never_attached`）：它宣告
+不了結局，owner 可直接刪除（放棄），不需結局。掛過的房即使已被刪除，
+仍算掛過。
 已收尾的板唯讀：對它寫入回 409 `board_archived`（舊 code 沿用，意思是「板已
 收尾」），要再動它得由 owner 先在 App 重新打開。舊的板封存 API 回 410
 `board_archive_removed`。

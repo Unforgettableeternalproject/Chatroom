@@ -11148,12 +11148,17 @@ def create_app(config: Config | None = None) -> FastAPI:
         `live_attached_room_count` 答「還有幾間活著」（現況）。gate 用後者。
 
         ⚠️ 封存房**仍看得到板**（唯讀入口不動）：那是歷史，不是失效。
+
+        🔴 **房被硬刪（`_purge_room`）之後 `board_room` 的歷史列仍在**（只標
+        `detached_at`），所以這裡必須 LEFT JOIN：INNER JOIN 會把它們濾掉，
+        「掛過、房已被刪」被誤判成 `never_attached`，板永遠收不了尾。房不存在
+        時 `r.status` 為 NULL，不算活著。
         """
         row = await (await app.state.db.execute(
             "SELECT COUNT(*) AS ever,"
             " SUM(CASE WHEN br.detached_at IS NULL"
             "          AND r.status='active' THEN 1 ELSE 0 END) AS live"
-            " FROM board_room br JOIN room r ON r.id = br.room_id"
+            " FROM board_room br LEFT JOIN room r ON r.id = br.room_id"
             " WHERE br.board_id=?", (board_id,))).fetchone()
         if not row["ever"]:
             return False, "never_attached"
@@ -12233,6 +12238,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         🔴 **前置：板必須已收尾（有結局）**（艾斯維爾 2026-11-12，取代
         2026-09-07 的「要先封存」——板沒有封存狀態了）。刪除不可復原，收尾
         是它的緩衝：要先按過一次「完成／廢止」，才輪得到「這塊板不該存在」。
+        **例外＝放棄**：從沒掛過房的板（`_outcome_gate` 回 `never_attached`）
+        不能宣告結局，所以不要求結局，owner 可直接刪。
         兩個決定合成一步的話，中間沒有任何地方可以反悔。不做任何自動清理，
         只有人手動刪（owner，或主持人 override）。
 
@@ -12246,9 +12253,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                                           session_key)
         await _board_owner_or_403(board_id, actor, host)
         if not (board["outcome"] or ""):
-            raise _err(409, "board_not_settled",
-                       "只有已收尾的板才能刪除。",
-                       board_status=board["status"])
+            # 放棄：真正從沒掛過房的板既不能宣告結局（沒有共同工作可收尾），
+            # 也就永遠到不了「已收尾」——不放行的話它是死局。有歷史但還沒
+            # 收尾的板照舊要先收尾
+            _eligible, reason = await _outcome_gate(board_id)
+            if reason != "never_attached":
+                raise _err(409, "board_not_settled",
+                           "只有已收尾的板才能刪除。",
+                           board_status=board["status"])
         db = app.state.db
         rooms = [r["room_id"] for r in await (await db.execute(
             "SELECT room_id FROM board_room WHERE board_id=?"

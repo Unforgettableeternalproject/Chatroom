@@ -97,7 +97,11 @@ async def test_delete_needs_a_settled_board_and_an_owner(tmp_path):
     async with app.router.lifespan_context(app), client:
         bid = (await client.post("/api/boards", headers=OWNER,
                                  json={"name": "板"})).json()["id"]
-        # 未收尾：擋下
+        # 掛過房（有歷史）但未收尾：擋下。從沒掛過房的板是「放棄」，另有測試
+        rid = (await client.post("/api/rooms", json={
+            "name": "房", "session_key": "human-1"})).json()["id"]
+        r = await client.post(f"/api/boards/{bid}/rooms/{rid}", headers=OWNER)
+        assert r.status_code == 200, r.text
         r = await client.delete(f"/api/boards/{bid}", headers=OWNER)
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["code"] == "board_not_settled"
