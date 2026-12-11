@@ -694,6 +694,25 @@ def test_gemini_retry_is_kicked_in_assignment_only_loop(
     assert w._gemini_pending == []
 
 
+def test_codex_pending_is_flushed_in_assignment_only_loop(
+        fake_hub, tmp_path, monkeypatch):
+    """僅指派模式沒有 assignment_loop 執行緒，主迴圈每輪要補送 Codex 佇列。"""
+    w = make_watcher(fake_hub, tmp_path, monkeypatch, "--kind", "codex")
+    assert w.room_id is None
+    monkeypatch.setattr(w, "poll_assignments", lambda: None)
+    monkeypatch.setattr(w, "maybe_heartbeat", lambda: None)
+    flushed = []
+    monkeypatch.setattr(w, "flush_codex_pending",
+                        lambda: flushed.append(1))
+
+    def fake_sleep(_secs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.time, "sleep", fake_sleep)
+    assert w._loop() == 0
+    assert flushed == [1]
+
+
 def test_gemini_pending_is_capped(fake_hub, tmp_path, monkeypatch):
     w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
     monkeypatch.setattr(w, "kick_gemini", lambda: None)
