@@ -50,7 +50,7 @@ ENV_FILE = KIT / "server" / ".env"
 # 打包時寫下的版本戳記（`host-kit/build.py` 的 stamp 目標）。原始碼樹裡
 # 沒有這個檔案，那時版本就是未知——不要編一個出來
 STAMP = KIT / "server" / "chatroom_server" / "_build.json"
-DEPS = ["fastapi", "uvicorn[standard]", "aiosqlite", "python-multipart"]
+DEPS = ["fastapi", "uvicorn[standard]", "aiosqlite", "python-multipart", "tzdata"]
 
 # 桌面 App 靠這份檔案知道「這台機器上有一包 Hub，它在哪裡」。
 #

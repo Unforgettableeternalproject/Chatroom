@@ -19,6 +19,7 @@ import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
     Depends, FastAPI, File, Header, HTTPException, Query, Request, Response,
@@ -30,7 +31,7 @@ from starlette.requests import HTTPConnection
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import Config
-from .db import open_db
+from .db import DATA_VERSION, open_db
 from .events import InboxBus, ReactionBus, RoomEvents
 from .logging_setup import setup_file_logging, token_hint
 from .naming import RESERVED_NAMES, generate_name
@@ -275,6 +276,28 @@ EXPORT_BATCH = 500
 # 只有 Hub 設了 token，這一群才適用上面的同群放寬——判準在
 # `_visibility_party`，三處可見度規則共用它。
 HOST_PARTY = "host"
+
+# 唯讀整合權杖（`access_token.audience = 'readonly'`）能碰的端點，**全 Hub 唯一
+# 一份白名單**。預設拒絕：不在這張表裡的路徑一律 403 `readonly_token_forbidden`，
+# 由 `require_auth` 集中判斷，各路由不必也不該各自再擋一次。
+#
+# 要讓唯讀權杖多讀一個端點，只在這裡加一列（方法，路徑樣式；`{}` 代表單一路徑
+# 段）。只放 GET：這種權杖的存在理由就是「看得到、改不到」。
+READONLY_TOKEN_ALLOWED: tuple[tuple[str, str], ...] = (
+    ("GET", "/api/health"),
+    ("GET", "/api/ops/digest"),
+    ("GET", "/api/boards"),
+    ("GET", "/api/boards/{}/cycles"),
+    ("GET", "/api/boards/{}/events"),
+)
+_READONLY_TOKEN_PATTERNS = tuple(
+    (m, re.compile("^" + re.escape(p).replace(r"\{\}", "[^/]+") + "/?$"))
+    for m, p in READONLY_TOKEN_ALLOWED)
+
+
+def _readonly_token_allows(method: str, path: str) -> bool:
+    return any(m == method.upper() and pat.match(path)
+               for m, pat in _READONLY_TOKEN_PATTERNS)
 
 # 執行器給 run 子進程的 session_key 前綴（`claude-run-<run_id>`，
 # REMOTE-OPS-PLAN §5.4）。**這一個常數是兩端共用的約定**：join 靠它認出
@@ -686,10 +709,11 @@ class AssignmentCreate(BaseModel):
 class TokenCreate(BaseModel):
     # 這張發給誰。純標註，用來認出「這張還要不要留著」
     label: str = Field(default="", max_length=64)
-    # 給人還是給 agent。**預設 agent**——沒講清楚的一律不給人類的份量，
+    # 給人、給 agent，或 readonly（唯讀整合權杖：只能讀白名單端點，
+    # 見 `READONLY_TOKEN_ALLOWED`）。**預設 agent**——沒講清楚的一律不給人類的份量，
     # 而人類憑證要是打錯字就靜靜降級成 agent，發的人會以為自己給了對方一把
     # 用不了的鑰匙（所以這裡用 pattern 擋，不做寬鬆解析）
-    audience: str = Field(default="agent", pattern="^(human|agent)$")
+    audience: str = Field(default="agent", pattern="^(human|agent|readonly)$")
     # 加發：把新的這張掛進**既有那張所屬的群**（方案 B，艾斯維爾裁
     # 2026-09-12）。主持人先發人的那張，對方的 agent 要接入時再從它底下
     # 加發一張 agent 憑證，兩張從此算同一個人。
@@ -1315,6 +1339,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 踢出要連著撤銷它——只封 session_key 擋不住任何人，那把鑰匙是被踢者
         # 自己在本機產的，換一把就是全新的人
         request.state.access_token = ""
+        # 唯讀整合權杖。預設 False；只有 access_token 表裡 audience=readonly
+        # 的那張會是 True（見下方白名單檢查）
+        request.state.readonly_token = False
         if not cfg.api_token:
             # 未設 token＝完全開放（本機開發）。這時人人都是主持人，否則
             # 連發邀請都做不到
@@ -1372,7 +1399,20 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(401, "invalid_token", revoked_msg)
         request.state.token_label = row["label"]
         request.state.party = _party_of(token, row)
-        if cfg.human_api_token:
+        if "audience" in row.keys() and row["audience"] == "readonly":
+            # 🔒 唯讀整合權杖的**唯一**把關處：白名單以外一律 403，不論
+            # 是否設了 human token。放在更新 last_used_at 之前——被拒的
+            # 請求不算「用過」
+            request.state.token_audience = "readonly"
+            if not _readonly_token_allows(request.method, request.url.path):
+                raise _err(403, "readonly_token_forbidden",
+                           "這是唯讀權杖，不能使用這個端點")
+            request.state.readonly_token = True
+            # 白名單內的板讀取端點沿用「主持人視角」的讀取門檻（看得到所有
+            # 板）。權杖由主持人發行、只能讀，所以這是把既有的讀取能力
+            # 交出去，不是新權限；寫入端點在上面就被擋了
+            _HOST_CTX.set(True)
+        elif cfg.human_api_token:
             # 舊 token 沒有這一欄（migration 補的預設是 agent），所以取不到
             # 值時也只能是 agent——見 db.py 那條 migration 的理由
             request.state.token_audience = (
@@ -11006,6 +11046,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/boards", dependencies=[Depends(require_auth)])
     async def list_boards(
+        request: Request,
         status: str = "",
         outcome: str = "",
         session_key: str = "",
@@ -11021,7 +11062,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         """
         actor = await _actor_from_headers(x_session_key, x_participant_id,
                                           session_key)
-        if not actor:
+        # 唯讀整合權杖沒有 session，視同主持人視角讀取（見 `require_auth`）
+        if getattr(request.state, "readonly_token", False):
+            host = True
+        if not actor and not host:
             raise _err(400, "session_key_required",
                        "請求缺少 X-Session-Key")
         db = app.state.db
@@ -12856,8 +12900,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         session_key: str = "",
         x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
         x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
     ):
         """這塊板的 canonical event 串（稽核）。
+
+        主持人視角（`X-Host-View: 1` ＋人類憑證）與唯讀整合權杖都讀得到，
+        不必是板成員。
 
         **一次變更恰好一筆**——這不是願望，是 `tests/
         test_board_event_completeness.py` 在守的：它列舉所有會推進
@@ -12873,7 +12921,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         board = await _board_or_404(board_id)
         actor = await _actor_from_headers(x_session_key, x_participant_id,
                                           session_key)
-        await _board_member_or_403(board_id, actor, board=board)
+        await _board_member_or_403(board_id, actor, board=board, host=host)
         cur = await app.state.db.execute(
             "SELECT board_seq, event_type, actor_key, actor_name,"
             " target_actor_key, origin_room_id, item_kind, item_id,"
@@ -17062,6 +17110,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         對方，不然每次都得重發一張、舊的還得記得撤掉。
         """
         require_root(request)
+        if body.audience == "readonly" and body.parent_token:
+            # 唯讀權杖不屬於任何人的群，也不能掛在別人底下
+            raise _err(422, "readonly_no_parent",
+                       "唯讀權杖不能掛在其他邀請底下")
         if not cfg.api_token:
             # 沒設主 token 時整台 Hub 本來就沒有門，再發邀請只是製造安全感
             raise _err(409, "auth_disabled",
@@ -17188,6 +17240,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             )
             found = await row.fetchone()
             if found is None:
+                return False, False
+            # 唯讀整合權杖不開即時通道：它只能打 `READONLY_TOKEN_ALLOWED`
+            # 裡的 REST 端點，WebSocket 不在白名單內
+            if "audience" in found.keys() and found["audience"] == "readonly":
                 return False, False
             # 發出去的邀請碼也帶 audience。舊 DB 沒有這一欄（migration 補的
             # 預設是 agent），取不到值時只能是 agent——與 `require_auth`
@@ -20095,6 +20151,210 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 只收像網址的東西。這個檔是別的進程寫的，而 health 的回應會被 App
         # 直接拿去當連線位址
         return raw if raw.startswith(("http://", "https://")) else ""
+
+    # ---------- 每日彙總（唯讀） ----------
+
+    _OFFSET_TZ_RE = re.compile(r"^([+-])(\d{2}):?(\d{2})$")
+    DIGEST_MAX_DAYS = 93
+
+    def _digest_tz(name: str):
+        """`tz` 參數：IANA 名稱（Asia/Taipei）或固定位移（+08:00）。
+
+        Windows 沒有系統時區資料庫，IANA 名稱要靠 `tzdata` 套件；沒裝時
+        講清楚並指向固定位移的寫法，而不是回 500。
+        """
+        name = (name or "UTC").strip()
+        m = _OFFSET_TZ_RE.match(name)
+        if m:
+            delta = timedelta(hours=int(m.group(2)), minutes=int(m.group(3)))
+            return timezone(-delta if m.group(1) == "-" else delta)
+        if name.upper() == "UTC":
+            return timezone.utc
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise _err(422, "invalid_tz",
+                       "找不到這個時區；請用 IANA 名稱（如 Asia/Taipei，"
+                       "Hub 需安裝 tzdata）或固定位移（如 +08:00）")
+
+    def _digest_range(date: str, tz: str, since: str, until: str):
+        """(since_utc, until_utc)；區間為 [since, until)。"""
+        zone = _digest_tz(tz)
+        if date and (since or until):
+            raise _err(422, "invalid_range",
+                       "date 與 since／until 擇一，不能同時給")
+        if date:
+            try:
+                day = datetime.strptime(date, "%Y-%m-%d").date()
+            except ValueError:
+                raise _err(422, "invalid_date", "date 格式為 YYYY-MM-DD")
+            nxt = day + timedelta(days=1)
+            start = datetime(day.year, day.month, day.day, tzinfo=zone)
+            end = datetime(nxt.year, nxt.month, nxt.day, tzinfo=zone)
+        elif since or until:
+            def _parse(v: str, field: str) -> datetime:
+                try:
+                    d = datetime.fromisoformat(v.strip())
+                except ValueError:
+                    raise _err(422, "invalid_time",
+                               f"{field} 需為 ISO 8601 時間")
+                # 沒帶位移的時間視為 `tz` 當地時間
+                return d if d.tzinfo else d.replace(tzinfo=zone)
+            if not since:
+                raise _err(422, "invalid_range", "只給 until 時也要給 since")
+            start = _parse(since, "since")
+            end = (_parse(until, "until") if until
+                   else datetime.now(timezone.utc))
+        else:
+            today = datetime.now(zone).date()
+            nxt = today + timedelta(days=1)
+            start = datetime(today.year, today.month, today.day, tzinfo=zone)
+            end = datetime(nxt.year, nxt.month, nxt.day, tzinfo=zone)
+        start_u = start.astimezone(timezone.utc)
+        end_u = end.astimezone(timezone.utc)
+        if end_u <= start_u:
+            raise _err(422, "invalid_range", "until 必須晚於 since")
+        if end_u - start_u > timedelta(days=DIGEST_MAX_DAYS):
+            raise _err(422, "range_too_large",
+                       f"區間不能超過 {DIGEST_MAX_DAYS} 天")
+        return start_u, end_u
+
+    @app.get("/api/ops/digest", dependencies=[Depends(require_auth)])
+    async def ops_digest(
+        request: Request,
+        date: str = "",
+        tz: str = "UTC",
+        since: str = "",
+        until: str = "",
+    ):
+        """每日彙總：各房訊息統計與當天完成的週期，**不含任何訊息內容**。
+
+        讀取權限：唯讀整合權杖，或人類憑證（`CHATROOM_HUMAN_TOKEN`／相容期的
+        主 token）。agent 憑證與一般邀請碼回 403 `digest_forbidden`。
+
+        「主持人本人」＝建立者的 session 屬於 `HOST_PARTY` 這一群（`.env` 的
+        兩把憑證，與 `_invited_to_private` 的同群規則同一個判準）。**開放模式
+        （未設 token）沒有身分**，一律不算主持人本人。
+        私人房規則：只列主持人本人建立的、且不回房名；別人建立的私人房
+        完全不出現（連數量都不洩漏）。私人板同理。
+        """
+        is_ro = getattr(request.state, "readonly_token", False)
+        if not is_ro and not (
+                getattr(request.state, "is_root_token", False)
+                and _is_human_credential(request)):
+            raise _err(403, "digest_forbidden",
+                       "每日彙總需要人類憑證或唯讀權杖")
+        start, end = _digest_range(date.strip(), tz, since.strip(),
+                                   until.strip())
+        lo, hi = start.isoformat(), end.isoformat()
+        db = app.state.db
+
+        host_keys: set[str] = set()
+        if cfg.api_token:
+            cur = await db.execute(
+                "SELECT session_key FROM session WHERE party=?",
+                (HOST_PARTY,))
+            host_keys = {r["session_key"] for r in await cur.fetchall()}
+        host_actor_keys = {actor_key(k) for k in host_keys}
+
+        # 房：只算 chat 類訊息、未刪除；發言者用 session_key 去重
+        cur = await db.execute(
+            "SELECT m.room_id AS rid, COUNT(*) AS n,"
+            " COUNT(DISTINCT CASE WHEN p.role='human'"
+            "       THEN p.session_key END) AS humans,"
+            " COUNT(DISTINCT CASE WHEN p.role!='human'"
+            "       THEN p.session_key END) AS agents"
+            " FROM message m LEFT JOIN participant p ON p.id=m.sender_id"
+            " WHERE m.kind='chat' AND m.deleted=0"
+            "   AND m.created_at>=? AND m.created_at<?"
+            " GROUP BY m.room_id", (lo, hi))
+        rooms = []
+        for st in await cur.fetchall():
+            room = await (await db.execute(
+                "SELECT id, name, kind, visibility, creator_session_key"
+                " FROM room WHERE id=?", (st["rid"],))).fetchone()
+            if room is None:
+                continue
+            by_host = bool(room["creator_session_key"]
+                           and room["creator_session_key"] in host_keys)
+            private = room["visibility"] == "private"
+            if private and not by_host:
+                continue
+            rooms.append({
+                "id": room["id"],
+                "name": None if private else room["name"],
+                "kind": room["kind"],
+                "is_private": private,
+                "creator_is_host": by_host,
+                "message_count": st["n"],
+                "human_speakers": st["humans"],
+                "agent_speakers": st["agents"],
+            })
+        rooms.sort(key=lambda r: (-r["message_count"], r["id"]))
+
+        # 週期：completed_at 落在區間內（重開會清掉 completed_at）
+        cur = await db.execute(
+            "SELECT id, board_id FROM board_objective"
+            " WHERE deleted=0 AND status='done' AND kind!='inbox'"
+            "   AND completed_at>=? AND completed_at<?", (lo, hi))
+        done_rows = list(await cur.fetchall())
+        done_ids = {r["id"] for r in done_rows}
+        cycles = []
+        for bid in sorted({r["board_id"] for r in done_rows}):
+            board = await (await db.execute(
+                "SELECT id, name, status, visibility, owner_actor_key"
+                " FROM board WHERE id=?", (bid,))).fetchone()
+            if board is None or board["status"] == "deleted":
+                continue
+            private = board["visibility"] == "private"
+            if private and board["owner_actor_key"] not in host_actor_keys:
+                continue
+            for c in await _cycle_summaries("board_id=?", [bid]):
+                if c["id"] not in done_ids:
+                    continue
+                tc = c["task_counts"]
+                cycles.append({
+                    "id": c["id"], "title": c["title"],
+                    "board_id": bid,
+                    "board_name": None if private else board["name"],
+                    "board_is_private": private,
+                    "completed_at": c["completed_at"],
+                    "stage_count": c["stage_count"],
+                    "task_total": tc["total"],
+                    "tasks_done": tc["done"],
+                    "tasks_cancelled": tc["cancelled"],
+                    "tasks_moved": tc["moved"],
+                })
+        cycles.sort(key=lambda c: c["completed_at"] or "")
+
+        # 卡片：狀態為 done 且收尾時間落在區間內（板上所有週期，含非本日完成者）。
+        # 別人的私人板不計入，與週期同一條規則
+        cur = await db.execute(
+            "SELECT board_id, COUNT(*) AS n FROM board_task"
+            " WHERE deleted=0 AND status='done'"
+            "   AND completed_at>=? AND completed_at<? GROUP BY board_id",
+            (lo, hi))
+        tasks_completed = 0
+        for r in await cur.fetchall():
+            board = await (await db.execute(
+                "SELECT status, visibility, owner_actor_key FROM board"
+                " WHERE id=?", (r["board_id"],))).fetchone()
+            if board is None or board["status"] == "deleted":
+                continue
+            if board["visibility"] == "private" and (
+                    board["owner_actor_key"] not in host_actor_keys):
+                continue
+            tasks_completed += r["n"]
+
+        return {
+            "data_version": DATA_VERSION,
+            "app_version": app.version,
+            "range": {"since": lo, "until": hi, "tz": tz or "UTC",
+                      "date": date.strip() or None},
+            "rooms": rooms,
+            "cycles": cycles,
+            "tasks_completed": tasks_completed,
+        }
 
     @app.get("/api/health")
     async def health():
