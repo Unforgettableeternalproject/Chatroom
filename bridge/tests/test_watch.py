@@ -652,6 +652,48 @@ def test_gemini_backoff_and_drop_after_repeated_failures(
     assert w._gemini_pending == [] and w._gemini_failures == 0
 
 
+def test_gemini_retry_is_kicked_in_assignment_only_loop(
+        fake_hub, tmp_path, monkeypatch):
+    """僅指派模式（沒有 --room）沒有 assignment_loop 執行緒，主迴圈自己要補送。
+
+    失敗而放回佇列的 agy 通知，過了退避期限後下一輪 _loop 必須重試，
+    否則暫時性失敗會讓通知永久卡住。
+    """
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
+    assert w.room_id is None
+    monkeypatch.setattr(w, "poll_assignments", lambda: None)
+    monkeypatch.setattr(w, "maybe_heartbeat", lambda: None)
+
+    class _SyncThread:
+        def __init__(self, target, **kw):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    monkeypatch.setattr(watch.threading, "Thread", _SyncThread)
+    ran = []
+    monkeypatch.setattr(w, "run_gemini",
+                        lambda events: ran.append(list(events)) or True)
+    # 上一輪失敗：事件在佇列裡，退避期限還沒到
+    w._gemini_pending = [{"event": "assignment"}]
+    w._gemini_next_try = watch.time.monotonic() + 3600
+    sleeps = []
+
+    def fake_sleep(_secs):
+        sleeps.append(1)
+        if len(sleeps) == 1:
+            assert ran == []             # 退避中不忙等、不重送
+            w._gemini_next_try = 0.0     # 模擬時間推進過了期限
+        else:
+            raise KeyboardInterrupt      # 結束 _loop
+
+    monkeypatch.setattr(watch.time, "sleep", fake_sleep)
+    assert w._loop() == 0
+    assert ran == [[{"event": "assignment"}]]
+    assert w._gemini_pending == []
+
+
 def test_gemini_pending_is_capped(fake_hub, tmp_path, monkeypatch):
     w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
     monkeypatch.setattr(w, "kick_gemini", lambda: None)
