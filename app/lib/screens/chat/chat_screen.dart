@@ -2532,7 +2532,6 @@ class _MembersPanelState extends ConsumerState<_MembersPanel> {
             children: [
               MonoLabel(
                 AppLocalizations.of(context).chatHeaderMembers(active.length),
-                size: 9,
                 color: UepColors.gold,
                 letterSpacing: 1.6,
               ),

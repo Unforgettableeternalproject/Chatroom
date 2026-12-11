@@ -9514,6 +9514,15 @@
       }
     }
   },
+  "qPanelTitleCount": "問題 {count}",
+  "@qPanelTitleCount": {
+    "description": "問題窗格標頭，帶進行中問題數量（比照成員標頭）",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "qPanelEmpty": "沒有問題",
   "@qPanelEmpty": {
     "description": "問題窗格空狀態"

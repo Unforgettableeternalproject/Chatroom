@@ -79,4 +79,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('題目 a'), findsNothing);
   });
+
+  testWidgets('標頭置中並帶進行中問題數，0 也顯示', (tester) async {
+    await tester.pumpWidget(_wrap([
+      _q('a', 'pending'),
+      _q('b', 'answered'),
+    ], width: 180));
+    await tester.pumpAndSettle();
+    final title = find.text('問題 1');
+    expect(title, findsOneWidget);
+    expect(tester.getCenter(title).dx,
+        closeTo(tester.getCenter(find.byType(RoomQuestionsPane)).dx, 0.5));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('沒有進行中的問題時標頭顯示 問題 0', (tester) async {
+    await tester.pumpWidget(_wrap([_q('b', 'answered')], width: 180));
+    await tester.pumpAndSettle();
+    expect(find.text('問題 0'), findsOneWidget);
+  });
 }

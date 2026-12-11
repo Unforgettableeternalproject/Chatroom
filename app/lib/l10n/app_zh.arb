@@ -1984,6 +1984,7 @@
   "dndTooltip": "勿扰中，剩 {remain}",
   "qPanelTitle": "问题",
   "qPanelOpenCount": "{count} 待答",
+  "qPanelTitleCount": "问题 {count}",
   "qPanelEmpty": "没有问题",
   "qStatusPending": "待答",
   "qStatusAnswered": "已回答",

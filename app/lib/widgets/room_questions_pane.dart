@@ -117,31 +117,29 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
     final ended = all.where((q) => !q.isPending).toList();
     final canAnswer = widget.myId != null && !widget.archived;
 
+    // 與成員窗格的標頭同款：置中、同字級；箭頭放右側，不影響置中
     final header = InkWell(
       onTap: widget.onToggle,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-        child: Row(children: [
-          Flexible(
-            child: MonoLabel(l10n.qPanelTitle,
-                size: 9, color: UepColors.gold, letterSpacing: 1.6),
-          ),
-          if (pending.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: BoxDecoration(
-                color: UepColors.gold.withValues(alpha: .16),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(l10n.qPanelOpenCount(pending.length),
-                  style: UepText.mono(size: 10, color: UepColors.gold)),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: MonoLabel(l10n.qPanelTitleCount(pending.length),
+                  color: UepColors.gold, letterSpacing: 1.6),
+            ),
+            Positioned(
+              right: 10,
+              child: Icon(
+                  widget.collapsed ? Icons.expand_less : Icons.expand_more,
+                  size: 15,
+                  color: s.inkMute),
             ),
           ],
-          const Spacer(),
-          Icon(widget.collapsed ? Icons.expand_less : Icons.expand_more,
-              size: 15, color: s.inkMute),
-        ]),
+        ),
       ),
     );
 

@@ -1983,6 +1983,7 @@
   "dndTooltip": "Do not disturb, {remain} left",
   "qPanelTitle": "Questions",
   "qPanelOpenCount": "{count} open",
+  "qPanelTitleCount": "Questions {count}",
   "qPanelEmpty": "No questions",
   "qStatusPending": "Open",
   "qStatusAnswered": "Answered",
