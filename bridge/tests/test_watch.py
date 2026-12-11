@@ -670,7 +670,7 @@ def test_agy_cmd_shim_is_never_run_through_a_shell(monkeypatch, tmp_path):
     real = tmp_path / "bin" / "agy-real.exe"
     real.write_text("x")
     monkeypatch.setattr(watch.shutil, "which", lambda n: str(shim))
-    monkeypatch.setattr(watch.os, "name", "nt")
+    monkeypatch.setattr(watch, "_IS_WINDOWS", True)
     assert watch._resolve_agy_argv() == [str(real)]
     shim.write_text("@echo off\r\nsomething-else %*\r\n", encoding="utf-8")
     with pytest.raises(SystemExit):

@@ -241,6 +241,10 @@ def _resolve_codex_argv() -> list[str]:
     return [str(path)]
 
 
+# 模組載入時定案。測試要模擬 Windows 路徑時改這個旗標，**不要**去 patch
+# os.name：那會讓 pathlib 在 POSIX 上改建 WindowsPath，整個路徑行為都變了
+_IS_WINDOWS = os.name == "nt"
+
 _SHIM_TARGET_RE = re.compile(
     r'"%~?dp0%?\\?([^"]+?\.(?:exe|js|mjs|cjs))"', re.IGNORECASE)
 
@@ -262,7 +266,7 @@ def _resolve_agy_argv() -> list[str]:
     if not found:
         raise SystemExit("[watch] 找不到 agy CLI，--gemini-queue 無法使用")
     path = Path(found)
-    if os.name != "nt" or path.suffix.lower() == ".exe":
+    if not _IS_WINDOWS or path.suffix.lower() == ".exe":
         return [str(path)]
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
