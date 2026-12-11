@@ -1,20 +1,16 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logging/logging.dart';
 
-import '../api/attachments_api.dart';
 import '../core/errors/api_exception.dart';
 import '../core/theme/uep_theme.dart';
 import '../core/theme/uep_tokens.dart';
 import '../l10n/l10n.dart';
 import '../models/participant.dart';
 import '../models/question.dart';
-import '../state/app_providers.dart';
+import '../state/proxy_questions.dart';
 import '../state/room_questions_all_provider.dart';
 import 'kind_badge.dart';
-import 'question_card.dart';
-import 'reveal.dart';
 import 'uep_tap.dart';
 
 final _log = Logger('room_questions_pane');
@@ -23,6 +19,7 @@ final _log = Logger('room_questions_pane');
 ///
 /// 進行中在前、已結束在後並淡化。任何人類都能點開作答，不是被問的人
 /// 作答就是代答（由 Hub 判定並回 `is_proxy`）。
+/// 窗格只列清單；點進行中題目後，作答卡片出現在聊天輸入框上方。
 class RoomQuestionsPane extends ConsumerStatefulWidget {
   const RoomQuestionsPane({
     super.key,
@@ -49,56 +46,40 @@ class RoomQuestionsPane extends ConsumerStatefulWidget {
 }
 
 class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
-  final _open = <String>{};
-
-  Future<void> _respond(String id, String kind, String answer,
-      [List<String> selected = const [],
-      List<String> attachmentIds = const [],
-      String extra = '']) async {
+  /// 點進行中的題目：窗格只做清單，作答在聊天輸入框上方。
+  /// 不是問我的題目先確認；問我的題目那張卡本來就在輸入框上方，只要請它顯眼。
+  Future<void> _open(Question q) async {
     final myId = widget.myId;
     if (myId == null) return;
-    try {
-      await ref.read(questionsApiProvider).answer(
-            id,
-            kind: kind,
-            answer: answer,
-            extra: extra,
-            selected: selected,
-            attachmentIds: attachmentIds,
-            participantId: myId,
-          );
-    } on ApiException catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(AppLocalizations.of(context).chatAnswerFailed(e.message))));
-      }
-    } finally {
-      // 失敗也要重抓：409 已被別人答掉時，列表要跟上
-      ref.invalidate(roomAllQuestionsProvider(widget.roomId));
+    final l10n = AppLocalizations.of(context);
+    final forOthers = q.targetId != null && q.targetId != myId;
+    if (forOthers) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          content: Text(l10n.qProxyConfirmBody),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(l10n.commonCancel)),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(l10n.qProxyConfirmAction)),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
     }
-  }
-
-  Future<List<UploadedAttachment>> _pickFiles() async {
-    final myId = widget.myId;
-    if (myId == null) return const [];
-    final files = await FilePicker.pickFiles();
-    final api = ref.read(attachmentsApiProvider);
-    final out = <UploadedAttachment>[];
-    for (final f in files) {
-      final path = f.path;
-      if (path == null) continue;
-      try {
-        out.add(await api.uploadPath(widget.roomId,
-            participantId: myId, path: path, filename: f.name));
-      } on ApiException catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(
-                  AppLocalizations.of(context).chatUploadFailedNamed(f.name, e.message))));
-        }
-      }
+    if (q.targetId == myId) {
+      ref.read(questionFocusProvider.notifier).request(widget.roomId, q.id);
+    } else {
+      ref.read(proxyQuestionsProvider.notifier).add(widget.roomId, q,
+          targetName: _nameOf(q.targetId, q.targetName, ''));
+      ref.read(questionFocusProvider.notifier).request(widget.roomId, q.id);
     }
-    return out;
+    // 窄版的側欄蓋住輸入框，確認後要收起來才看得到卡片
+    final scaffold = Scaffold.maybeOf(context);
+    if (scaffold != null && scaffold.isEndDrawerOpen) scaffold.closeEndDrawer();
   }
 
   String _nameOf(String? id, String? given, String fallback) {
@@ -201,7 +182,6 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
     };
     final answerer = q.answeredByName ??
         (q.answeredBy == null ? null : _nameOf(q.answeredBy, null, ''));
-    final opened = _open.contains(q.id);
     final tappable = q.isPending && canAnswer;
 
     final body = Container(
@@ -216,11 +196,7 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
         children: [
           UepTap(
             borderRadius: BorderRadius.circular(8),
-            onTap: tappable
-                ? () => setState(() {
-                      if (!_open.remove(q.id)) _open.add(q.id);
-                    })
-                : null,
+            onTap: tappable ? () => _open(q) : null,
             child: Padding(
               padding: const EdgeInsets.all(10),
               child: Column(
@@ -239,8 +215,8 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
                   ]),
                   const SizedBox(height: 5),
                   Text(q.prompt,
-                      maxLines: opened ? null : 3,
-                      overflow: opened ? null : TextOverflow.ellipsis,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                       style: UepText.sans(size: 13, color: s.ink)),
                   if (q.status == 'answered' && answerer != null) ...[
                     const SizedBox(height: 5),
@@ -258,20 +234,6 @@ class _RoomQuestionsPaneState extends ConsumerState<RoomQuestionsPane> {
               ),
             ),
           ),
-          if (tappable)
-            UepExpand(
-              expanded: opened,
-              child: opened
-                  ? QuestionCard(
-                      question: q,
-                      showAsker: false,
-                      onAnswer: (kind, answer, selected, files, extra) =>
-                          _respond(q.id, kind, answer, selected, files, extra),
-                      onSkip: () => _respond(q.id, 'skip', ''),
-                      onPickFiles: _pickFiles,
-                    )
-                  : const SizedBox(width: double.infinity),
-            ),
         ],
       ),
     );

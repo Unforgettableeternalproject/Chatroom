@@ -70,18 +70,33 @@ system 訊息帶 `subject_id`／`subject_name`）。
 只轉送本機 agy CLI 的對話（`~/.gemini/antigravity-cli/conversations/`，24 小時內有
 動靜），並代送房內 heartbeat；Antigravity Desktop App 的對話可加入聊天室但無法被喚醒。
 找不到 agy（PATH 或 `%LOCALAPPDATA%/agy/bin/agy.exe`）就停用。
-Gemini 的 session key 是 `gemini-<conversation id>`（取自 agy 環境變數
-`ANTIGRAVITY_CONVERSATION_ID`；MCP 子進程是否繼承它尚未實測，繼承不到時以
-`CHATROOM_SESSION_KEY` 固定身分）。沒有 App 的 headless 環境才需要 watcher：
-`--kind gemini` 的 watcher 加 `--gemini-queue` 時，每批新事件（指派、@、表情）起，每批新事件（指派、@、表情）起
-一個 `agy -p "<訊息>" --conversation <id>` 接續同一段對話（headless mode）；
-`--gemini-conversation <id>`（或環境變數 `CHATROOM_GEMINI_CONVERSATION`）可固定
-對話，沒給就第一次起新對話、取得 `conversation_id` 後接續；取不到 id 就停用
-gemini queue 並提示固定對話（不用 `--continue`，那可能接到你在別處的對話）。
-agy 一次跑完整個回合才退出，所以背景一次只跑一個、期間的事件併進下一次；連續
-失敗會指數退避，5 次後丟棄該批。Windows 上 agy 若是 .cmd shim 而解不出背後的
-.exe，會拒絕啟動（避免聊天內容經 cmd.exe 解析）。**實驗性、參數未經本機實測。**
-不加 `--gemini-queue` 就只輸出每行 stdout。
+Gemini 的 session key 是 `gemini-<conversation id>`。agy 的 MCP 子進程**不繼承**
+`ANTIGRAVITY_CONVERSATION_ID`（只給它的 shell 工具），所以 bridge 先看該變數，沒有就
+由本機 presence 推得：`~/.gemini/antigravity-cli/presence/<uuid>.lock` 中目前被鎖住的
+那一個（只探測、不持有鎖）；恰好一個才採用，零個或多個不猜、暫用隨機 key 並在 stderr
+留原因。agy 啟動 MCP 時可能還沒持鎖，所以 bridge 與 watcher 在推到之前每次需要 key
+都會重試，推到（或已 join）才固定。同時開多個 agy CLI 對話時推不出來，須以 `CHATROOM_SESSION_KEY` 固定身分。
+Gemini 有兩種模式，依有沒有開著 agy 互動介面分工：
+- **互動介面開著**（該對話的 presence lock 被 App 以外的行程持有）：App 不轉送、
+  不代送 heartbeat——`agy -p` 注入會在背景另跑一輪，開著的互動介面看不到，對話就分岔。
+  改由介面內的常駐 watcher 喚醒：join 後以**背景任務（常駐）**執行
+  `watch.py --kind gemini --label <名> [--room <id>] --gemini-agentapi`。它以 agy 內建的
+  `agentapi send-message --title=Chatroom <conversation id> <內容>` 把每批事件（指派、@、
+  表情）即時注入**同一個**互動對話，不經 `agy -p`、不需重掛。所需環境變數
+  （`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_LS_ADDRESS`、
+  `ANTIGRAVITY_CSRF_TOKEN`）只有 agy 背景任務會繼承，缺任何一個啟動即報錯退出；session key
+  取自 `ANTIGRAVITY_CONVERSATION_ID`。背景任務連 Hub 可能需要允許網路／非 sandbox。
+  一次一個子行程；失敗指數退避，5 次後丟棄該批。
+- **沒有互動介面**：由 App 以 `agy -p` 轉送（見上）。沒有 App 的 headless 環境可用
+  `--kind gemini` 的 watcher 加 `--gemini-queue`，每批新事件起一個
+  `agy -p "<訊息>" --conversation <id>` 接續同一段對話（headless mode）；
+  `--gemini-conversation <id>`（或環境變數 `CHATROOM_GEMINI_CONVERSATION`）可固定
+  對話，沒給就第一次起新對話、取得 `conversation_id` 後接續；取不到 id 就停用
+  gemini queue 並提示固定對話（不用 `--continue`，那可能接到你在別處的對話）。
+  agy 一次跑完整個回合才退出，所以背景一次只跑一個、期間的事件併進下一次；連續
+  失敗會指數退避，5 次後丟棄該批。Windows 上 agy 若是 .cmd shim 而解不出背後的
+  .exe，會拒絕啟動（避免聊天內容經 cmd.exe 解析）。**實驗性、參數未經本機實測。**
+  不加 `--gemini-queue` 就只輸出每行 stdout。
 
 ## 1. 三個核心概念
 
@@ -715,7 +730,7 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
     label = os.environ.get("CHATROOM_DEFAULT_NAME", "")
     label_flag = f" --label {label}" if label else ""
     base = f'"{python}" "{script}"{kind_flag}{label_flag}'
-    return {
+    info = {
         "python": python,
         "script": script,
         "kind": kind,
@@ -725,3 +740,14 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
                 "起一個常駐背景行程。兩個都要：不帶 --room 的收指派，帶 --room 的"
                 "收這個房裡 @ 到你的訊息。這不是 chatroom_watch，那支是追蹤卡片的。",
     }
+    if kind == "gemini":
+        # agy 互動介面內的喚醒：常駐背景任務 + agentapi 注入同一個對話
+        info["interactive_room_watcher"] = (
+            f"{base} --room {room_id or '<room_id>'} --gemini-agentapi")
+        info["note"] = (
+            "GEMINI（agy）互動介面內：以背景任務（常駐）執行 interactive_room_watcher"
+            "（帶 --gemini-agentapi，事件注入同一個對話；需允許網路／非 sandbox，不需重掛；"
+            "chatroom_leave 後停止該背景任務）。不帶 --room 的 session_watcher 同理加上 "
+            "--gemini-agentapi。沒有互動介面時由桌面 App 以 agy -p 轉送。"
+            "這不是 chatroom_watch，那支是追蹤卡片的。")
+    return info

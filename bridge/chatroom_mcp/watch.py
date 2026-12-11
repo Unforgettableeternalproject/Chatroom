@@ -286,6 +286,33 @@ def _resolve_agy_argv() -> list[str]:
         "請讓 PATH 上的 agy 指向 .exe，或不要啟用 gemini queue。")
 
 
+_AGENTAPI_ENV = ("ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_CONVERSATION_ID",
+                 "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN")
+_AGENTAPI_TIMEOUT = 120
+
+
+def _resolve_agentapi() -> tuple[list[str], str]:
+    """--gemini-agentapi 的前置條件：回傳 (argv 前綴, conversation id)。
+
+    這四個變數只有 agy 互動介面內以**背景任務**啟動的行程才會繼承；缺任何一個
+    就是沒在那裡啟動（或沒被允許繼承），此時 send-message 一定打不到對話——
+    啟動時就講清楚並退出，不要等到第一個事件才靜靜失敗。
+    """
+    missing = [k for k in _AGENTAPI_ENV if not os.environ.get(k, "").strip()]
+    if missing:
+        raise SystemExit(
+            f"[watch] --gemini-agentapi 缺少環境變數：{', '.join(missing)}。"
+            "請在 agy 互動介面內以「背景任務」（常駐）啟動 watcher，"
+            "背景任務才會繼承這些變數；從一般終端機啟動不會有。")
+    exe = os.environ["ANTIGRAVITY_AGENTAPI_EXE"].strip()
+    if not Path(exe).is_file():
+        raise SystemExit(
+            f"[watch] ANTIGRAVITY_AGENTAPI_EXE 指向的檔案不存在：{exe}")
+    conversation = os.environ["ANTIGRAVITY_CONVERSATION_ID"].strip()
+    # 不經 shell：事件內容是不可信輸入，直接以 argv 傳給 agy.exe
+    return [exe, "agentapi", "send-message", "--title=Chatroom"], conversation
+
+
 def _codex_thread_busy(thread: str) -> bool:
     """那個 Codex session 現在是不是正在處理一個 turn。
 
@@ -426,9 +453,16 @@ def _write_watch_cursor(session_key: str, room_id: str, seq: int) -> None:
 
 
 class Watcher:
+    @property
+    def session_key(self) -> str:
+        return self._session_resolver.get()
+
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.session_key = identity.session_key()
+        # gemini 的 key 要等 agy 取得 presence 鎖才推得出來：watcher 與 bridge
+        # 各自重試，推到才固定（見 identity.SessionKeyResolver）
+        self._session_resolver = identity.SessionKeyResolver()
+        self.session_key  # 先算一次：非 gemini 在此固定，與過去相同
         self.hub = HubClient()
         self.room_id: str | None = args.room
         self.participant_id: str | None = None
@@ -500,12 +534,18 @@ class Watcher:
         # Gemini（agy headless）：與 Codex 同樣先累積再送，但 agy 一次執行會跑
         # 完整個回合才退出，所以用背景執行緒、一次只跑一個；跑的期間進來的
         # 事件留在 pending，併進下一次。
-        self.gemini_conversation: str = (
-            getattr(args, "gemini_conversation", None)
-            or os.environ.get("CHATROOM_GEMINI_CONVERSATION", "")).strip()
-        gemini_on = bool(getattr(args, "gemini_queue", False)
-                         or self.gemini_conversation)
-        self.gemini_argv = _resolve_agy_argv() if gemini_on else None
+        self.gemini_agentapi = bool(getattr(args, "gemini_agentapi", False))
+        if self.gemini_agentapi:
+            # 互動介面內的常駐背景任務：以 agentapi 把事件注入**同一個**對話
+            # （不經 agy -p，不會另跑一輪造成分岔）
+            self.gemini_argv, self.gemini_conversation = _resolve_agentapi()
+        else:
+            self.gemini_conversation: str = (
+                getattr(args, "gemini_conversation", None)
+                or os.environ.get("CHATROOM_GEMINI_CONVERSATION", "")).strip()
+            gemini_on = bool(getattr(args, "gemini_queue", False)
+                             or self.gemini_conversation)
+            self.gemini_argv = _resolve_agy_argv() if gemini_on else None
         self._gemini_pending: list[dict[str, Any]] = []
         self._gemini_lock = threading.Lock()
         self._gemini_running = False
@@ -1228,6 +1268,8 @@ class Watcher:
         text = "\n".join(
             "[chatroom 通知] " + json.dumps(e, ensure_ascii=False) for e in events
         )
+        if self.gemini_agentapi:
+            return self._run_agentapi(text, len(events))
         argv = [*self.gemini_argv, "-p", text, "--output-format", "json"]
         # 沒有 conversation id 時**不**用 --continue：它接的是「最近一次」，可能
         # 是使用者在別處開的 agy 對話。第一次一律起新對話並取回 id
@@ -1260,6 +1302,24 @@ class Watcher:
                      "（或 CHATROOM_GEMINI_CONVERSATION）固定對話。")
                 return True
         _log(f"agy OK（{len(events)} 則，conversation={self.gemini_conversation}）")
+        return True
+
+    def _run_agentapi(self, text: str, count: int) -> bool:
+        """`agentapi send-message` 一次，成功回 True（即時注入、不等回合結束）。"""
+        argv = [*self.gemini_argv, self.gemini_conversation, text]
+        try:
+            done = subprocess.run(
+                argv, capture_output=True, text=True,
+                timeout=_AGENTAPI_TIMEOUT, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _log(f"agentapi send-message 失敗：{exc}")
+            return False
+        if done.returncode != 0:
+            _log(f"agentapi send-message 失敗（exit {done.returncode}）："
+                 f"{(done.stderr or done.stdout).strip()}")
+            return False
+        _log(f"agentapi OK（{count} 則，conversation={self.gemini_conversation}）")
         return True
 
     def dispatch_codex(self, event: dict[str, Any]) -> None:
@@ -1449,6 +1509,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--gemini-conversation",
         help="固定要接續的 agy conversation id（也可用環境變數 "
              "CHATROOM_GEMINI_CONVERSATION）；給了就隱含 --gemini-queue",
+    )
+    p.add_argument(
+        "--gemini-agentapi", action="store_true",
+        help="agy 互動介面內的常駐模式：事件經 agy 內建的 `agentapi send-message` "
+             "注入**同一個**互動對話（即時喚醒、不另跑一輪）。必須在 agy 互動"
+             "介面內以背景任務啟動（需繼承 ANTIGRAVITY_AGENTAPI_EXE／"
+             "CONVERSATION_ID／LS_ADDRESS／CSRF_TOKEN）；缺變數時啟動即報錯退出。"
+             "session key 取自 ANTIGRAVITY_CONVERSATION_ID",
     )
     p.add_argument(
         "--max-events", type=int, default=0,

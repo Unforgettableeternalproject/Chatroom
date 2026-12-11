@@ -6,7 +6,7 @@
 
 import os
 
-# 必須在 import chatroom_mcp.server 之前設定：模組載入時會決定 SESSION_KEY，
+# 必須在 import chatroom_mcp.server 之前設定：模組載入時會決定 session key，
 # 未設定時會在真實家目錄產生 session_key 檔
 os.environ.setdefault("CHATROOM_SESSION_KEY", "test-session")
 os.environ.setdefault("CHATROOM_AGENT_KIND", "claude")

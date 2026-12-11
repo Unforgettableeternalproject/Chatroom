@@ -695,3 +695,67 @@ def test_shipped_template_has_no_authors_machine_in_it():
     assert "@@WATCHER@@" in tmpl
     for bad in (r"C:\Users", "C:/Users/", "/home/"):
         assert bad not in tmpl, f"樣板裡有本機路徑：{bad}"
+
+
+# ---------- Gemini（agy）skill 安裝 ----------
+
+
+@pytest.fixture
+def gemini_skill_env(inst, tmp_path, monkeypatch):
+    """Gemini 樣板與落點都搬進 tmp，不碰真正的 ~/.gemini。"""
+    tmpl = tmp_path / "kit" / "skill" / "SKILL.gemini.md.tmpl"
+    tmpl.parent.mkdir(parents=True)
+    tmpl.write_text("掛法：\n@@WATCHER@@ --room <room_id> --gemini-agentapi\n",
+                    encoding="utf-8")
+    site = tmp_path / "site"
+    (site / "chatroom_mcp").mkdir(parents=True)
+    (site / "chatroom_mcp" / "watch.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(inst, "site_packages", lambda py: site)
+    target_dir = tmp_path / "home" / ".gemini" / "config" / "skills" / "chatroom"
+    return tmpl, target_dir
+
+
+def _install_gemini_skill(inst, tmpl, target_dir):
+    inst.setup_skill(Path("py"), "Novia", kind="gemini", tmpl=tmpl,
+                     skill_dir=target_dir, label="GEMINI（agy）")
+
+
+def test_gemini_skill_is_written_with_gemini_kind_and_no_placeholders(
+        inst, gemini_skill_env):
+    tmpl, target_dir = gemini_skill_env
+    _install_gemini_skill(inst, tmpl, target_dir)
+    text = (target_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert "@@" not in text
+    assert "--kind gemini" in text and "--label Novia" in text
+    assert "--kind claude" not in text and "--gemini-agentapi" in text
+
+
+def test_gemini_skill_is_idempotent_and_backs_up_changes(inst, gemini_skill_env):
+    tmpl, target_dir = gemini_skill_env
+    _install_gemini_skill(inst, tmpl, target_dir)
+    _install_gemini_skill(inst, tmpl, target_dir)
+    assert list(target_dir.glob("SKILL.md.bak-*")) == []
+    (target_dir / "SKILL.md").write_text("舊版\n", encoding="utf-8")
+    _install_gemini_skill(inst, tmpl, target_dir)
+    backups = list(target_dir.glob("SKILL.md.bak-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "舊版\n"
+
+
+def test_gemini_skill_aborts_on_unfilled_placeholder(inst, gemini_skill_env):
+    tmpl, target_dir = gemini_skill_env
+    tmpl.write_text("@@WATCHER@@ @@UNKNOWN@@\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        _install_gemini_skill(inst, tmpl, target_dir)
+    assert not (target_dir / "SKILL.md").exists()
+
+
+def test_shipped_gemini_template_is_clean():
+    """真實樣板：有佔位符、帶 agentapi、沒有本機路徑，也沒有 Claude 專屬的 Monitor。"""
+    text = (REPO / "install-kit" / "skill" / "SKILL.gemini.md.tmpl").read_text(
+        encoding="utf-8")
+    assert text.startswith("---") and "name: chatroom" in text
+    assert "@@WATCHER@@" in text and "--gemini-agentapi" in text
+    assert "Monitor(" not in text and "mcp__" not in text
+    for bad in (r"C:\Users", "C:/Users/", "/home/"):
+        assert bad not in text

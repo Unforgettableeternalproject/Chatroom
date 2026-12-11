@@ -169,6 +169,10 @@ python -m venv /tmp/hub-venv
   `~/.claude/skills/chatroom/SKILL.md`，裡面的路徑已經填成這台機器的，
   agent 加入房間時會自己載入並掛好。既有檔案會先備份成 `SKILL.md.bak-<時間>`。
 
+  `--targets` 含 `gemini` 時，另裝一份 Antigravity（agy）版技能到
+  `~/.gemini/config/skills/chatroom/SKILL.md`（`--gemini-skill-dir` 可改位置），教 agent
+  加入後以常駐背景任務掛 `--gemini-agentapi` watcher（路徑已填成這台的）。
+
   ⚠️ **不要用 `chatroom_watch` 做這件事。** 那支 MCP 工具是「追蹤任務板上的
   一張卡」（必填 `task_id`），跟背景通知無關，只是名字像——實測有 agent
   就是這樣掛錯的。任何 client 都能用 `chatroom_guide()` 取得正確指令，

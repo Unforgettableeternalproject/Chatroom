@@ -1,6 +1,6 @@
 """bridge 對外報的身分，必須是 Hub 認的那把 key。
 
-``SESSION_KEY`` 是進程啟動當下算出來的，但身分可以在那之後被改寫——用
+``_current_session_key()`` 是進程啟動當下算出來的，但身分可以在那之後被改寫——用
 ``assignment_id`` 加入時，Hub 以指派綁定的 key（例如 Codex thread id）為準，
 回傳 canonical session_key。從那一刻起「別人要指派給我時該用哪把 key」
 的答案就變了。
@@ -23,8 +23,8 @@ ROOM = "room-1"
 
 @pytest.fixture
 def bridge(tmp_path, monkeypatch):
-    """裝一個乾淨的 BridgeState，並固定 SESSION_KEY 便於對照。"""
-    monkeypatch.setattr(server, "SESSION_KEY", "claude-process-startup")
+    """裝一個乾淨的 BridgeState，並固定 _current_session_key 便於對照。"""
+    monkeypatch.setattr(server, "_current_session_key", lambda: "claude-process-startup")
     st = BridgeState(tmp_path / "state.json")
     server.configure(bridge_state=st)
     yield st

@@ -145,3 +145,33 @@ def test_card_watch_tool_disowns_the_name_collision():
     doc = srv.chatroom_watch.__doc__ or ""
     assert "不是" in doc and "watcher" in doc
     assert "chatroom_guide" in doc, "要指出正確的去處，光說『不是』沒有用"
+
+
+def test_watcher_setup_for_gemini_adds_agentapi_command(monkeypatch):
+    """Gemini 互動介面內的喚醒要帶 --gemini-agentapi；其他 kind 沒有這個欄位。"""
+    from chatroom_mcp.guide import watcher_setup
+    monkeypatch.setenv("CHATROOM_AGENT_KIND", "gemini")
+    info = watcher_setup("r-7")
+    assert "--kind gemini" in info["interactive_room_watcher"]
+    assert info["interactive_room_watcher"].endswith("--room r-7 --gemini-agentapi")
+    assert "--gemini-agentapi" not in info["room_watcher"]
+    monkeypatch.setenv("CHATROOM_AGENT_KIND", "claude")
+    assert "interactive_room_watcher" not in watcher_setup("r-7")
+
+
+def test_join_carries_a_watch_hint_for_the_callers_kind(fake_hub, monkeypatch):
+    """join 回傳依 kind 給出加入後要掛的 watcher 指令。"""
+    room = "room-hint"
+    fake_hub.json(
+        "POST", f"/api/rooms/{room}/join",
+        {"participant_id": "pid-1", "display_name": "Aster", "rejoined": False},
+    )
+    monkeypatch.setenv("CHATROOM_AGENT_KIND", "gemini")
+    hint = srv.chatroom_join(room)["watch_hint"]
+    assert hint["kind"] == "gemini"
+    assert f"--room {room} --gemini-agentapi" in hint["command"]
+    assert "chatroom_watch" in hint["note"]
+    monkeypatch.setenv("CHATROOM_AGENT_KIND", "claude")
+    hint = srv.chatroom_join(room)["watch_hint"]
+    assert hint["kind"] == "claude"
+    assert f"--room {room}" in hint["command"] and "--gemini-agentapi" not in hint["command"]

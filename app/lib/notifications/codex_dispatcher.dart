@@ -139,13 +139,13 @@ class CodexDispatcher {
     Future<List<Assignment>> Function(String sessionKey)? fetchGeminiAssignments,
     Map<String, DateTime> Function()? geminiConversationsResolver,
     AgyResolution Function()? agyResolver,
-    bool Function(String conversationId)? geminiBusyResolver,
     Future<bool> Function(List<String> argv)? runAgy,
+    bool Function(String conversationId)? geminiPresenceHeld,
     String? geminiRoot,
   }) : _now = now ?? DateTime.now,
        _fetchGeminiAssignments = fetchGeminiAssignments,
-       _geminiBusyResolver = geminiBusyResolver,
        _runAgy = runAgy,
+       _geminiPresenceHeld = geminiPresenceHeld,
        _geminiConversationsResolver = geminiConversationsResolver,
        _agyResolver = agyResolver ?? resolveAgyArgv,
        _geminiRoot = geminiRoot ??
@@ -179,13 +179,23 @@ class CodexDispatcher {
   final Set<String> _desktopNoted = {};
   late final GeminiQueue _gemini = GeminiQueue(
     argvProvider: () => _geminiArgv,
-    isBusy: _geminiBusyResolver ??
-        (id) => isGeminiConversationRunning(_geminiRoot, id),
     runProcess: _runAgy,
     now: _now,
   );
-  final bool Function(String)? _geminiBusyResolver;
   final Future<bool> Function(List<String> argv)? _runAgy;
+  final bool Function(String conversationId)? _geminiPresenceHeld;
+
+  /// 這段 Gemini 對話的互動介面現在開著嗎。
+  ///
+  /// 互動介面開著時 presence lock 一直被持有，它由自己的 `watch.py --once`
+  /// 背景任務喚醒（同一個對話內、使用者看得到）；App 再以 `agy -p` 注入會在
+  /// 背景另跑一輪、使用者看不到，造成對話分岔。lock 被 **App 自己的
+  /// `agy -p` 子行程** 持有時不算互動介面開著。
+  bool _geminiInteractiveOpen(String id) {
+    if (_gemini.isRunning(id)) return false;
+    return (_geminiPresenceHeld ??
+        (c) => isGeminiPresenceHeld(_geminiRoot, c))(id);
+  }
 
   /// 等 Gemini 佇列裡進行中的 agy 跑完（測試用）。
   @visibleForTesting
@@ -982,6 +992,8 @@ class CodexDispatcher {
         // Desktop App 的對話不在其內，不代送
         final id = _geminiIdOf(session.sessionKey);
         if (id == null || !localG.contains(id)) continue;
+        // 互動介面開著：agent 自己在用工具、會自然更新，不代送
+        if (_geminiInteractiveOpen(id)) continue;
         thread = id;
       } else {
         continue;
@@ -1165,6 +1177,11 @@ class CodexDispatcher {
 
   Future<bool> _queue(String thread, String text) async {
     if (_isGemini(thread)) {
+      if (_geminiInteractiveOpen(_bare(thread))) {
+        // 丟棄即可：該介面的 --once watcher 會從 Hub 游標取得，不需 App 排隊
+        _log.fine('Gemini 對話 ${_bare(thread)} 的互動介面開著，由其 watcher 喚醒，不以 agy -p 注入');
+        return true;
+      }
       // 入列即算送達：agy -p 跑完整個回合才退出，不能在這裡等
       if (_geminiArgv == null) {
         _log.warning('找不到 agy，略過 Gemini 轉送');

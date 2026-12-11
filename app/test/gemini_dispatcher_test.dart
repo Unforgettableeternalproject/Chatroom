@@ -117,6 +117,25 @@ void main() {
     });
   });
 
+  group('agyRunSucceeded（exit 0 還要看 JSON）', () {
+    test('status=SUCCESS 且 error 空＝成功', () {
+      expect(agyRunSucceeded(0, '{"status":"SUCCESS","error":""}'), isTrue);
+      expect(agyRunSucceeded(0, '{"status":"SUCCESS"}'), isTrue);
+    });
+    test('status 非 SUCCESS 視為失敗', () {
+      expect(agyRunSucceeded(0, '{"status":"ERROR"}'), isFalse);
+      expect(agyRunSucceeded(0, '{"status":"FAILED","error":"x"}'), isFalse);
+    });
+    test('error 非空視為失敗', () {
+      expect(agyRunSucceeded(0, '{"status":"SUCCESS","error":"boom"}'), isFalse);
+    });
+    test('exit 非 0 一律失敗；輸出不是 JSON 時以 exit code 為準', () {
+      expect(agyRunSucceeded(1, '{"status":"SUCCESS"}'), isFalse);
+      expect(agyRunSucceeded(0, ''), isTrue);
+      expect(agyRunSucceeded(0, 'not json'), isTrue);
+    });
+  });
+
   group('GeminiQueue', () {
     test('argv 形狀、併批、一次只跑一個', () async {
       final runs = <List<String>>[];
@@ -199,35 +218,43 @@ void main() {
     });
 
     test('待送上限 200，丟最舊的', () async {
+      final gate = Completer<bool>();
       final q = GeminiQueue(
         argvProvider: () => ['agy'],
-        isBusy: (_) => true, // 不讓它跑，純看佇列
-        runProcess: (argv) async => true,
+        runProcess: (argv) => gate.future, // 卡住第一次執行，純看佇列
       );
-      for (var i = 0; i < 205; i++) {
+      for (var i = 0; i < 206; i++) {
         q.enqueue(convA, 'm$i');
       }
+      // m0 已被取走執行，其餘 205 則待送，超過上限丟最舊
       expect(q.pendingFor(convA), 200);
+      gate.complete(true);
+      await q.settle();
     });
 
-    test('對話有 agy 行程在跑（lock 被持有）就不重入', () async {
-      var busy = true;
-      var calls = 0;
+    test('同對話前一個 App 子行程未結束：第二批排隊，結束後才送；不同對話平行', () async {
+      final gateA = Completer<bool>();
+      final runs = <String>[];
       final q = GeminiQueue(
         argvProvider: () => ['agy'],
-        isBusy: (_) => busy,
-        runProcess: (argv) async {
-          calls++;
-          return true;
+        runProcess: (argv) {
+          final conv = argv[argv.indexOf('--conversation') + 1];
+          runs.add('$conv:${argv[argv.indexOf('-p') + 1]}');
+          return conv == convA && runs.length == 1
+              ? gateA.future
+              : Future.value(true);
         },
       );
-      q.enqueue(convA, 'x');
+      q.enqueue(convA, 'a1');
+      q.enqueue(convA, 'a2'); // 前一個還在跑：排隊
+      q.enqueue(convB, 'b1'); // 不同對話：立刻平行
+      await Future<void>.delayed(Duration.zero);
+      expect(runs, ['$convA:a1', '$convB:b1']);
+      expect(q.pendingFor(convA), 1);
+      gateA.complete(true);
       await q.settle();
-      expect(calls, 0);
-      busy = false;
-      q.kick();
-      await q.settle();
-      expect(calls, 1);
+      expect(runs, ['$convA:a1', '$convB:b1', '$convA:a2']);
+      expect(q.pendingFor(convA), 0);
     });
   });
 
@@ -244,6 +271,8 @@ void main() {
       Map<String, List<Assignment>> assignments = const {},
       List<(String, String)>? hb,
       Timer Function(Duration, void Function())? schedule,
+      bool Function(String)? presenceHeld,
+      Future<bool> Function(List<String>)? runAgy,
     }) {
       final d = CodexDispatcher(
         (_) async => const RoomMembers(
@@ -260,15 +289,16 @@ void main() {
         activeThreadResolver: () => const {},
         geminiConversationsResolver: () => convs,
         agyResolver: () => agy,
-        geminiBusyResolver: (_) => false,
         geminiRoot: root.path,
         scheduleTimer: schedule,
         heartbeat: hb == null ? null : (r, p) async => hb.add((r, p)),
         now: () => now,
-        runAgy: (argv) async {
-          agyRuns.add(argv);
-          return true;
-        },
+        geminiPresenceHeld: presenceHeld,
+        runAgy: runAgy ??
+            (argv) async {
+              agyRuns.add(argv);
+              return true;
+            },
       );
       d.enabled = true;
       return d;
@@ -303,6 +333,71 @@ void main() {
       expect(p['target_session_id'], convA);
       expect(p['latest']['content'], 'hi 1');
     });
+
+    test('presence lock 被非 App 行程持有（互動介面開著）：不注入 agy -p、不代送 heartbeat', () async {
+      final hb = <(String, String)>[];
+      final d = make(hb: hb, presenceHeld: (id) => id == convA);
+      await d.handle(batch([chat(1)]));
+      await d.pollAssignments();
+      await d.settleGemini();
+      expect(agyRuns, isEmpty);
+      expect(hb, isEmpty);
+    });
+
+    test('presence lock 未被持有：照常以 agy -p 注入並代送 heartbeat', () async {
+      final hb = <(String, String)>[];
+      final d = make(hb: hb, presenceHeld: (_) => false);
+      await d.handle(batch([chat(1)]));
+      await d.pollAssignments();
+      await d.settleGemini();
+      expect(agyRuns, hasLength(1));
+      expect(hb, [('r1', 'p-g')]);
+    });
+
+    test('lock 由 App 自己的 agy -p 子行程持有：不誤判成互動介面，後續訊息照常排隊', () async {
+      final gates = <Completer<bool>>[];
+      var held = false;
+      final d = make(
+        presenceHeld: (_) => held,
+        runAgy: (argv) {
+          agyRuns.add(argv);
+          final c = Completer<bool>();
+          gates.add(c);
+          return c.future;
+        },
+      );
+      await d.handle(batch([chat(1)]));
+      expect(agyRuns, hasLength(1)); // 子行程已起，之後 lock 被它自己持有
+      held = true;
+      await d.handle(batch([chat(2)]));
+      gates.first.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(agyRuns, hasLength(2)); // 第二則沒被丟棄，併進下一次
+      gates.last.complete(true);
+      await d.settleGemini();
+    });
+
+    test('真實 presence lock（Windows）被另一個 handle 持有：不注入', () async {
+      final dir = Directory(
+          '${root.path}${Platform.pathSeparator}antigravity-cli${Platform.pathSeparator}presence')
+        ..createSync(recursive: true);
+      final lockFile = File('${dir.path}${Platform.pathSeparator}$convA.lock')
+        ..writeAsBytesSync([0]);
+      final held = lockFile.openSync(mode: FileMode.append)
+        ..lockSync(FileLock.exclusive);
+      try {
+        expect(isGeminiPresenceHeld(root.path, convA), isTrue);
+        final d = make();
+        await d.handle(batch([chat(1)]));
+        await d.settleGemini();
+        expect(agyRuns, isEmpty);
+      } finally {
+        held.unlockSync();
+        held.closeSync();
+      }
+      expect(isGeminiPresenceHeld(root.path, convA), isFalse);
+    }, skip: win ? false : '只在 Windows 驗證 presence lock');
 
     test('Gemini 自己 @ 自己不會喚醒自己', () async {
       final d = make();
