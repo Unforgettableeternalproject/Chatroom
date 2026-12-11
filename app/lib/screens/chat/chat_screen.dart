@@ -25,11 +25,14 @@ import '../../models/agent_run.dart';
 import '../../models/message.dart';
 import '../../models/run_message_target.dart';
 import '../../models/reaction.dart';
+import '../../state/proxy_questions.dart';
 import '../../state/reaction_actions.dart';
+import '../../state/room_questions_all_provider.dart';
 import '../../api/attachments_api.dart';
 import '../../api/messages_api.dart';
 import '../../api/rooms_api.dart';
 import '../../models/participant.dart';
+import '../../models/question.dart';
 import '../../state/app_providers.dart';
 import '../../state/board_providers.dart';
 import '../board/board_attach_dialog.dart';
@@ -1342,7 +1345,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ),
           ),
           if (myId != null)
-            _PendingQuestions(roomId: roomId, participantId: myId),
+            PendingQuestions(roomId: roomId, participantId: myId),
           MessageComposer(
             // 這個房間上次沒說完的話。**只在 State 建立時讀一次**——
             // `ValueKey(roomId)` 保證換房就是新的一顆 State，所以「讀一次」
@@ -3090,25 +3093,40 @@ class _MemberTile extends StatelessWidget {
 /// 位置刻意在輸入框正上方而不是訊息流裡：問題是待辦不是對話，混進時間軸會被
 /// 後續訊息推走看不見——而「人沒看到」正是 agent 轉回自己 session 重複發問的
 /// 起點，也就是這整個機制要消除的東西。
-class _PendingQuestions extends ConsumerStatefulWidget {
-  const _PendingQuestions({required this.roomId, required this.participantId});
+class PendingQuestions extends ConsumerStatefulWidget {
+  const PendingQuestions({
+    super.key,
+    required this.roomId,
+    required this.participantId,
+  });
 
   final String roomId;
   final String participantId;
 
   @override
-  ConsumerState<_PendingQuestions> createState() => _PendingQuestionsState();
+  ConsumerState<PendingQuestions> createState() => PendingQuestionsState();
 }
 
-class _PendingQuestionsState extends ConsumerState<_PendingQuestions> {
+class PendingQuestionsState extends ConsumerState<PendingQuestions> {
   /// 暫時收合。**不持久化**——它是「我現在想先看聊天」，不是一個偏好；
   /// 而未答的問題一直存在，下次進房該重新看到。
   bool _collapsed = false;
 
-  Future<void> _respond(String id, String kind, String answer,
-      [List<String> selected = const [],
-      List<String> attachmentIds = const [],
-      String extra = '']) async {
+  /// 每題一把 key：「聚焦」要找到那張卡，也讓代答卡與本人卡增減時
+  /// 各自的輸入狀態不會錯位到別題。
+  final _cardKeys = <String, GlobalKey>{};
+
+  Future<void> _respond(
+    String id,
+    String kind,
+    String answer, [
+    List<String> selected = const [],
+    List<String> attachmentIds = const [],
+    String extra = '',
+  ]) async {
+    final isProxy =
+        ref.read(proxyQuestionsProvider)[widget.roomId]?.containsKey(id) ??
+        false;
     try {
       await ref
           .read(questionsApiProvider)
@@ -3121,11 +3139,22 @@ class _PendingQuestionsState extends ConsumerState<_PendingQuestions> {
             attachmentIds: attachmentIds,
             participantId: widget.participantId,
           );
+      // 代答成功：卡片收掉（窗格那邊的列表由 questions_changed 重抓）
+      if (isProxy) {
+        ref.read(proxyQuestionsProvider.notifier).remove(widget.roomId, id);
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(
-              content: Text(AppLocalizations.of(context).chatAnswerFailed(e.message))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(context).chatAnswerFailed(e.message),
+          ),
+        ),
+      );
+    } finally {
+      // 失敗（例如 409 已被別人答掉）也要重抓：代答卡要跟著列表消失
+      if (isProxy) ref.invalidate(roomAllQuestionsProvider(widget.roomId));
     }
   }
 
@@ -3140,37 +3169,131 @@ class _PendingQuestionsState extends ConsumerState<_PendingQuestions> {
       final path = f.path;
       if (path == null) continue;
       try {
-        out.add(await api.uploadPath(
-          widget.roomId,
-          participantId: widget.participantId,
-          path: path,
-          filename: f.name,
-        ));
+        out.add(
+          await api.uploadPath(
+            widget.roomId,
+            participantId: widget.participantId,
+            path: path,
+            filename: f.name,
+          ),
+        );
       } on ApiException catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                  content: Text(AppLocalizations.of(context)
-                      .chatUploadFailedNamed(f.name, e.message))));
+            SnackBar(
+              content: Text(
+                AppLocalizations.of(context)
+                    .chatUploadFailedNamed(f.name, e.message),
+              ),
+            ),
+          );
         }
       }
     }
     return out;
   }
 
+  Widget _card(
+    Question q,
+    Set<String> onRunAskers, {
+    required bool isProxy,
+    String? targetName,
+  }) {
+    final l10n = AppLocalizations.of(context);
+    String? banner;
+    if (isProxy) {
+      final target = (targetName?.isNotEmpty ?? false)
+          ? targetName
+          : (q.targetName ?? _memberName(q.targetId));
+      banner = target == null
+          ? l10n.qAskerToTarget(q.askerName ?? '?', l10n.qTargetAnyone)
+          : l10n.qProxyCardBanner(target);
+    }
+    return QuestionCard(
+      key: _cardKeys.putIfAbsent(q.id, GlobalKey.new),
+      question: q,
+      showAsker: !isProxy,
+      banner: banner,
+      onClose: isProxy
+          ? () => ref
+                .read(proxyQuestionsProvider.notifier)
+                .remove(widget.roomId, q.id)
+          : null,
+      onAnswer: (kind, answer, selected, files, extra) =>
+          _respond(q.id, kind, answer, selected, files, extra),
+      onSkip: () => _respond(q.id, 'skip', ''),
+      askerOnRun: q.askerName != null && onRunAskers.contains(q.askerName),
+      onPickFiles: _pickAnswerFiles,
+    );
+  }
+
+  String? _memberName(String? id) {
+    if (id == null) return null;
+    final members =
+        ref.read(roomDetailProvider(widget.roomId)).value?.participants ??
+        const <Participant>[];
+    for (final p in members) {
+      if (p.id == id) return p.displayName;
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    final questions =
+    final own =
         ref.watch(roomQuestionsProvider(widget.roomId)).value ?? const [];
+    final ownIds = {for (final q in own) q.id};
+    final proxied =
+        ref.watch(proxyQuestionsProvider)[widget.roomId] ??
+        const <String, ProxyEntry>{};
+    // 代答題以最新的列表為準：已被答掉／過期／取消就不再顯示並移除。
+    // 列表還沒回來時先用點選當下的那份
+    final latest = proxied.isEmpty
+        ? null
+        : ref.watch(roomAllQuestionsProvider(widget.roomId)).value;
+    if (proxied.isNotEmpty) {
+      ref.listen(roomAllQuestionsProvider(widget.roomId), (_, next) {
+        final list = next.value;
+        if (list == null) return;
+        final byId = {for (final q in list) q.id: q};
+        for (final id in proxied.keys) {
+          if (!(byId[id]?.isPending ?? false)) {
+            ref.read(proxyQuestionsProvider.notifier).remove(widget.roomId, id);
+          }
+        }
+      });
+    }
+    final latestById = {for (final q in latest ?? const <Question>[]) q.id: q};
+    final proxyList = <Question>[
+      for (final e in proxied.entries)
+        // 本人的題目已經有自己的那張卡，不能重複出現
+        if (!ownIds.contains(e.key) &&
+            (latest == null || (latestById[e.key]?.isPending ?? false)))
+          latestById[e.key] ?? e.value.question,
+    ];
+    final questions = [...own, ...proxyList];
+    ref.listen(questionFocusProvider, (_, req) {
+      if (req == null || req.roomId != widget.roomId) return;
+      if (_collapsed) setState(() => _collapsed = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _cardKeys[req.questionId]?.currentContext;
+        if (ctx != null && ctx.mounted) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: const Duration(milliseconds: 200),
+          );
+        }
+      });
+    });
     if (questions.isEmpty) return const SizedBox.shrink();
     // 問題本身只帶 asker_name，所以「它是不是派工跑出來的臨時 agent」要回
     // 房內成員去查（名字在 active 成員裡是唯一的）。查不到就當一般成員——
     // 已離開的提問者不該讓卡片改口
     final onRunAskers = {
-      for (final p in ref.watch(roomDetailProvider(widget.roomId)).value
-              ?.participants ??
-          const <Participant>[])
+      for (final p
+          in ref.watch(roomDetailProvider(widget.roomId)).value?.participants ??
+              const <Participant>[])
         if (p.isActive && p.isOnRun) p.displayName,
     };
 
@@ -3190,14 +3313,17 @@ class _PendingQuestionsState extends ConsumerState<_PendingQuestions> {
               child: Row(
                 children: [
                   MonoLabel(
-                    AppLocalizations.of(context).chatPendingQuestions(questions.length),
+                    AppLocalizations.of(context)
+                        .chatPendingQuestions(questions.length),
                     size: 9,
                     color: UepColors.gold,
                     letterSpacing: 1.6,
                   ),
                   const Spacer(),
                   MonoLabel(
-                    _collapsed ? AppLocalizations.of(context).commonExpand : AppLocalizations.of(context).commonCollapse,
+                    _collapsed
+                        ? AppLocalizations.of(context).commonExpand
+                        : AppLocalizations.of(context).commonCollapse,
                     size: 8.5,
                     color: s.inkMute,
                     letterSpacing: 1.4,
@@ -3224,21 +3350,21 @@ class _PendingQuestionsState extends ConsumerState<_PendingQuestions> {
                   420.0,
                 ),
               ),
-              child: ListView(
-                shrinkWrap: true,
+              // Column 而不是 ListView：卡片都要建出來，「聚焦」才找得到那張
+              // （題目少，不需要惰性建立）
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.only(bottom: 4),
-                children: [
-                  for (final q in questions)
-                    QuestionCard(
-                      question: q,
-                      onAnswer: (kind, answer, selected, files, extra) =>
-                          _respond(q.id, kind, answer, selected, files, extra),
-                      onSkip: () => _respond(q.id, 'skip', ''),
-                      askerOnRun: q.askerName != null &&
-                          onRunAskers.contains(q.askerName),
-                      onPickFiles: _pickAnswerFiles,
-                    ),
-                ],
+                child: Column(
+                  children: [
+                    for (final q in questions)
+                      _card(
+                        q,
+                        onRunAskers,
+                        isProxy: !ownIds.contains(q.id),
+                        targetName: proxied[q.id]?.targetName,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

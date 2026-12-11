@@ -32,6 +32,8 @@ class QuestionCard extends ConsumerStatefulWidget {
     this.onPickFiles,
     this.askerOnRun = false,
     this.showAsker = true,
+    this.banner,
+    this.onClose,
   });
 
   final Question question;
@@ -59,6 +61,12 @@ class QuestionCard extends ConsumerStatefulWidget {
   /// 顯示「某某在問你」那一行。問題窗格裡的題目不一定是問我的，
   /// 發問者與對象由列本身標示，這行要關掉。
   final bool showAsker;
+
+  /// 卡片頂端的標示列文字（代答時寫「代答：問 X 的題目」）。null＝不顯示。
+  final String? banner;
+
+  /// 收起卡片、不作答。null＝沒有關閉鈕；有 [banner] 時鈕放在標示列右側。
+  final VoidCallback? onClose;
 
   @override
   ConsumerState<QuestionCard> createState() => _QuestionCardState();
@@ -186,6 +194,29 @@ class _QuestionCardState extends ConsumerState<QuestionCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (widget.banner != null) ...[
+            Row(children: [
+              Icon(Icons.swap_horiz, size: 15, color: UepColors.gold),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  widget.banner!,
+                  style: UepText.mono(
+                      size: 10.5, color: UepColors.gold, letterSpacing: 1.4),
+                ),
+              ),
+              if (widget.onClose != null)
+                IconButton(
+                  onPressed: _busy ? null : widget.onClose,
+                  icon: Icon(Icons.close, size: 14, color: s.inkMute),
+                  tooltip: l10n.qProxyCardDismiss,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(),
+                  padding: const EdgeInsets.all(4),
+                ),
+            ]),
+            const SizedBox(height: 10),
+          ],
           if (widget.showAsker) ...[
             Row(children: [
               Icon(Icons.help_outline, size: 15, color: s.inkSoft),

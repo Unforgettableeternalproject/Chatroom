@@ -9581,6 +9581,27 @@
       }
     }
   },
+  "qProxyConfirmBody": "這不是問你的問題，確定要代為回答嗎？",
+  "@qProxyConfirmBody": {
+    "description": "非對象點進行中題目時的確認內文"
+  },
+  "qProxyConfirmAction": "代答",
+  "@qProxyConfirmAction": {
+    "description": "確認代答按鈕"
+  },
+  "qProxyCardBanner": "代答：問 {name} 的題目",
+  "@qProxyCardBanner": {
+    "description": "代答卡片標示：問誰的題目",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "qProxyCardDismiss": "收起",
+  "@qProxyCardDismiss": {
+    "description": "收起代答卡片（不作答）的提示"
+  },
   "qProxyAnsweredBy": "代答：{name}",
   "@qProxyAnsweredBy": {
     "description": "代答者",
