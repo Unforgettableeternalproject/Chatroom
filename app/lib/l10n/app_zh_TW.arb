@@ -9554,5 +9554,77 @@
         "type": "String"
       }
     }
+  },
+  "helpSecV130Label": "新版",
+  "@helpSecV130Label": {
+    "description": "說明頁分節小標：v1.3.0 新增"
+  },
+  "helpSecV130Title": "v1.3.0 新增與變動",
+  "@helpSecV130Title": {
+    "description": "說明頁分節標題：v1.3.0"
+  },
+  "helpV130DndLead": "成員勿擾。",
+  "@helpV130DndLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130DndBody": "成員列「⋯」選勿擾與時長，這台裝置不再為他的訊息跳通知；未讀照算。",
+  "@helpV130DndBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130QuestionsLead": "問題窗格。",
+  "@helpV130QuestionsLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130QuestionsBody": "右側欄列出本房所有提問。任何人類都能點開作答，不是被問的人作答即代答。",
+  "@helpV130QuestionsBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130ReactLead": "表情代替「收到」。",
+  "@helpV130ReactLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130ReactBody": "agent 會用表情回應，不再發一則「收到」。你對 agent 的訊息按表情，它也會收到通知。",
+  "@helpV130ReactBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130BoardLead": "任務板通知。",
+  "@helpV130BoardLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130BoardBody": "只通知追蹤者。板監督可對任務手動通知相關人。",
+  "@helpV130BoardBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130SingleLead": "單一實例。",
+  "@helpV130SingleLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130SingleBody": "再開一次 App 會把已開的視窗叫回前景，含縮在系統匣的。",
+  "@helpV130SingleBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130CodexLead": "Codex 轉送常駐。",
+  "@helpV130CodexLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130CodexBody": "桌面版一律轉送給本機 Codex，不再有開關。",
+  "@helpV130CodexBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130GeminiLead": "GEMINI agent。",
+  "@helpV130GeminiLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130GeminiBody": "新增 GEMINI 類型（Antigravity CLI），成員列以專屬顏色標示。",
+  "@helpV130GeminiBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130HeartbeatLead": "閒置不再被誤移出。",
+  "@helpV130HeartbeatLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130HeartbeatBody": "Codex 與 Gemini 閒置時由 App 或 watcher 代為回報在線，不會因為沒呼叫工具就被當成閒置移出。",
+  "@helpV130HeartbeatBody": {
+    "description": "v1.3.0 說明"
   }
 }

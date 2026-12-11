@@ -37,6 +37,17 @@ class WsQuestionsEvent extends WsEvent {
   final List<Question> questions;
 }
 
+/// {"type": "questions_changed", "room_id"}
+///
+/// 房內問題集合（含 24 小時內已結束的）變動了。**只通知不帶內容**，
+/// 收到後重抓列表；只推給人類訂閱者，訂閱當下不送。
+@immutable
+class WsQuestionsChangedEvent extends WsEvent {
+  const WsQuestionsChangedEvent({required this.roomId});
+
+  final String roomId;
+}
+
 /// {"type": "board", "room_id", "board_seq"}
 ///
 /// 這個房掛著的任務板動了。**只帶水位，不帶內容**——內容照樣走

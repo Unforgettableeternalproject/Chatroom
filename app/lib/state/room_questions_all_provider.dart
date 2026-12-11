@@ -8,13 +8,20 @@ import 'messages_providers.dart';
 
 /// 本房所有問題（含已結束的），給右側欄「問題」窗格用。
 ///
-/// 重抓時機：WS 推來的待答集合變了（`roomQuestionsProvider` 的 id 組合），
-/// 加上固定間隔——問題被別人答掉或過期時不一定推給我，間隔只是兜底。
+/// 重抓時機：Hub 的 `questions_changed` 事件，加上固定間隔兜底。
 final roomAllQuestionsProvider = FutureProvider.autoDispose
     .family<List<Question>, String>((ref, roomId) async {
+  // Hub 推 questions_changed（含別人答掉、過期、取消）就重抓；
+  // 我自己的待答集合變動也算一次（兜底，舊 Hub 沒有這個事件）
   ref.watch(roomQuestionsProvider(roomId).select(
       (v) => v.value?.map((q) => q.id).join(',') ?? ''));
-  final timer = Timer(const Duration(seconds: 45), ref.invalidateSelf);
+  final sub = ref
+      .watch(realtimeServiceProvider)
+      .questionsChanged
+      .where((id) => id == roomId)
+      .listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
+  final timer = Timer(const Duration(seconds: 90), ref.invalidateSelf);
   ref.onDispose(timer.cancel);
   final pid = ref.read(settingsRepoProvider).participantId(roomId);
   if (pid == null) return const [];
