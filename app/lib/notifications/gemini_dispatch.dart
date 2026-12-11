@@ -133,6 +133,43 @@ bool isGeminiDesktopConversation(String root, String id) {
   return File('$base.db').existsSync() || File('$base.pb').existsSync();
 }
 
+/// 這段對話的 presence lock 現在被某個行程持有嗎。
+///
+/// `<root>/<antigravity-cli>/presence/<id>.lock` 是空檔、行程結束後殘留，
+/// **檔案存在不代表活著**——要看 OS lock 有沒有被持有。用讀取探測
+/// （Windows 上讀被鎖範圍得到 ERROR_LOCK_VIOLATION=33），不取得 lock，
+/// App 絕不能反過來鎖住 agy 的檔。POSIX 只能用 shared lock 探測，
+/// **該路徑未實測**。
+///
+/// 持有者可能是使用者開著的互動介面，也可能是 App 自己的 `agy -p` 子行程；
+/// 區分由呼叫端負責（App 知道自己的子行程正在跑哪段對話）。
+bool isGeminiPresenceHeld(String root, String id) {
+  final f = File(
+      '$root${Platform.pathSeparator}antigravity-cli${Platform.pathSeparator}presence${Platform.pathSeparator}$id.lock');
+  RandomAccessFile? r;
+  try {
+    if (!f.existsSync()) return false;
+    r = f.openSync();
+  } on FileSystemException {
+    return false;
+  }
+  try {
+    if (Platform.isWindows) {
+      r.readSync(1);
+    } else {
+      r.lockSync(FileLock.shared);
+      r.unlockSync();
+    }
+    return false;
+  } on FileSystemException {
+    return true;
+  } finally {
+    try {
+      r.closeSync();
+    } catch (_) {}
+  }
+}
+
 /// `agy -p --output-format json` 的結果是否成功。
 ///
 /// exit 0 不代表成功：JSON 的 `status` 非 SUCCESS 或 `error` 非空都算失敗。
@@ -159,8 +196,9 @@ bool agyRunSucceeded(int exitCode, String stdout) {
 
 /// 每個 conversation 一條佇列、一次只跑一個 `agy -p`。
 ///
-/// 只防 App 自己對同一對話重入（以本佇列追蹤的子行程為準）；不看 agy 的
-/// presence lock——互動介面開著時 lock 一直被持有，但 `agy -p` 照樣注入得進去。
+/// 只防 App 自己對同一對話重入（以本佇列追蹤的子行程為準）。互動介面開著的
+/// 對話根本不會進到這裡（見 CodexDispatcher：由該介面自己的 `--once`
+/// watcher 負責喚醒，`agy -p` 的那一輪使用者看不到、會讓對話分岔）。
 ///
 /// `agy -p` 跑完整個回合才退出（watch.py 容許 1800 秒），所以**不可 await**：
 /// 呼叫端「入列」就算送達，執行、退避、上限都在這裡。規則比照 watch.py：

@@ -271,6 +271,8 @@ void main() {
       Map<String, List<Assignment>> assignments = const {},
       List<(String, String)>? hb,
       Timer Function(Duration, void Function())? schedule,
+      bool Function(String)? presenceHeld,
+      Future<bool> Function(List<String>)? runAgy,
     }) {
       final d = CodexDispatcher(
         (_) async => const RoomMembers(
@@ -291,10 +293,12 @@ void main() {
         scheduleTimer: schedule,
         heartbeat: hb == null ? null : (r, p) async => hb.add((r, p)),
         now: () => now,
-        runAgy: (argv) async {
-          agyRuns.add(argv);
-          return true;
-        },
+        geminiPresenceHeld: presenceHeld,
+        runAgy: runAgy ??
+            (argv) async {
+              agyRuns.add(argv);
+              return true;
+            },
       );
       d.enabled = true;
       return d;
@@ -330,7 +334,51 @@ void main() {
       expect(p['latest']['content'], 'hi 1');
     });
 
-    test('對話的 presence lock 被持有（互動介面開著）時仍會啟動 agy -p', () async {
+    test('presence lock 被非 App 行程持有（互動介面開著）：不注入 agy -p、不代送 heartbeat', () async {
+      final hb = <(String, String)>[];
+      final d = make(hb: hb, presenceHeld: (id) => id == convA);
+      await d.handle(batch([chat(1)]));
+      await d.pollAssignments();
+      await d.settleGemini();
+      expect(agyRuns, isEmpty);
+      expect(hb, isEmpty);
+    });
+
+    test('presence lock 未被持有：照常以 agy -p 注入並代送 heartbeat', () async {
+      final hb = <(String, String)>[];
+      final d = make(hb: hb, presenceHeld: (_) => false);
+      await d.handle(batch([chat(1)]));
+      await d.pollAssignments();
+      await d.settleGemini();
+      expect(agyRuns, hasLength(1));
+      expect(hb, [('r1', 'p-g')]);
+    });
+
+    test('lock 由 App 自己的 agy -p 子行程持有：不誤判成互動介面，後續訊息照常排隊', () async {
+      final gates = <Completer<bool>>[];
+      var held = false;
+      final d = make(
+        presenceHeld: (_) => held,
+        runAgy: (argv) {
+          agyRuns.add(argv);
+          final c = Completer<bool>();
+          gates.add(c);
+          return c.future;
+        },
+      );
+      await d.handle(batch([chat(1)]));
+      expect(agyRuns, hasLength(1)); // 子行程已起，之後 lock 被它自己持有
+      held = true;
+      await d.handle(batch([chat(2)]));
+      gates.first.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(agyRuns, hasLength(2)); // 第二則沒被丟棄，併進下一次
+      gates.last.complete(true);
+      await d.settleGemini();
+    });
+
+    test('真實 presence lock（Windows）被另一個 handle 持有：不注入', () async {
       final dir = Directory(
           '${root.path}${Platform.pathSeparator}antigravity-cli${Platform.pathSeparator}presence')
         ..createSync(recursive: true);
@@ -339,14 +387,16 @@ void main() {
       final held = lockFile.openSync(mode: FileMode.append)
         ..lockSync(FileLock.exclusive);
       try {
+        expect(isGeminiPresenceHeld(root.path, convA), isTrue);
         final d = make();
         await d.handle(batch([chat(1)]));
         await d.settleGemini();
-        expect(agyRuns, hasLength(1));
+        expect(agyRuns, isEmpty);
       } finally {
         held.unlockSync();
         held.closeSync();
       }
+      expect(isGeminiPresenceHeld(root.path, convA), isFalse);
     }, skip: win ? false : '只在 Windows 驗證 presence lock');
 
     test('Gemini 自己 @ 自己不會喚醒自己', () async {
