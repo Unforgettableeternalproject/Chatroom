@@ -200,9 +200,15 @@ def translate_status(status: int, detail: Any, hub_url: str) -> HubError:
                 "要回來需要管理員重新指派一次。",
                 status=status, detail=detail, departure="kicked",
             )
+        if code == "not_board_supervisor":
+            return HubError(
+                "只有這塊板的 Supervisor（房內被指定的）或板 owner 能對任務發"
+                "手動通知。你不是的話，請房裡的 Supervisor 或人類來發。",
+                status=status, detail=detail,
+            )
         if code == "not_your_question":
             return HubError(
-                "這個問題不是問你的——只有被指名的人能回答。"
+                "這個問題不是問你的——只有被指名的人或房內的人類（代答）能回答。"
                 "用 chatroom_questions 看房內還有哪些問題是問你的。",
                 status=status, detail=detail,
             )

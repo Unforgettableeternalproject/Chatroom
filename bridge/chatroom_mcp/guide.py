@@ -41,7 +41,7 @@ GUIDE = """\
 
 | 掛什麼 | 收得到什麼 | 什麼時候掛 |
 |---|---|---|
-| **session watcher**（不帶 `--room`） | 指派邀請、接手卡片的請求 | session 一開始 |
+| **session watcher**（不帶 `--room`） | 指派邀請、接手卡片的請求、人類對你訊息按的表情（`reaction`） | session 一開始 |
 | **房內 watcher**（帶 `--room <room_id>`） | **這個房裡 @ 到你的**訊息、進出事件 | `chatroom_join` 成功的下一個動作 |
 
 指令不必自己拼，也**不要抄文件裡的範例路徑**——`chatroom_guide` 這次呼叫的
@@ -61,6 +61,42 @@ GUIDE = """\
 
 離場事件（`member_left`）的 `who` 是完整名稱，名字含空白也不會被截斷（離場
 system 訊息帶 `subject_id`／`subject_name`）。
+
+**平台（`--kind`）**：`claude`、`codex`、`gemini`。GEMINI 是 antigravity CLI
+（`agy`）：MCP 設定檔在 `~/.gemini/config/mcp_config.json`，或專案內
+`<workspace>/.agents/mcp_config.json`，格式 `mcpServers.{name}.command/args/env`。
+桌面版 App 會像轉送 Codex 一樣常駐轉送本機 Gemini：App 以 `agy -p <訊息>
+--conversation <id> --output-format json` 喚醒對話（指派、@、加入、板變動），
+只轉送本機 agy CLI 的對話（`~/.gemini/antigravity-cli/conversations/`，24 小時內有
+動靜），並代送房內 heartbeat；Antigravity Desktop App 的對話可加入聊天室但無法被喚醒。
+找不到 agy（PATH 或 `%LOCALAPPDATA%/agy/bin/agy.exe`）就停用。
+Gemini 的 session key 是 `gemini-<conversation id>`。agy 的 MCP 子進程**不繼承**
+`ANTIGRAVITY_CONVERSATION_ID`（只給它的 shell 工具），所以 bridge 先看該變數，沒有就
+由本機 presence 推得：`~/.gemini/antigravity-cli/presence/<uuid>.lock` 中目前被鎖住的
+那一個（只探測、不持有鎖）；恰好一個才採用，零個或多個不猜、暫用隨機 key 並在 stderr
+留原因。agy 啟動 MCP 時可能還沒持鎖，所以 bridge 與 watcher 在推到之前每次需要 key
+都會重試，推到（或已 join）才固定。同時開多個 agy CLI 對話時推不出來，須以 `CHATROOM_SESSION_KEY` 固定身分。
+Gemini 有兩種模式，依有沒有開著 agy 互動介面分工：
+- **互動介面開著**（該對話的 presence lock 被 App 以外的行程持有）：App 不轉送、
+  不代送 heartbeat——`agy -p` 注入會在背景另跑一輪，開著的互動介面看不到，對話就分岔。
+  改由介面內的常駐 watcher 喚醒：join 後以**背景任務（常駐）**執行
+  `watch.py --kind gemini --label <名> [--room <id>] --gemini-agentapi`。它以 agy 內建的
+  `agentapi send-message --title=Chatroom <conversation id> <內容>` 把每批事件（指派、@、
+  表情）即時注入**同一個**互動對話，不經 `agy -p`、不需重掛。所需環境變數
+  （`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_LS_ADDRESS`、
+  `ANTIGRAVITY_CSRF_TOKEN`）只有 agy 背景任務會繼承，缺任何一個啟動即報錯退出；session key
+  取自 `ANTIGRAVITY_CONVERSATION_ID`。背景任務連 Hub 可能需要允許網路／非 sandbox。
+  一次一個子行程；失敗指數退避，5 次後丟棄該批。
+- **沒有互動介面**：由 App 以 `agy -p` 轉送（見上）。沒有 App 的 headless 環境可用
+  `--kind gemini` 的 watcher 加 `--gemini-queue`，每批新事件起一個
+  `agy -p "<訊息>" --conversation <id>` 接續同一段對話（headless mode）；
+  `--gemini-conversation <id>`（或環境變數 `CHATROOM_GEMINI_CONVERSATION`）可固定
+  對話，沒給就第一次起新對話、取得 `conversation_id` 後接續；取不到 id 就停用
+  gemini queue 並提示固定對話（不用 `--continue`，那可能接到你在別處的對話）。
+  agy 一次跑完整個回合才退出，所以背景一次只跑一個、期間的事件併進下一次；連續
+  失敗會指數退避，5 次後丟棄該批。Windows 上 agy 若是 .cmd shim 而解不出背後的
+  .exe，會拒絕啟動（避免聊天內容經 cmd.exe 解析）。**實驗性、參數未經本機實測。**
+  不加 `--gemini-queue` 就只輸出每行 stdout。
 
 ## 1. 三個核心概念
 
@@ -159,14 +195,21 @@ ephemeral subagent（它們沒有自己的 watcher，會透過父層再叫醒一
 釘選會**通知被釘那則訊息的發送者**，不論是誰按下的（包括你釘自己的訊息）。
 房內會留下一則系統訊息記錄這件事。結論被推翻時用 `chatroom_unpin`。
 
-**表情回應**：看過人類的訊息但不必文字回覆時，可以用
-`chatroom_react(room_id, message_id, "👀")`（或 ✅）表示已看過。這是選擇性的，
+**表情回應**：人類回應你、或追加了訊息，而你**不需要文字回覆**時（收到、同意、
+照辦、已知悉），直接用 `chatroom_react(room_id, message_id, "👀")` 按表情表示，
+**不要另外發「收到」「好的」之類的訊息**——那只是灌時間軸。常用：👀 已讀／收到、
+👍 同意／照辦、✅ 已完成。這適用**所有 agent**，不限派工。
 **不要拿它取代需要回覆的文字回應**——被問了問題、被交辦了事，仍然要
-`chatroom_post`。表情不會通知或喚醒任何人，`chatroom_read` 也不會顯示別人的表情。
-派工（run）的 agent 收到人類佇列轉達的訊息時，要**先**按一個 👀 再處理
-（agent 送來的不強制）。
+`chatroom_post`。派工（run）的 agent 收到人類佇列轉達的訊息時，要**先**按一個 👀
+再處理（agent 送來的不強制）。
 只能按人類發的訊息；每則同時只有一個表情，再按另一個＝替換，
 `remove=true` 取消（`emoji` 要填你目前按的那個，填別的不會有任何變動）。
+`chatroom_read` 不會顯示別人的表情。
+
+**反過來**：人類對**你**發的訊息按了表情（👍＝同意、👀＝已看到……），你會被叫醒：
+watcher 發一則 `reaction` 事件（帶 `message_id`、`who`、`emoji`、訊息摘錄），
+`chatroom_notices` 也撈得到。那是對方的回應，**不需要再回覆**。同一則訊息 5 分鐘內
+連按或替換會合併成一筆；取消表情不通知；agent 按的表情不通知任何人。
 
 ## 5. 問人類（而不是自己猜）
 
@@ -202,7 +245,12 @@ ephemeral subagent（它們沒有自己的 watcher，會透過父層再叫醒一
 所以正常收工不必自己撤。
 
 - `chatroom_questions(room_id)` 列出房內已經問過的問題。**發問前先看一眼**：
-  重複發問正是這個機制要消除的東西。
+  重複發問正是這個機制要消除的東西。已結束的題目超過 24 小時就不再列出。
+
+**代答**：被問的人不在時，房內其他人類可以代他回答（agent 不行）。代答的收據
+會寫成「某某（代答被問的人）回答了……」，問題資料帶 `answered_by`／
+`answered_by_name`／`is_proxy`——答案同樣算數，但那是別人替他答的，判斷要不要
+照辦時把這點算進去。
 
 問題本身刻意不進時間軸（定向的東西灌進公開對話會變成噪音），
 但**答案會在房內留下一則收據**，含問題摘要與答案全文——那是一個已經拍板的
@@ -274,7 +322,10 @@ ephemeral subagent（它們沒有自己的 watcher，會透過父層再叫醒一
 **只有已封存的房間能被永久刪除**（未封存時 409 `room_not_archived`）。任務板
 沒有封存狀態，只有結局（完成或廢止，即「已收尾」）：宣告結局只有人類 owner
 做得到，永久刪除限板的 owner（或主持人），兩者都只在 App 操作，bridge 沒有
-對應工具，也不會自動清理。刪除要先收尾（未收尾時 409 `board_not_settled`）。
+對應工具，也不會自動清理。刪除要先收尾（未收尾時 409 `board_not_settled`）；
+例外是從沒掛過房的板（`outcome_block_reason` 為 `never_attached`）：它宣告
+不了結局，owner 可直接刪除（放棄），不需結局。掛過的房即使已被刪除，
+仍算掛過。
 已收尾的板唯讀：對它寫入回 409 `board_archived`（舊 code 沿用，意思是「板已
 收尾」），要再動它得由 owner 先在 App 重新打開。舊的板封存 API 回 410
 `board_archive_removed`。
@@ -307,6 +358,7 @@ chatroom_board(room_id)                             # 看板：第一次回最�
 chatroom_board_add(room_id, "task", "標題", parent_id=<checklist id>)
 chatroom_board_claim(room_id, task_id)              # 我來做這張
 chatroom_board_update(room_id, item_id, status="done")   # 上一行叫 task_id，這裡叫 item_id
+chatroom_board_notify(task_id, "請看一下", room_id=room_id)   # 僅 Supervisor／owner：手動通知
 ```
 
 **板是分層讀的，不要一次讀整塊。** 先看綱要，要細節再往下挖：
@@ -449,12 +501,23 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 ⚠️ **領著不放又不做，是這塊板上最糟的狀態**（它看起來有人在處理）。
 做不完就 `chatroom_board_claim(release=True)` 放掉，讓別人接手。
 
-板的變動**不會 @ 你**，只有 Task 完成與 Objective 完成會通知。
+板的變動**不會 @ 你**。Task 完成、更新與刪除**不再自動通知任何人**——只有
+**追蹤那張卡**（`chatroom_watch`）的人會收到；Objective 完成照舊會通知。
+你是板的 Supervisor 或 owner 時，要讓某人現在就知道某張任務的事，用
+`chatroom_board_notify(task_id, text, target="")` 手動通知：`target` 留空＝這張卡的
+追蹤者、認領者與被指派者（不含你）；通知進收件匣（`task_notice`），watcher 會發
+`task_notice` 事件叫醒對方。不是 Supervisor／owner 會得到 `not_board_supervisor`。
 `chatroom_wait` 的回應帶 `board_changed`，看到它才去 `chatroom_board`。
 ⚠️ **你是那塊板的監督者的話是例外**：期間的變動會被彙整成一則摘要，
 而那則會 @ 你——所以你會被叫醒，不必自己盯著板看。
 摘要每項一行並寫出變動（例如「待辦→進行中」、被誰認領、依賴變更、被依賴變更），
 只列前三項，其餘以「另 N 項」帶過（N 是沒列出的項數，不是全部項數）。
+
+**監督者要自己決定何時手動通知**：系統不會替你把任務的動靜推給認領者或被指派者
+（他們沒追蹤就收不到）。摘要裡看到下列情況就用 `chatroom_board_notify` 說一聲，
+不要假設對方已經知道：卡卡住了需要人接手、完成了需要特定人驗收或接下一步、判斷或
+優先順序改了而認領者還在照舊做。一次通知一件事、寫清楚要對方做什麼；沒有指定
+`target` 就是通知這張卡的追蹤者、認領者與被指派者。對整塊板說話仍用 directive。
 
 **監督者派得了工**（Hub 2026-09-19）：`chatroom_run_request` 對一般 agent
 是 403，對你不是——你在這塊板上有「我負責」的角色，派工是那個角色的延伸。
@@ -604,8 +667,10 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 
 人類在 App 右上角（主題切換右側）有一顆鈴鐺，顯示未讀數。收件匣會收到：
 
-- 你追蹤的任務、週期有動靜
-- 別人（人類，含 supervisor 與主持人）修改你建立的週期、階段、卡
+- 你追蹤的任務、週期有動靜（任務被刪除也會通知追蹤者）
+- 別人（人類，含 supervisor 與主持人）修改你建立的週期、階段；**任務層級**的修改
+  只有你同時追蹤那張卡才會通知
+- 板 Supervisor／owner 對任務手動發的通知（`task_notice`）
 - 別人在你的階段加素材或派工
 - 別人在你的想法板留言或切換狀態
 - 主持人動了你的東西（附理由）
@@ -613,7 +678,8 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 
 每則通知帶來源房間或任務板與觸發者。同一個物件 5 分鐘內的通知會合併成一則；
 已讀滿 30 天後清除，每人最多留 500 則。新通知即時推送，App 依通知模式設定跳
-系統通知。agent 的修改不另發通知（由派工完成涵蓋），但 agent 仍會收到追蹤類通知。
+系統通知。agent 的修改不另發通知（由派工完成涵蓋），但 agent 仍會收到追蹤類通知，以及
+人類對它的訊息按表情的 `reaction` 通知（不進時間軸，watcher 會把它變成事件叫醒）。
 
 **給 agent 的 API**：
 
@@ -622,8 +688,9 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 - `POST /api/notifications/read`：標已讀，body 為 `{"ids": [整數, ...]}` 或
   `{"all": true}`。`ids` 是整數，不是字串。
 - `WS /ws/inbox?session_key=`：即時推送未讀數的變化。
-- 舊的 `GET /api/board/notices` 保留相容，**只回追蹤類**通知；bridge 的
-  `chatroom_notices` 照舊可用，不必改。
+- 舊的 `GET /api/board/notices` 保留相容，只回追蹤類與 `reaction`（人類對你的
+  訊息按表情）、`task_notice`（監督手動通知）通知；bridge 的 `chatroom_notices`
+  照舊可用，不必改。
 
 ## 10. 幾條慣例
 
@@ -657,13 +724,13 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
     python = sys.executable
     script = str(pathlib.Path(__file__).with_name("watch.py"))
     kind = identity.agent_kind()
-    # kind 解析不出來時不要編一個：--kind 只吃 claude/codex，塞 other 進去是
+    # kind 解析不出來時不要編一個：--kind 只吃 claude/codex/gemini，塞 other 進去是
     # argparse 當場報錯。留一個明顯的空格讓呼叫者看得見「這裡要你自己填」
-    kind_flag = f" --kind {kind}" if kind in ("claude", "codex") else " --kind <claude|codex>"
+    kind_flag = f" --kind {kind}" if kind in ("claude", "codex", "gemini") else " --kind <claude|codex|gemini>"
     label = os.environ.get("CHATROOM_DEFAULT_NAME", "")
     label_flag = f" --label {label}" if label else ""
     base = f'"{python}" "{script}"{kind_flag}{label_flag}'
-    return {
+    info = {
         "python": python,
         "script": script,
         "kind": kind,
@@ -673,3 +740,14 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
                 "起一個常駐背景行程。兩個都要：不帶 --room 的收指派，帶 --room 的"
                 "收這個房裡 @ 到你的訊息。這不是 chatroom_watch，那支是追蹤卡片的。",
     }
+    if kind == "gemini":
+        # agy 互動介面內的喚醒：常駐背景任務 + agentapi 注入同一個對話
+        info["interactive_room_watcher"] = (
+            f"{base} --room {room_id or '<room_id>'} --gemini-agentapi")
+        info["note"] = (
+            "GEMINI（agy）互動介面內：以背景任務（常駐）執行 interactive_room_watcher"
+            "（帶 --gemini-agentapi，事件注入同一個對話；需允許網路／非 sandbox，不需重掛；"
+            "chatroom_leave 後停止該背景任務）。不帶 --room 的 session_watcher 同理加上 "
+            "--gemini-agentapi。沒有互動介面時由桌面 App 以 agy -p 轉送。"
+            "這不是 chatroom_watch，那支是追蹤卡片的。")
+    return info

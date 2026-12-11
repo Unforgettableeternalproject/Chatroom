@@ -11,6 +11,7 @@ import '../../state/board_providers.dart';
 import '../../state/rooms_providers.dart';
 import '../../widgets/empty_error_states.dart';
 import '../../widgets/kind_badge.dart';
+import '../../widgets/uep_tap.dart';
 
 /// Supervisor 的追蹤介面：**這間房裡誰在做什麼、做到哪**。
 ///
@@ -318,7 +319,7 @@ class _MemberCard extends StatelessWidget {
           ),
         ),
         for (final t in tasks)
-          InkWell(
+          UepTap(
             // 點進去看那張卡。**跳回板上**而不是在這裡開抽屜：改一張卡的
             // 狀態要看得到它在哪個階段底下，那個脈絡只有板上有
             onTap: () => context.go('/rooms/$roomId/board'),

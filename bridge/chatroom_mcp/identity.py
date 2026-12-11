@@ -7,11 +7,13 @@ bridge 主體與 watcher 若各自實作，一旦歧異就會變成兩個身分�
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import socket
 import re
+import sys
 import uuid
 from pathlib import Path
 
@@ -30,6 +32,13 @@ _PLATFORM_SESSION_VARS: dict[str, tuple[tuple[str, str], ...]] = {
     # （CODEX_THREAD_ID 只注入 shell 工具）。thread id 的實際管道是 tool call
     # 的 `_meta`，見 codex_thread_id_from_meta
     "codex": (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID")),
+    # Gemini（antigravity CLI，指令 agy）。ANTIGRAVITY_CONVERSATION_ID 只注入
+    # agy 的 shell 工具子進程；**MCP 子進程實測（v1.3.0-rc2）沒有繼承它**，所以
+    # 這裡只是備援（手動注入或日後 agy 改版時有效），主要來源是本機 presence
+    # 推導（見 gemini_presence_conversation）。兩者都沒有時退回每進程各自生成，
+    # 可用 CHATROOM_SESSION_KEY 固定身分。對外 key 為 `gemini-<conversation id>`，
+    # App 常駐轉送（gemini_dispatch）以同一把 key 認人
+    "gemini": (("gemini", "ANTIGRAVITY_CONVERSATION_ID"),),
 }
 
 _UUID_RE = re.compile(
@@ -56,6 +65,154 @@ def codex_thread_id_from_meta(meta: object) -> str | None:
     return None
 
 
+def _agy_cli_root() -> Path:
+    """agy CLI 資料根。App 端 gemini_dispatch.dart 掃的是同一個位置。"""
+    return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def _lock_is_held(path: Path) -> bool:
+    """presence lock 檔現在是否被某個進程持有。**只探測，不持有 agy 的鎖。**
+
+    與 App 端 ``isGeminiConversationRunning`` 同判準：檔案存在不代表活著
+    （0 bytes、進程結束後殘留），要看 OS lock。
+
+    - Windows：讀第 1 個 byte。被鎖範圍的讀取失敗（ERROR_LOCK_VIOLATION=33，
+      Python 端表現為 errno EACCES）即為被持有。讀取不取得任何鎖。
+    - POSIX：只能用非阻塞 shared lock 探測——取得成功就立刻放掉（短暫持有
+      shared lock，只會讓同瞬間要 exclusive 的人重試一次）。**該路徑未對
+      agy 實測**，語意（lockf／flock）取自 App 端同樣的假設。
+    - 其他錯誤（檔案消失、權限）一律視為「無法證明被鎖」。
+    """
+    try:
+        fh = open(path, "rb", buffering=0)
+    except OSError:
+        return False
+    try:
+        if sys.platform == "win32":
+            try:
+                fh.read(1)
+            except OSError as exc:
+                # Python 的 read 走 CRT：ERROR_LOCK_VIOLATION(33) 會被映成
+                # errno EACCES 且不帶 winerror（實測）；檔案已成功開啟，所以
+                # 這裡的 EACCES 只可能是被鎖範圍，兩種形態都收
+                return (getattr(exc, "winerror", None) == 33
+                        or exc.errno == errno.EACCES)
+            return False
+        import fcntl  # POSIX 才有
+
+        try:
+            fcntl.lockf(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:
+            fcntl.lockf(fh, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        fh.close()
+
+
+# 已在 stderr 說過的「推不出來」原因：重試時同一個原因只講一次，不洗版
+_reported_reasons: set[str] = set()
+
+
+def _report_once(message: str) -> None:
+    if message not in _reported_reasons:
+        _reported_reasons.add(message)
+        print(message, file=sys.stderr)
+
+
+def gemini_presence_conversation() -> str | None:
+    """從本機 presence 推出目前的 agy CLI 對話 id（裸 UUID）；推不出來回 None。
+
+    agy 的 MCP 子進程拿不到 ``ANTIGRAVITY_CONVERSATION_ID``，但進行中的對話
+    會持有 ``<根>/presence/<conversation_id>.lock`` 的 OS 鎖。檔名須為 UUID，
+    篩出「目前被鎖住」者，**恰好一個才採用**。0 個或多個都不猜——不拿
+    「最近修改的對話」當 tie-break，猜錯就是綁到別人的對話，且沒有任何錯誤。
+    推不出來時在 stderr 留一行原因（同原因只講一次），呼叫端退回隨機 key。
+
+    **本函式不快取**：agy 起 MCP 時多半還沒取得鎖，所以「推不出來」只是
+    「現在還沒有」。固定身分由 SessionKeyResolver 負責（推到才固定）。
+    """
+    presence = _agy_cli_root() / "presence"
+    try:
+        entries = sorted(presence.glob("*.lock"))
+    except OSError:
+        entries = []
+    held = [p.stem for p in entries if _UUID_RE.match(p.stem) and _lock_is_held(p)]
+    if len(held) == 1:
+        return held[0]
+    if not held:
+        _report_once(f"[chatroom] 無法由 presence 推得 agy 對話：{presence} 沒有被鎖住的"
+                     "對話 lock；暫用隨機 session key，之後會重試（可用 "
+                     "CHATROOM_SESSION_KEY 固定）")
+    else:
+        _report_once(f"[chatroom] 無法由 presence 推得 agy 對話：{presence} 同時有 "
+                     f"{len(held)} 個對話被鎖住，不猜；暫用隨機 session key，請以 "
+                     "CHATROOM_SESSION_KEY 固定身分")
+    return None
+
+
+def native_session_key(kind: str | None = None) -> str | None:
+    """不含隨機退路的解析：顯式 key ＞ 平台環境變數 ＞（gemini）presence 推導。
+
+    推不出來回 None。session_key 與 SessionKeyResolver 共用這一份。
+    """
+    if kind is None:
+        kind = agent_kind()
+    env = os.environ.get("CHATROOM_SESSION_KEY")
+    if env:
+        return env
+    for allowed_kind, var in _PLATFORM_SESSION_VARS.get(kind, ()):
+        platform_sid = os.environ.get(var)
+        if platform_sid:
+            return f"{allowed_kind}-{platform_sid}"
+    if kind == "gemini":
+        conversation = gemini_presence_conversation()
+        if conversation:
+            return f"gemini-{conversation}"
+    return None
+
+
+class SessionKeyResolver:
+    """進程內的 session key：推得到就固定，推不到就用一把穩定的退路。
+
+    bridge 與 watcher 各持一份。gemini 的身分要等 agy 取得 presence 鎖才推得
+    出來，而 MCP 啟動時通常還沒有——所以**不能在啟動時定案**：推不出來時每次
+    ``get()`` 重試，退路 key 在進程內固定（別每次換）。其他 kind 沒有這個
+    時序問題，第一次解析就固定，行為與過去相同。一旦推到，之後不再改。
+    """
+
+    def __init__(self, kind: str | None = None) -> None:
+        self._kind = kind
+        self._fixed: str | None = None
+        self._fallback: str | None = None
+
+    @property
+    def kind(self) -> str:
+        return self._kind if self._kind is not None else agent_kind()
+
+    @property
+    def final(self) -> bool:
+        """身分已固定，不會再變（可放心依它快取檔案位置）。"""
+        return self._fixed is not None
+
+    def get(self) -> str:
+        if self._fixed is not None:
+            return self._fixed
+        kind = self.kind
+        native = native_session_key(kind)
+        if native:
+            self._fixed = native
+            return native
+        if self._fallback is None:
+            self._fallback = f"{kind}-{uuid.uuid4().hex[:12]}"
+        if kind != "gemini":
+            self._fixed = self._fallback
+        return self._fallback
+
+
 def session_key(kind: str | None = None) -> str:
     """解析本進程的 session 識別。
 
@@ -71,6 +228,11 @@ def session_key(kind: str | None = None) -> str:
          Codex 0.167.2 拉起的 MCP 子進程環境沒有它們；thread id 來自 tool
          call 的 ``_meta``（server.py 讀取，且對外用裸 UUID、不加前綴，
          與 App 掃到的 writer lock 同值）。見 codex_thread_id_from_meta
+
+       - Gemini（agy）：key 為 ``gemini-<conversation id>``。
+         ``ANTIGRAVITY_CONVERSATION_ID`` 優先，但實測 agy 的 MCP 子進程**不繼承**
+         它；繼承不到時由本機 presence 推導（唯一被鎖住的對話才採用，
+         見 gemini_presence_conversation），推不出來才退到第 3 層
 
        以它當識別符，同一個 session 重連時身分與游標延續，新 session 天然
        是新 participant。
@@ -88,14 +250,7 @@ def session_key(kind: str | None = None) -> str:
     """
     if kind is None:
         kind = agent_kind()
-    env = os.environ.get("CHATROOM_SESSION_KEY")
-    if env:
-        return env
-    for allowed_kind, var in _PLATFORM_SESSION_VARS.get(kind, ()):
-        platform_sid = os.environ.get(var)
-        if platform_sid:
-            return f"{allowed_kind}-{platform_sid}"
-    return f"{kind}-{uuid.uuid4().hex[:12]}"
+    return native_session_key(kind) or f"{kind}-{uuid.uuid4().hex[:12]}"
 
 
 def state_filename(session_key: str) -> str:

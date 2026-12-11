@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../core/util/relative_time.dart';
+
 /// agent 向人類提出的問題選項。
 @immutable
 class QuestionOption {
@@ -32,6 +34,12 @@ class Question {
     this.askerName,
     this.answer,
     this.answerKind,
+    this.targetId,
+    this.targetName,
+    this.answeredBy,
+    this.answeredByName,
+    this.isProxy = false,
+    this.expiresAt,
   });
 
   final String id;
@@ -55,7 +63,29 @@ class Question {
   /// option / free_text
   final String? answerKind;
 
-  bool get isPending => status == 'pending';
+  /// 被問的人（participant id）。空＝沒指定對象。
+  final String? targetId;
+
+  /// Hub 若直接帶對象名字就用它；否則由 UI 回成員表查 [targetId]。
+  final String? targetName;
+
+  /// 實際回答的人。舊版 Hub 不回這幾個欄位，缺值時一律當沒有。
+  final String? answeredBy;
+  final String? answeredByName;
+
+  /// 回答的人不是被問的人（代答）。
+  final bool isProxy;
+
+  /// 到期時間（ISO）。空＝不會過期。
+  final String? expiresAt;
+
+  /// 還在等回答。**過期但還沒落庫的不算**——server 的 sweeper 有空窗，
+  /// 狀態仍是 pending 時畫面不該讓人展開去答一個已經不收的題目。
+  bool get isPending {
+    if (status != 'pending') return false;
+    final until = parseIso(expiresAt);
+    return until == null || until.isAfter(DateTime.now());
+  }
 
   factory Question.fromJson(Map<String, dynamic> json) => Question(
         id: json['id'] as String,
@@ -71,5 +101,14 @@ class Question {
         askerName: json['asker_name'] as String?,
         answer: json['answer'] as String?,
         answerKind: json['answer_kind'] as String?,
+        targetId: _nonEmpty(json['target_id']),
+        targetName: _nonEmpty(json['target_name']),
+        answeredBy: _nonEmpty(json['answered_by']),
+        answeredByName: _nonEmpty(json['answered_by_name']),
+        isProxy: (json['is_proxy'] as bool?) ?? false,
+        expiresAt: _nonEmpty(json['expires_at']),
       );
+
+  static String? _nonEmpty(Object? v) =>
+      v is String && v.isNotEmpty ? v : null;
 }

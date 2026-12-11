@@ -6,6 +6,7 @@ import httpx
 
 from chatroom_mcp import server as srv
 from chatroom_mcp.state import BridgeState
+from presence_lock import hold_lock
 
 ROOM = "room-1"
 
@@ -32,7 +33,7 @@ def test_join_stores_identity(fake_hub):
 def test_join_sends_session_key_and_kind(fake_hub):
     _join(fake_hub)
     body = fake_hub.calls[-1].read().decode()
-    assert srv.SESSION_KEY in body
+    assert srv._current_session_key() in body
     assert '"role": "agent"' in body or '"role":"agent"' in body
 
 
@@ -55,7 +56,7 @@ def test_join_with_assignment_uses_hub_canonical_codex_thread(fake_hub):
     assert result["ok"] is True
     body = _json.loads(fake_hub.calls[-1].content)
     assert body["assignment_id"] == "assignment-1"
-    assert body["session_key"] == srv.SESSION_KEY
+    assert body["session_key"] == srv._current_session_key()
     assert srv.state().session_key(ROOM) == thread_id
 
     # 同一 bridge 後續重加不必再帶 assignment_id，也會沿用 canonical thread。
@@ -119,9 +120,9 @@ def test_assignments_lists_pending(fake_hub):
     result = srv.chatroom_assignments()
     assert result["ok"] is True
     assert result["assignments"][0]["room_name"] == "設計討論"
-    assert fake_hub.calls[-1].url.params["session_key"] == srv.SESSION_KEY
+    assert fake_hub.calls[-1].url.params["session_key"] == srv._current_session_key()
     # key 是動態的，agent 得能告訴使用者「指派給哪一把 key」
-    assert result["your_session_key"] == srv.SESSION_KEY
+    assert result["your_session_key"] == srv._current_session_key()
 
 
 def test_resolve_assignment_accept_and_decline(fake_hub):
@@ -456,3 +457,29 @@ def test_resolving_a_task_request_uses_the_canonical_session_key(fake_hub):
     assert sent.url.path == "/api/board/task-requests/q1/resolve"
     assert json.loads(sent.content) == {"accept": True}
     assert sent.headers.get("X-Session-Key")
+
+
+def test_gemini_join_uses_presence_that_appeared_after_startup(fake_hub, monkeypatch, tmp_path):
+    """MCP 啟動（import）時 agy 還沒持鎖、join 時才有：要送 gemini-<uuid>，
+    不是啟動時定案的隨機 key。"""
+    import sys
+    from chatroom_mcp import identity
+
+    conv = "8974359d-401a-499a-8f0d-380ff07497e4"
+    root = tmp_path / "antigravity-cli"
+    (root / "presence").mkdir(parents=True)
+    monkeypatch.setattr(identity, "_agy_cli_root", lambda: root)
+    monkeypatch.delenv("CHATROOM_SESSION_KEY", raising=False)
+    monkeypatch.setattr(srv, "AGENT_KIND", "gemini")
+    resolver = identity.SessionKeyResolver("gemini")
+    monkeypatch.setattr(srv, "_session_resolver", resolver, raising=False)
+    startup_key = resolver.get()                 # 啟動當下：沒有鎖
+    assert conv not in startup_key
+
+    release = hold_lock(root / "presence" / f"{conv}.lock")
+    try:
+        _join(fake_hub)
+        body = json.loads(fake_hub.calls[-1].content)
+        assert body["session_key"] == f"gemini-{conv}"
+    finally:
+        release()

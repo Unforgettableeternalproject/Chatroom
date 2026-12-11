@@ -235,6 +235,10 @@ async def test_notification_room_points_at_a_live_room(tmp_path):
     app, client = await _client(tmp_path, "dp_notice")
     async with client, app.router.lifespan_context(app):
         w = await _world(client, app)
+        # task 層級的通知只給有追蹤那張卡的建立者（2026-12-11）
+        assert (await client.post(f"/api/boards/{w['bid']}/watches", json={
+            "item_kind": "task", "item_id": w["t1"]},
+            headers=w["boss"])).status_code == 200
         r = await client.post(f"/api/board/tasks/{w['t1']}/status",
                               json={"status": "in_progress"},
                               headers=w["human2"])

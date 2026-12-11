@@ -60,7 +60,7 @@ async def test_thread_id_beats_turn_metadata(fake_hub):
 
 async def test_explicit_session_key_not_overridden(fake_hub, monkeypatch):
     monkeypatch.setenv("CHATROOM_SESSION_KEY", "codex-main")
-    monkeypatch.setattr(srv, "SESSION_KEY", "codex-main")
+    monkeypatch.setattr(srv, "_current_session_key", lambda: "codex-main")
     await _join({"threadId": THREAD})
     assert _sent_key(fake_hub) == "codex-main"
 
@@ -74,7 +74,7 @@ async def test_state_canonical_key_not_overridden(fake_hub):
 async def test_claude_kind_ignores_meta(fake_hub, monkeypatch):
     monkeypatch.setattr(srv, "AGENT_KIND", "claude")
     await _join({"threadId": THREAD, "x-codex-turn-metadata": {"thread_id": THREAD}})
-    assert _sent_key(fake_hub) == srv.SESSION_KEY
+    assert _sent_key(fake_hub) == srv._current_session_key()
     assert _sent_key(fake_hub) != THREAD
 
 
@@ -91,7 +91,7 @@ async def test_claude_kind_ignores_meta(fake_hub, monkeypatch):
 )
 async def test_non_uuid_thread_id_rejected(fake_hub, meta):
     await _join(meta)
-    assert _sent_key(fake_hub) == srv.SESSION_KEY
+    assert _sent_key(fake_hub) == srv._current_session_key()
 
 
 async def test_identity_frozen_after_first_thread_id(fake_hub, capsys):

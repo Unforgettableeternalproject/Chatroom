@@ -2,7 +2,7 @@
 
     python install-kit/build.py
 
-內容：install.bat（雙擊入口）+ install-help.txt + install.py + README.md + skill/（Claude Code skill 樣板）+ bridge/（原始碼與 pyproject，不含測試與快取）。
+內容：install.bat（雙擊入口）+ install-help.txt + install.py + README.md + skill/（Claude Code 與 Gemini agy 的 skill 樣板）+ bridge/（原始碼與 pyproject，不含測試與快取）。
 """
 
 from __future__ import annotations

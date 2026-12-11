@@ -5,6 +5,7 @@ import '../core/theme/uep_tokens.dart';
 import '../l10n/l10n.dart';
 import '../models/reaction.dart';
 import 'kind_badge.dart';
+import 'uep_tap.dart';
 
 /// 泡泡下方的表情 chip 列：emoji＋數量，自己選的那個高亮（金色細框）。
 ///
@@ -36,7 +37,7 @@ class ReactionChipRow extends StatelessWidget {
           Tooltip(
             message: _tooltip(r),
             waitDuration: const Duration(milliseconds: 400),
-            child: InkWell(
+            child: UepTap(
               key: Key('reaction-chip-${r.emoji}'),
               borderRadius: BorderRadius.circular(999),
               onTap: () => onTapChip(r),
@@ -113,7 +114,7 @@ Future<String?> showReactionPicker(
             mainAxisSize: MainAxisSize.min,
             children: [
               for (final e in kReactionEmojis)
-                InkWell(
+                UepTap(
                   key: Key('reaction-picker-$e'),
                   borderRadius: BorderRadius.circular(6),
                   onTap: () => Navigator.of(ctx, rootNavigator: true).pop(e),
@@ -261,7 +262,7 @@ class _ReactorsPanelState extends State<ReactorsPanel> {
   Widget _tab(BuildContext context, String? value, String label) {
     final s = context.uep;
     final selected = _filter == value;
-    return InkWell(
+    return UepTap(
       key: Key('reactor-tab-${value ?? 'all'}'),
       borderRadius: BorderRadius.circular(999),
       onTap: () => setState(() => _filter = value),

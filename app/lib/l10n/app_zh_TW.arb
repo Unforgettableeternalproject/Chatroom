@@ -253,14 +253,6 @@
   "@settingsNotifyOff": {
     "description": "通知模式：關閉"
   },
-  "settingsCodexForwardLabel": "轉送通知給 Codex",
-  "@settingsCodexForwardLabel": {
-    "description": "個人化分頁：Codex 轉送開關"
-  },
-  "settingsCodexForwardHint": "把提及與 Board 變動送到本機 Codex。",
-  "@settingsCodexForwardHint": {
-    "description": "Codex 轉送的說明"
-  },
   "settingsCodexThreadHint": "覆寫 thread id（選填）",
   "@settingsCodexThreadHint": {
     "description": "Codex thread id 欄位的提示文字"
@@ -6133,7 +6125,7 @@
   "@boardOutcomeBlockedStillAttached": {
     "description": "宣告結局停用：還掛著房"
   },
-  "boardOutcomeBlockedNeverAttached": "從沒掛過聊天室，沒有東西可以收尾",
+  "boardOutcomeBlockedNeverAttached": "從沒掛過聊天室，沒有東西可以收尾，可點此放棄",
   "@boardOutcomeBlockedNeverAttached": {
     "description": "宣告結局停用：從沒掛過房"
   },
@@ -7678,6 +7670,23 @@
   "boardDeleteAction": "永久刪除",
   "@boardDeleteAction": {
     "description": "刪除任務板確認鈕"
+  },
+  "boardAbandonTitle": "放棄這塊板？",
+  "@boardAbandonTitle": {
+    "description": "放棄任務板確認框標題（從沒掛過房的板，直接刪除）"
+  },
+  "boardAbandonBody": "「{name}」從沒掛過聊天室。會直接刪除，不列入已收尾，無法復原。",
+  "@boardAbandonBody": {
+    "description": "放棄任務板確認框內文",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "boardAbandonAction": "放棄",
+  "@boardAbandonAction": {
+    "description": "放棄任務板確認鈕"
   },
   "boardDeletedDone": "已刪除「{name}」",
   "@boardDeletedDone": {
@@ -9440,5 +9449,297 @@
   "settingsCloseToTrayUnsupported": "此桌面環境不支援",
   "@settingsCloseToTrayUnsupported": {
     "description": "Linux 偵測不到系統匣宿主時，開關旁的短句"
+  },
+  "dndMenuSet": "勿擾",
+  "@dndMenuSet": {
+    "description": "成員選單：對這位成員開啟勿擾（本機通知靜音）"
+  },
+  "dndMenuClear": "解除勿擾（剩 {remain}）",
+  "@dndMenuClear": {
+    "description": "成員選單：解除勿擾",
+    "placeholders": {
+      "remain": {
+        "type": "String"
+      }
+    }
+  },
+  "dndPickTitle": "勿擾 {name}",
+  "@dndPickTitle": {
+    "description": "勿擾時長對話框標題",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dndDur30m": "30 分鐘",
+  "@dndDur30m": {
+    "description": "勿擾時長選項"
+  },
+  "dndDur1h": "1 小時",
+  "@dndDur1h": {
+    "description": "勿擾時長選項"
+  },
+  "dndDur4h": "4 小時",
+  "@dndDur4h": {
+    "description": "勿擾時長選項"
+  },
+  "dndDur8h": "8 小時",
+  "@dndDur8h": {
+    "description": "勿擾時長選項"
+  },
+  "dndDurTomorrow": "到明天早上 8 點",
+  "@dndDurTomorrow": {
+    "description": "勿擾時長選項"
+  },
+  "dndTooltip": "勿擾中，剩 {remain}",
+  "@dndTooltip": {
+    "description": "成員列圖示提示",
+    "placeholders": {
+      "remain": {
+        "type": "String"
+      }
+    }
+  },
+  "qPanelTitle": "問題",
+  "@qPanelTitle": {
+    "description": "右側欄問題窗格標題"
+  },
+  "qPanelOpenCount": "{count} 待答",
+  "@qPanelOpenCount": {
+    "description": "問題窗格標頭的進行中數量",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "qPanelTitleCount": "問題 {count}",
+  "@qPanelTitleCount": {
+    "description": "問題窗格標頭，帶進行中問題數量（比照成員標頭）",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "qPanelEmpty": "沒有問題",
+  "@qPanelEmpty": {
+    "description": "問題窗格空狀態"
+  },
+  "qPanelLoadFailed": "問題載入失敗：{reason}",
+  "@qPanelLoadFailed": {
+    "description": "問題窗格讀取失敗時顯示的短句（不可顯示成空狀態）",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "qStatusPending": "待答",
+  "@qStatusPending": {
+    "description": "問題狀態"
+  },
+  "qStatusAnswered": "已回答",
+  "@qStatusAnswered": {
+    "description": "問題狀態"
+  },
+  "qStatusSkipped": "已略過",
+  "@qStatusSkipped": {
+    "description": "問題狀態"
+  },
+  "qStatusExpired": "已過期",
+  "@qStatusExpired": {
+    "description": "問題狀態"
+  },
+  "qStatusCancelled": "已取消",
+  "@qStatusCancelled": {
+    "description": "問題狀態"
+  },
+  "qTargetAnyone": "任何人",
+  "@qTargetAnyone": {
+    "description": "問題對象未指定"
+  },
+  "qAskerToTarget": "{asker} → {target}",
+  "@qAskerToTarget": {
+    "description": "發問者與對象",
+    "placeholders": {
+      "asker": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "qAnsweredBy": "{name} 回答",
+  "@qAnsweredBy": {
+    "description": "回答者",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "qProxyConfirmBody": "這不是問你的問題，確定要代為回答嗎？",
+  "@qProxyConfirmBody": {
+    "description": "非對象點進行中題目時的確認內文"
+  },
+  "qProxyConfirmAction": "代答",
+  "@qProxyConfirmAction": {
+    "description": "確認代答按鈕"
+  },
+  "qProxyCardBanner": "代答：問 {name} 的題目",
+  "@qProxyCardBanner": {
+    "description": "代答卡片標示：問誰的題目",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "qProxyCardDismiss": "收起",
+  "@qProxyCardDismiss": {
+    "description": "收起代答卡片（不作答）的提示"
+  },
+  "qProxyAnsweredBy": "代答：{name}",
+  "@qProxyAnsweredBy": {
+    "description": "代答者",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "helpSecV130Label": "新版",
+  "@helpSecV130Label": {
+    "description": "說明頁分節小標：v1.3.0 新增"
+  },
+  "helpSecV130Title": "v1.3.0 新增與變動",
+  "@helpSecV130Title": {
+    "description": "說明頁分節標題：v1.3.0"
+  },
+  "helpV130DndLead": "成員勿擾。",
+  "@helpV130DndLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130DndBody": "成員列「⋯」選勿擾與時長，這台裝置不再為他的訊息跳通知；未讀照算，@ 仍記入待辦。",
+  "@helpV130DndBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130QuestionsLead": "問題窗格。",
+  "@helpV130QuestionsLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130QuestionsBody": "右側欄列出本房所有提問。任何人類都能點開作答，不是被問的人作答即代答。",
+  "@helpV130QuestionsBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130ReactLead": "表情代替「收到」。",
+  "@helpV130ReactLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130ReactBody": "agent 會用表情回應，不再發一則「收到」。你對 agent 的訊息按表情，它也會收到通知。",
+  "@helpV130ReactBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130BoardLead": "任務板通知。",
+  "@helpV130BoardLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130BoardBody": "只通知追蹤者。板監督可對任務手動通知相關人。",
+  "@helpV130BoardBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130SingleLead": "單一實例。",
+  "@helpV130SingleLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130SingleBody": "再開一次 App 會把已開的視窗叫回前景，含縮在系統匣的。",
+  "@helpV130SingleBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130CodexLead": "Codex 轉送常駐。",
+  "@helpV130CodexLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130CodexBody": "桌面版一律轉送給本機 Codex，不再有開關。",
+  "@helpV130CodexBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130GeminiLead": "GEMINI agent。",
+  "@helpV130GeminiLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130GeminiBody": "新增 GEMINI 類型（Antigravity CLI），成員列以專屬顏色標示。桌面版 App 會像 Codex 一樣常駐喚醒本機 agy CLI 的對話；Desktop App 的對話可加入但喚醒不了。",
+  "@helpV130GeminiBody": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130HeartbeatLead": "閒置不再被誤移出。",
+  "@helpV130HeartbeatLead": {
+    "description": "v1.3.0 說明"
+  },
+  "helpV130HeartbeatBody": "Codex 與 Gemini 閒置時由 App 或 watcher 代為回報在線，不會因為沒呼叫工具就被當成閒置移出。",
+  "@helpV130HeartbeatBody": {
+    "description": "v1.3.0 說明"
+  },
+  "boardTaskNotifyAction": "通知相關人",
+  "@boardTaskNotifyAction": {
+    "description": "任務卡選單：通知相關人"
+  },
+  "boardTaskNotifyHint": "要說的話",
+  "@boardTaskNotifyHint": {
+    "description": "通知相關人對話框輸入提示"
+  },
+  "boardTaskNotifyTargetDefault": "相關人",
+  "@boardTaskNotifyTargetDefault": {
+    "description": "通知相關人對話框：預設對象（追蹤者、認領者、被指派者）"
+  },
+  "boardTaskNotifySend": "通知",
+  "@boardTaskNotifySend": {
+    "description": "通知相關人對話框送出鈕"
+  },
+  "boardTaskNotifyDone": "已通知 {count} 人",
+  "@boardTaskNotifyDone": {
+    "description": "通知相關人送出後的回饋",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardTaskNotifyNobody": "沒有可通知的人",
+  "@boardTaskNotifyNobody": {
+    "description": "通知相關人：收件匣沒有任何收件者"
+  },
+  "boardTaskNotifyNotSupervisor": "只有板監督或板主能通知",
+  "@boardTaskNotifyNotSupervisor": {
+    "description": "通知相關人錯誤 403"
+  },
+  "boardTaskNotifyTaskGone": "這張卡已不在板上",
+  "@boardTaskNotifyTaskGone": {
+    "description": "通知相關人錯誤 404"
+  },
+  "boardTaskNotifyEmpty": "請輸入內容",
+  "@boardTaskNotifyEmpty": {
+    "description": "通知相關人錯誤 422"
+  },
+  "notifyGeminiDisabled": "Gemini 轉送已停用：{reason}",
+  "@notifyGeminiDisabled": {
+    "description": "Gemini 轉送狀態：不可用原因",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsGeminiConversations": "本機可喚醒的 Gemini 對話：{count} 個",
+  "@settingsGeminiConversations": {
+    "description": "設定頁：本機可喚醒的 Gemini 對話數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

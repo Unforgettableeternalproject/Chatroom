@@ -11,15 +11,19 @@ fallback 上，兩者沒有任何 join/route 關係——**指派送到一把 ke
 繼承母環境變數，不設防就會與母 session 撞 key。
 """
 
+import sys
+
 import pytest
 
 from chatroom_mcp import identity
+from presence_lock import hold_lock
 
 _ALL = (
     "CHATROOM_SESSION_KEY",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 )
 
 
@@ -29,6 +33,13 @@ def _clean_env(monkeypatch):
     洩進來，結果隨開發者的環境而變。"""
     for name in _ALL:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_agy_root(monkeypatch, tmp_path):
+    """gemini 的 presence 推導會讀本機 ~/.gemini；測試一律指到空的暫存根，
+    並清掉進程快取，否則開發機上正在跑的 agy 對話會洩進來。"""
+    monkeypatch.setattr(identity, "_agy_cli_root", lambda: tmp_path / "no-agy")
 
 
 class TestCodex:
@@ -112,3 +123,213 @@ class TestStability:
         也碰巧穩定，穩定性測試就會在實作壞掉時仍然綠。
         """
         assert identity.session_key("codex") != identity.session_key("codex")
+
+
+class TestGemini:
+    def test_conversation_id_is_native_identity(self, monkeypatch):
+        """agy 的 ANTIGRAVITY_CONVERSATION_ID 是 session 身分：
+        key 為 gemini-<id>，App 轉送以同一把 key 認人。"""
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "35b3994a-8643")
+        assert identity.session_key("gemini") == "gemini-35b3994a-8643"
+
+    def test_explicit_key_still_wins(self, monkeypatch):
+        monkeypatch.setenv("CHATROOM_SESSION_KEY", "gemini-main")
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "35b3994a")
+        assert identity.session_key("gemini") == "gemini-main"
+
+    def test_no_variable_falls_back_to_generated(self):
+        key = identity.session_key("gemini")
+        assert key.startswith("gemini-") and len(key) == len("gemini-") + 12
+
+    @pytest.mark.parametrize("kind", ["claude", "codex", "other"])
+    def test_other_kinds_ignore_the_variable(self, monkeypatch, kind):
+        """跨 kind 不採用：從 agy 拉起的其他 agent 會繼承母環境。"""
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "35b3994a")
+        assert "35b3994a" not in identity.session_key(kind)
+
+    def test_gemini_ignores_other_platform_variables(self, monkeypatch):
+        monkeypatch.setenv("CODEX_THREAD_ID", "t1")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "c1")
+        key = identity.session_key("gemini")
+        assert key not in ("gemini-t1", "gemini-c1")  # 隨機尾碼可能含 "c1"，不能比子字串
+
+
+class _Held:
+    """讓 _hold 的回傳值維持 .close() 介面。"""
+
+    def __init__(self, release):
+        self.close = release
+
+
+class TestGeminiPresence:
+    """agy 的 MCP 子進程拿不到 ANTIGRAVITY_CONVERSATION_ID（v1.3.0-rc2 實測），
+    改由 presence lock 推導：**唯一被鎖住**的 UUID 檔才採用，其餘不猜。"""
+
+    A = "8974359d-401a-499a-8f0d-380ff07497e4"
+    B = "11111111-2222-3333-4444-555555555555"
+
+    @pytest.fixture(autouse=True)
+    def _presence_root(self, monkeypatch, tmp_path):
+        root = tmp_path / "antigravity-cli"
+        (root / "presence").mkdir(parents=True)
+        monkeypatch.setattr(identity, "_agy_cli_root", lambda: root)
+        self.presence = root / "presence"
+        self._held = []
+        yield
+        for release in self._held:
+            release()
+
+    def _lock(self, name: str) -> None:
+        """真的鎖住 presence/<name>.lock（另一個 handle，模擬 agy 持鎖）。"""
+        self._held.append(hold_lock(self.presence / f"{name}.lock"))
+
+    def test_single_held_lock_becomes_the_key(self):
+        self._lock(self.A)
+        (self.presence / f"{self.B}.lock").write_bytes(b"")  # 殘留、未鎖
+        assert identity.session_key("gemini") == f"gemini-{self.A}"
+
+    def test_no_held_lock_falls_back_with_reason(self, capsys):
+        (self.presence / f"{self.A}.lock").write_bytes(b"")
+        key = identity.session_key("gemini")
+        assert key.startswith("gemini-") and self.A not in key
+        assert "沒有被鎖住" in capsys.readouterr().err
+
+    def test_missing_presence_dir_falls_back_with_reason(self, capsys):
+        self.presence.rmdir()
+        key = identity.session_key("gemini")
+        assert len(key) == len("gemini-") + 12
+        assert "沒有被鎖住" in capsys.readouterr().err
+
+    def test_multiple_held_locks_do_not_guess(self, capsys):
+        self._lock(self.A)
+        self._lock(self.B)
+        key = identity.session_key("gemini")
+        assert self.A not in key and self.B not in key
+        err = capsys.readouterr().err
+        assert "2 個" in err and "CHATROOM_SESSION_KEY" in err
+
+    def test_non_uuid_filenames_are_ignored(self):
+        self._lock("not-a-uuid")
+        self._lock(self.A)
+        assert identity.session_key("gemini") == f"gemini-{self.A}"
+
+    def test_env_var_beats_presence(self, monkeypatch):
+        self._lock(self.A)
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "from-env")
+        assert identity.session_key("gemini") == "gemini-from-env"
+
+    def test_explicit_key_beats_presence(self, monkeypatch):
+        self._lock(self.A)
+        monkeypatch.setenv("CHATROOM_SESSION_KEY", "gemini-main")
+        assert identity.session_key("gemini") == "gemini-main"
+
+    @pytest.mark.parametrize("kind", ["claude", "codex", "other"])
+    def test_other_kinds_ignore_presence(self, kind):
+        self._lock(self.A)
+        assert self.A not in identity.session_key(kind)
+
+    def test_probe_does_not_hold_the_lock(self):
+        """探測後 agy 的鎖仍只有它自己持有：另一個 handle 照樣讀得到被鎖狀態，
+        且我們沒有把檔案留在被鎖定的狀態（釋放後探測回 False）。"""
+        self._lock(self.A)
+        path = self.presence / f"{self.A}.lock"
+        assert identity._lock_is_held(path) is True
+        self._held.pop()()
+        assert identity._lock_is_held(path) is False
+
+
+class TestLatePresence:
+    """agy 起 MCP 時往往還沒取得 presence 鎖：import 時推不出來**不能**永久
+    定案成隨機 key。推不出來時每次需要都重試，一旦推到才固定。"""
+
+    A = TestGeminiPresence.A
+    B = TestGeminiPresence.B
+
+    @pytest.fixture(autouse=True)
+    def _presence_root(self, monkeypatch, tmp_path):
+        root = tmp_path / "antigravity-cli"
+        (root / "presence").mkdir(parents=True)
+        monkeypatch.setattr(identity, "_agy_cli_root", lambda: root)
+        self.presence = root / "presence"
+        self._lock = TestGeminiPresence._lock.__get__(self)
+        self._held = []
+        yield
+        for release in self._held:
+            release()
+
+    def test_lock_appearing_after_first_call_is_picked_up(self):
+        r = identity.SessionKeyResolver("gemini")
+        first = r.get()
+        assert first.startswith("gemini-") and self.A not in first
+        self._lock(self.A)
+        assert r.get() == f"gemini-{self.A}"
+
+    def test_fallback_is_stable_while_unresolved(self):
+        r = identity.SessionKeyResolver("gemini")
+        assert r.get() == r.get()
+
+    def test_once_derived_it_is_fixed(self):
+        self._lock(self.A)
+        r = identity.SessionKeyResolver("gemini")
+        assert r.get() == f"gemini-{self.A}"
+        self._held.pop()()
+        self._lock(self.B)
+        assert r.get() == f"gemini-{self.A}"
+
+    def test_unresolved_reason_is_not_spammed(self, capsys):
+        r = identity.SessionKeyResolver("gemini")
+        for _ in range(3):
+            r.get()
+        assert capsys.readouterr().err.count("沒有被鎖住") == 1
+
+    def test_other_kinds_are_fixed_at_first_call(self, monkeypatch):
+        r = identity.SessionKeyResolver("claude")
+        first = r.get()
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "late")
+        assert r.get() == first
+
+
+class TestLatePresenceWatcherAndState:
+    CONV = TestGeminiPresence.A
+
+    def _arm(self, monkeypatch, tmp_path):
+        root = tmp_path / "antigravity-cli"
+        (root / "presence").mkdir(parents=True)
+        monkeypatch.setattr(identity, "_agy_cli_root", lambda: root)
+        monkeypatch.delenv("CHATROOM_SESSION_KEY", raising=False)
+        return root / "presence" / f"{self.CONV}.lock"
+
+    def _hold(self, lock):
+        return _Held(hold_lock(lock))
+
+    def test_watcher_picks_up_presence_after_construction(self, fake_hub, tmp_path, monkeypatch):
+        from test_watch import make_watcher
+        lock = self._arm(monkeypatch, tmp_path)
+        monkeypatch.setenv("CHATROOM_AGENT_KIND", "gemini")
+        w = make_watcher(fake_hub, tmp_path, monkeypatch)
+        early = w.session_key
+        assert self.CONV not in early and w.session_key == early
+        fh = self._hold(lock)
+        try:
+            assert w.session_key == f"gemini-{self.CONV}"
+        finally:
+            fh.close()
+
+    def test_state_not_pinned_to_fallback_key_before_join(self, tmp_path, monkeypatch):
+        from chatroom_mcp import server as srv
+        lock = self._arm(monkeypatch, tmp_path)
+        monkeypatch.delenv("CHATROOM_STATE_PATH", raising=False)
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(srv, "AGENT_KIND", "gemini")
+        monkeypatch.setattr(srv, "_session_resolver", identity.SessionKeyResolver("gemini"))
+        monkeypatch.setattr(srv, "_state", None)
+        first = srv.state()
+        assert srv._state is None                      # 退路 key：不快取
+        fh = self._hold(lock)
+        try:
+            srv.state()
+            assert srv._state is not None              # 推到後才固定
+            assert srv._current_session_key() == f"gemini-{self.CONV}"
+        finally:
+            fh.close()

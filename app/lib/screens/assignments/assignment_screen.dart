@@ -19,6 +19,7 @@ import '../../widgets/empty_error_states.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/reveal.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 class AssignmentScreen extends ConsumerStatefulWidget {
   const AssignmentScreen({super.key, required this.roomId});
@@ -199,7 +200,7 @@ class _AssignmentScreenState extends ConsumerState<AssignmentScreen> {
                       Text(l10n.assignScannedSessions,
                           style: UepText.fieldLabel(color: s.inkSoft)),
                       const Spacer(),
-                      InkWell(
+                      UepTap(
                         onTap: () => setState(() => _showIdle = !_showIdle),
                         child: MonoLabel(
                             _showIdle
@@ -209,11 +210,14 @@ class _AssignmentScreenState extends ConsumerState<AssignmentScreen> {
                             color: _showIdle ? s.inkMute : UepColors.gold,
                             letterSpacing: 1.4),
                       ),
-                      const SizedBox(width: 10),
-                      InkWell(
+                      const SizedBox(width: 7),
+                      _RefreshButton(
+                        key: const ValueKey('assign-refresh'),
+                        loading: ref
+                            .watch(agentSessionsProvider(roomId))
+                            .isLoading,
                         onTap: () =>
                             ref.invalidate(agentSessionsProvider(roomId)),
-                        child: Icon(Icons.refresh, size: 14, color: s.inkMute),
                       ),
                     ]),
                     const SizedBox(height: 6),
@@ -386,7 +390,7 @@ class _AssignmentScreenState extends ConsumerState<AssignmentScreen> {
               onTap: () => setState(() => _target.text = session.sessionKey),
             ),
           if (primaryUnlinked.isNotEmpty) ...[
-            InkWell(
+            UepTap(
               onTap: () => setState(() => _showUnlinked = !_showUnlinked),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),
@@ -439,7 +443,7 @@ class _AssignmentScreenState extends ConsumerState<AssignmentScreen> {
               ),
             ),
           if (localHostName.isNotEmpty && others.isNotEmpty) ...[
-            InkWell(
+            UepTap(
               onTap: () => setState(() => _showOtherHosts = !_showOtherHosts),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),
@@ -530,7 +534,7 @@ class _SessionRow extends StatelessWidget {
     final keyTail = session.sessionKey.length > 12
         ? '…${session.sessionKey.substring(session.sessionKey.length - 12)}'
         : session.sessionKey;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 6),
@@ -705,6 +709,39 @@ class _AssignmentRow extends StatelessWidget {
               icon: Icon(Icons.undo, size: 14, color: s.inkMute),
             ),
         ]),
+      ),
+    );
+  }
+}
+
+/// 重新整理小圖示。載入中換成轉圈並停用點擊：
+/// 重抓期間 provider 會保留舊資料（清單不會閃成 loading），
+/// 沒有這個指示就看不出按了有沒有作用，也擋不住連點。
+class _RefreshButton extends StatelessWidget {
+  const _RefreshButton({super.key, required this.loading, required this.onTap});
+
+  final bool loading;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.uep;
+    return UepTap(
+      onTap: loading ? null : onTap,
+      borderRadius: BorderRadius.circular(4),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: SizedBox(
+          width: 14,
+          height: 14,
+          child: loading
+              ? CircularProgressIndicator(
+                  key: const ValueKey('assign-refresh-spinner'),
+                  strokeWidth: 1.6,
+                  color: UepColors.gold,
+                )
+              : Icon(Icons.refresh, size: 14, color: s.inkMute),
+        ),
       ),
     );
   }

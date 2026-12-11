@@ -6,6 +6,7 @@ import '../../core/theme/uep_tokens.dart';
 import '../../l10n/l10n.dart';
 import '../../models/agent_run.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 派工對話框填完之後的東西。
 ///
@@ -234,7 +235,7 @@ class _DispatchDialogState extends State<DispatchDialog> {
             // 「調查」與「實作一張票」的差別是會不會動到檔案，那件事不能
             // 靠人自己猜
             for (final t in kRunTemplates)
-              InkWell(
+              UepTap(
                 onTap: () => setState(() => _kind = t.kind),
                 child: Container(
                   width: double.infinity,

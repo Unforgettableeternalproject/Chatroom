@@ -46,6 +46,8 @@ class SettingsRepository {
   static const _kDisplayNamePrefix = 'chatroom.display_name.';
   static const _kSeenSessionKeys = 'chatroom.seen_session_keys';
   static const _kHiddenMembersPrefix = 'chatroom.hidden_members.';
+  static const _kDndMembersPrefix = 'chatroom.dnd_members.';
+  static const _kQuestionsPanelCollapsed = 'chatroom.questions_panel_collapsed';
   static const _kPinnedPrefix = 'chatroom.pinned.';
   static const _kHighlightedMembersPrefix = 'chatroom.highlighted_members.';
   static const _kPendingMentionPrefix = 'chatroom.pending_mention.';
@@ -53,7 +55,6 @@ class SettingsRepository {
   static const _kCloseToTray = 'chatroom.close_to_tray';
   static const _kDevMode = 'chatroom.dev_mode';
   static const _kCelebrationMode = 'chatroom.celebration_mode';
-  static const _kCodexDispatch = 'chatroom.codex_dispatch';
   static const _kCodexThread = 'chatroom.codex_thread';
   static const _kOpsExceptionSeen = 'ops.exceptions.seenAt';
   static const _kLeftPaneWidth = 'chatroom.left_pane_width';
@@ -155,11 +156,9 @@ class SettingsRepository {
   Future<void> setCelebrationMode(bool v) =>
       _prefs.setBool(_kCelebrationMode, v);
 
-  /// Codex 轉送：app 收到的新訊息經 codex queue 喚醒本機 Codex session。
-  /// 每台裝置各自設定，預設關閉（多裝置同開會重複轉送）。
-  bool get codexDispatchEnabled => _prefs.getBool(_kCodexDispatch) ?? false;
-  Future<void> setCodexDispatchEnabled(bool v) =>
-      _prefs.setBool(_kCodexDispatch, v);
+  /// 移除舊版「Codex 轉送」開關留下的偏好（轉送已改為桌面平台常駐）。
+  Future<void> removeLegacyCodexDispatch() =>
+      _prefs.remove('chatroom.codex_dispatch');
 
   /// 診斷用單一轉送目標；空字串 = 掃描並依房內身分分流所有活躍 Codex session。
   String get codexDispatchThread => _prefs.getString(_kCodexThread) ?? '';
@@ -257,6 +256,53 @@ class SettingsRepository {
       await _prefs.setStringList(key, ids.toList());
     }
   }
+
+  /// 被我設為勿擾的成員：participant id → 到期時間。
+  ///
+  /// **純本機偏好**，與 [hiddenMembers] 同類——不送 Hub，只讓這台裝置不為
+  /// 他的訊息（含 @ 我）跳 OS 通知；未讀與訊息顯示不受影響。
+  /// 過期的項目讀取時直接略過，不需要排程清除。
+  Map<String, DateTime> dndMembers(String roomId, {DateTime? now}) {
+    final raw = _prefs.getStringList('$_kDndMembersPrefix$roomId') ?? const [];
+    final t = now ?? DateTime.now();
+    final out = <String, DateTime>{};
+    for (final e in raw) {
+      final i = e.lastIndexOf('|');
+      if (i <= 0) continue;
+      final until = DateTime.tryParse(e.substring(i + 1));
+      if (until == null || !until.isAfter(t)) continue;
+      out[e.substring(0, i)] = until;
+    }
+    return out;
+  }
+
+  bool isMemberDnd(String roomId, String memberId, {DateTime? now}) =>
+      dndMembers(roomId, now: now).containsKey(memberId);
+
+  /// [until] 為 null 或已過期＝解除。
+  Future<void> setMemberDnd(String roomId, String memberId, DateTime? until,
+      {DateTime? now}) async {
+    final next = dndMembers(roomId, now: now);
+    if (until == null || !until.isAfter(now ?? DateTime.now())) {
+      next.remove(memberId);
+    } else {
+      next[memberId] = until;
+    }
+    final key = '$_kDndMembersPrefix$roomId';
+    if (next.isEmpty) {
+      await _prefs.remove(key);
+    } else {
+      await _prefs.setStringList(key, [
+        for (final e in next.entries) '${e.key}|${e.value.toIso8601String()}',
+      ]);
+    }
+  }
+
+  /// 右側欄「問題」窗格是否收合（跨房間共用的版面偏好）。
+  bool get questionsPanelCollapsed =>
+      _prefs.getBool(_kQuestionsPanelCollapsed) ?? true;
+  Future<void> setQuestionsPanelCollapsed(bool v) =>
+      _prefs.setBool(_kQuestionsPanelCollapsed, v);
 
   /// 在時間軸上被我標記的 participant id。
   ///

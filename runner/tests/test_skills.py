@@ -230,3 +230,21 @@ def test_run_files_carry_extra_write_dirs(tmp_path, work_repo):
     guard = json.loads((run_dir / "guard.json").read_text("utf-8"))
     assert guard["extra_write_dirs"] == [
         str(tmp_path / "AI-Website" / "global_docs")]
+
+
+def test_run_files_carry_skill_dirs_and_hook_timeouts(tmp_path, work_repo):
+    """guard.json 帶 skill_dirs（`.claude/skills` 例外的根），settings.json 的
+    hook 明設 timeout（預設 600；逾時是非阻斷，不能放著讓它拖）。"""
+    cfg, root = _with_skills(tmp_path, work_repo)
+    ex = RunExecutor(cfg, _NullHub(), usage_store=UsageStore(cfg.usage_db))
+    project = cfg.workspace("ai-website")
+    run_dir = cfg.runs_dir / "r-timeout"
+    run_dir.mkdir(parents=True)
+    ex._write_run_files(run_dir, {"id": "r-timeout"},
+                        project.projects["JSAI-Web"], project)
+    guard = json.loads((run_dir / "guard.json").read_text("utf-8"))
+    assert guard["skill_dirs"] == [str(root)]
+    settings = json.loads((run_dir / "settings.json").read_text("utf-8"))
+    for event in ("PreToolUse", "PreCompact"):
+        hooks = settings["hooks"][event][0]["hooks"]
+        assert hooks[0]["timeout"] == 60

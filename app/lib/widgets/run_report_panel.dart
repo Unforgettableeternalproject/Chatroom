@@ -16,6 +16,7 @@ import 'kind_badge.dart';
 import 'markdown_body.dart';
 import 'reveal.dart';
 import 'uep_button.dart';
+import 'uep_tap.dart';
 
 /// 工作房側欄的「回報」區（REMOTE-OPS-PLAN §12 待辦 2）。
 ///
@@ -506,7 +507,7 @@ class RunReportCard extends StatelessWidget {
         border: Border.all(color: selected ? UepColors.gold : s.line),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: InkWell(
+      child: UepTap(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

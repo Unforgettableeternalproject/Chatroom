@@ -512,9 +512,13 @@ def setup_claude(exe: Path, name: str, mode: str) -> None:
 
 SKILL_TMPL = KIT_DIR / "skill" / "SKILL.md.tmpl"
 SKILL_DIR = Path.home() / ".claude" / "skills" / "chatroom"
+# agy（Antigravity CLI）的全域自訂目錄是 ~/.gemini/config/（與 mcp_config.json 同處），
+# 技能放 skills/<name>/SKILL.md。⚠️ 依 agy 內建文件寫成，待 agy 實測
+GEMINI_SKILL_TMPL = KIT_DIR / "skill" / "SKILL.gemini.md.tmpl"
+GEMINI_SKILL_DIR = Path.home() / ".gemini" / "config" / "skills" / "chatroom"
 
 
-def watcher_command(py: Path, name: str) -> str:
+def watcher_command(py: Path, name: str, kind: str = "claude") -> str:
     """產出**這台機器**掛 watcher 的實際指令。
 
     取 site-packages 裡那支 ``watch.py``，不是 kit 的 ``bridge/`` 原始碼：
@@ -543,11 +547,14 @@ def watcher_command(py: Path, name: str) -> str:
         print("   產出的指令會指向一個不存在的檔案——請確認 bridge 裝好了再重跑。")
     label = f' --label {name}' if name else ""
     env_file = KIT_DIR / ".env"
-    return f'"{py}" "{script}" --env-file "{env_file}" --kind claude{label}'
+    return f'"{py}" "{script}" --env-file "{env_file}" --kind {kind}{label}'
 
 
-def setup_skill(py: Path, name: str) -> None:
-    """裝 Claude Code 的 chatroom skill（把掛 watcher 的路徑填成這台的）。
+def setup_skill(py: Path, name: str, *, kind: str = "claude",
+                tmpl: Path | None = None, skill_dir: Path | None = None,
+                label: str = "Claude Code") -> None:
+    """裝 chatroom skill（把掛 watcher 的路徑填成這台的）。預設是 Claude Code 版；
+    Gemini（agy）版以 ``kind="gemini"`` 與對應的樣板／目錄呼叫，流程相同。
 
     為什麼 kit 要管這個：手冊（``chatroom_guide``）講的是「在房裡怎麼做事」，
     但 agent 得先**知道自己該去讀它**。skill 是 Claude Code 唯一會在對的時機
@@ -557,21 +564,23 @@ def setup_skill(py: Path, name: str) -> None:
     ⚠️ 樣板裡的路徑是佔位符，必須在這裡填。舊版這份 skill 是手寫的、帶著
     作者那台的開發樹路徑，複製到任何別台機器都是死的。
     """
-    if not SKILL_TMPL.is_file():
+    tmpl = tmpl or SKILL_TMPL
+    skill_dir = skill_dir or SKILL_DIR
+    if not tmpl.is_file():
         # 舊版 kit 沒有這個目錄。講出來——靜默跳過與「裝好了」長得一樣
-        print(f"⚠️ 找不到 skill 樣板（{SKILL_TMPL}），略過 skill 安裝")
+        print(f"⚠️ 找不到 skill 樣板（{tmpl}），略過 {label} skill 安裝")
         print("   這包可能是舊版；agent 仍可用 chatroom_guide() 取得掛法")
         return
-    content = SKILL_TMPL.read_text(encoding="utf-8").replace(
-        "@@WATCHER@@", watcher_command(py, name))
+    content = tmpl.read_text(encoding="utf-8").replace(
+        "@@WATCHER@@", watcher_command(py, name, kind))
     if "@@" in content:
         # assert 在 -O 下會被拿掉，而「沒填完的樣板」正是要擋的東西：
         # 寫出去的話 agent 會照著貼一個佔位符，然後得到「找不到檔案」
         die("skill 樣板有沒填掉的佔位符，中止以免寫出壞掉的 skill")
-    target = SKILL_DIR / "SKILL.md"
+    target = skill_dir / "SKILL.md"
     if target.is_file():
         if target.read_text(encoding="utf-8") == content:
-            print("✅ Claude Code skill 已是最新（未變更）")
+            print(f"✅ {label} skill 已是最新（未變更）")
             return
         # 08/29 盲點一的教訓：遇到既有內容只警告不改、卻照樣印「完成」，
         # 結果是裝出一個壞環境而輸出看起來成功。備份後覆寫，並講出備份在哪
@@ -579,9 +588,9 @@ def setup_skill(py: Path, name: str) -> None:
         backup = target.with_name(f"SKILL.md.bak-{stamp}")
         backup.write_text(target.read_text(encoding="utf-8"), encoding="utf-8")
         print(f"• 既有 skill 已備份 → {backup}")
-    SKILL_DIR.mkdir(parents=True, exist_ok=True)
+    skill_dir.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
-    print(f"✅ Claude Code skill 已安裝 → {target}")
+    print(f"✅ {label} skill 已安裝 → {target}")
 
 
 CODEX_TABLE = "mcp_servers.chatroom"
@@ -646,6 +655,39 @@ def setup_codex(exe: Path, name: str, config_path: Path) -> None:
     config_path.write_text(
         (head + "\n" if head else "") + block, encoding="utf-8")
     print(f"✅ Codex 設定完成：{config_path}")
+
+
+def setup_gemini(exe: Path, name: str, config_path: Path) -> None:
+    """GEMINI（antigravity CLI，agy）的 MCP 設定：mcp_config.json。
+
+    位置 `~/.gemini/config/mcp_config.json`（或專案內
+    `<workspace>/.agents/mcp_config.json`，用 `--gemini-config` 指過去）；
+    格式 `mcpServers.{name}.command/args/env`。只動 `mcpServers.chatroom`，
+    其他伺服器與欄位原樣保留；寫之前備份。⚠️ 依官方文件寫成，未經本機實測。
+    """
+    data: dict = {}
+    if config_path.exists():
+        try:
+            loaded = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            die(f"{config_path} 不是有效的 JSON，不敢動它：{exc}")
+        if not isinstance(loaded, dict):
+            die(f"{config_path} 的最上層不是物件，不敢動它")
+        data = loaded
+        backup = config_path.with_suffix(
+            f".json.bak-{datetime.now():%Y%m%d%H%M%S}")
+        shutil.copy2(config_path, backup)
+        print(f"• 已備份原設定 → {backup.name}")
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        servers = {}
+    servers["chatroom"] = {"command": str(exe), "args": [],
+                           "env": mcp_env("gemini", name)}
+    data["mcpServers"] = servers
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"✅ GEMINI（agy）設定完成：{config_path}")
 
 
 # ---------- 主流程 ----------
@@ -749,12 +791,19 @@ def main() -> None:
     p.add_argument("--url", help="Hub 位址，例 http://192.0.2.10:8787")
     p.add_argument("--token", help="API token（主持人提供）")
     p.add_argument("--name", help="你在聊天室的預設代稱")
-    p.add_argument("--targets", help="要設定的 agent：claude,codex（預設兩者）")
+    p.add_argument("--targets", help="要設定的 agent：claude,codex,gemini"
+                   "（預設 claude,codex；gemini 要明確指定）")
     p.add_argument("--claude", choices=["auto", "manual"], default="auto",
                    help="auto=直接寫入設定；manual=只印出指令")
     p.add_argument("--codex-config", type=Path,
                    default=Path.home() / ".codex" / "config.toml",
                    help="Codex 設定檔位置（測試用）")
+    p.add_argument("--gemini-config", type=Path,
+                   default=Path.home() / ".gemini" / "config" / "mcp_config.json",
+                   help="GEMINI（agy）的 mcp_config.json 位置；專案內設定用 "
+                        "<workspace>/.agents/mcp_config.json")
+    p.add_argument("--gemini-skill-dir", type=Path, default=None,
+                   help="GEMINI（agy）技能安裝目錄（預設 ~/.gemini/config/skills/chatroom；測試用）")
     p.add_argument(
         "--yes", action="store_true",
         help="不互動：沒給的值一律留空（之後填進 kit 的 .env），"
@@ -834,7 +883,7 @@ def main() -> None:
     targets = {
         t.strip() for t in (args.targets or "claude,codex").split(",") if t.strip()
     }
-    unknown = targets - {"claude", "codex"}
+    unknown = targets - {"claude", "codex", "gemini"}
     if unknown:
         die(f"未知的 target：{', '.join(sorted(unknown))}")
     # 在動任何檔案之前檢查：裝到一半才發現環境不支援，使用者要自己收拾殘骸
@@ -866,12 +915,19 @@ def main() -> None:
     step(3, "寫入 Claude Code／Codex 的 MCP 設定…")
     if "claude" in targets:
         setup_claude(exe, name, args.claude)
-        # skill 是 Claude Code 專屬機制，Codex 讀不到——所以手冊仍然
+        # 這裡的 skill 只裝給 Claude Code（Codex 目前沒有對應載體）——所以手冊仍然
         # 留在 chatroom_guide（見 guide.py 開頭的理由），這裡是加強不是取代
         setup_skill(scripts_dir() / ("python.exe" if sys.platform == "win32"
                                     else "python"), name)
     if "codex" in targets:
         setup_codex(exe, name, args.codex_config)
+    if "gemini" in targets:
+        setup_gemini(exe, name, args.gemini_config)
+        setup_skill(scripts_dir() / ("python.exe" if sys.platform == "win32"
+                                    else "python"), name, kind="gemini",
+                    tmpl=GEMINI_SKILL_TMPL,
+                    skill_dir=args.gemini_skill_dir or GEMINI_SKILL_DIR,
+                    label="GEMINI（agy）")
 
     print()
     # 連線資訊的唯一真相：bridge 靠 CHATROOM_ENV_FILE 找到它，watcher

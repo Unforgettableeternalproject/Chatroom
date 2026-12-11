@@ -203,40 +203,43 @@ class _ImageAttachment extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return GestureDetector(
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (_) => _FullScreenImage(
-            url: url, headers: headers, filename: attachment.filename),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: ConstrainedBox(
-          // 不限高的話一張長截圖會把整個時間軸推走
-          constraints: const BoxConstraints(maxHeight: 320, maxWidth: 480),
-          child: Image.network(
-            url,
-            headers: headers,
-            fit: BoxFit.contain,
-            loadingBuilder: (context, child, progress) => progress == null
-                ? child
-                : Container(
-                    width: 240,
-                    height: 120,
-                    color: s.bgSunken,
-                    alignment: Alignment.center,
-                    child: const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: UepColors.gold),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (_) => _FullScreenImage(
+              url: url, headers: headers, filename: attachment.filename),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: ConstrainedBox(
+            // 不限高的話一張長截圖會把整個時間軸推走
+            constraints: const BoxConstraints(maxHeight: 320, maxWidth: 480),
+            child: Image.network(
+              url,
+              headers: headers,
+              fit: BoxFit.contain,
+              loadingBuilder: (context, child, progress) => progress == null
+                  ? child
+                  : Container(
+                      width: 240,
+                      height: 120,
+                      color: s.bgSunken,
+                      alignment: Alignment.center,
+                      child: const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: UepColors.gold),
+                      ),
                     ),
-                  ),
-            // 載入失敗要看得出是哪一張、以及它還在不在——Hub 的資料庫與附件
-            // 目錄可能不同步（只備份了 db），那時圖片會永久取不回來
-            errorBuilder: (context, error, stack) => _FileAttachment(
-              attachment: attachment,
-              note: AppLocalizations.of(context).msgAttachImageFailed,
+              // 載入失敗要看得出是哪一張、以及它還在不在——Hub 的資料庫與附件
+              // 目錄可能不同步（只備份了 db），那時圖片會永久取不回來
+              errorBuilder: (context, error, stack) => _FileAttachment(
+                attachment: attachment,
+                note: AppLocalizations.of(context).msgAttachImageFailed,
+              ),
             ),
           ),
         ),

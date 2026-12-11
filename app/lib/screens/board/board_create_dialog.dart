@@ -5,6 +5,7 @@ import '../../core/theme/uep_tokens.dart';
 import '../../l10n/l10n.dart';
 import '../../widgets/uep_button.dart';
 import 'board_dependency_picker.dart';
+import '../../widgets/uep_tap.dart';
 
 /// 建立 Objective / Checklist / Task 的對話框（設計稿 artboard 04）。
 ///
@@ -229,7 +230,7 @@ class _PriorityChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),

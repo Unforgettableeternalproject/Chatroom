@@ -5,6 +5,7 @@ import '../core/theme/uep_theme.dart';
 import '../core/theme/uep_tokens.dart';
 import '../l10n/l10n.dart';
 import '../state/app_providers.dart';
+import 'uep_tap.dart';
 
 /// 這一刻該不該亮「伺服器沒有照做」。
 ///
@@ -59,7 +60,7 @@ class HostModeToggle extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = context.uep;
     final accent = warn ? UepColors.error : UepColors.gold;
-    return InkWell(
+    return UepTap(
       onTap: () => ref.read(hostViewProvider.notifier).toggle(),
       borderRadius: BorderRadius.circular(6),
       child: Container(

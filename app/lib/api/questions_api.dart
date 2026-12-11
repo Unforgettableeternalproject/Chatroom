@@ -27,6 +27,22 @@ class QuestionsApi {
             .toList();
       });
 
+  /// 房內全部狀態的問題（進行中＋已回答／過期／取消；Hub 只保留結束後
+  /// 24 小時內的）。參數名集中在這一處，與 Hub 契約對不上時只改這裡。
+  Future<List<Question>> listAllForRoom(String roomId,
+          {required String participantId}) =>
+      unwrap(() async {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '/api/rooms/$roomId/questions',
+          queryParameters: {'status': 'all'},
+          // Hub 的 list_questions 要房內身分；漏帶回 401 participant_header_required
+          options: Options(headers: {'X-Participant-Id': participantId}),
+        );
+        return ((res.data?['questions'] as List?) ?? const [])
+            .map((e) => Question.fromJson(e as Map<String, dynamic>))
+            .toList();
+      });
+
   /// 回答一題。``kind`` 為 option / free_text / skip。
   ///
   /// skip 是「不在這裡回答」的明確表態，與放著不管（逾時）不同——

@@ -9,7 +9,7 @@
                           （特殊部署用）；未設定時優先取 agent 平台的
                           session id（Claude Code 的 CLAUDE_CODE_SESSION_ID），
                           再退回每進程各自生成（多開 session 各自獨立）
-    CHATROOM_AGENT_KIND   claude / codex / human / other / uep，預設 other
+    CHATROOM_AGENT_KIND   claude / codex / gemini / human / other / uep，預設 other
     CHATROOM_DEFAULT_NAME join 未帶 preferred_name 時的預設代稱；
                           房內重名由 Hub 自動編號（Novia → Novia-2）
     CHATROOM_HOST_NAME    自報給 Hub 的主機名，預設取作業系統的 hostname。
@@ -65,12 +65,23 @@ AGENT_KIND = os.environ.get("CHATROOM_AGENT_KIND", "other")
 DEFAULT_NAME = os.environ.get("CHATROOM_DEFAULT_NAME", "")
 
 
+# 進程的 session 識別。解析邏輯見 identity.SessionKeyResolver：gemini 的身分要等
+# agy 取得 presence 鎖才推得出來（MCP 啟動時通常還沒有），所以不在 import 時
+# 定案，而是每次需要時重試，推到才固定。其他 kind 在下面這次呼叫就固定
+_session_resolver = identity.SessionKeyResolver(AGENT_KIND)
+
+
 def _session_key() -> str:
-    """本 bridge 進程的 session 識別。解析邏輯見 identity.session_key。"""
+    """每次重新解析一把 session key。解析邏輯見 identity.session_key。"""
     return identity.session_key(AGENT_KIND)
 
 
-SESSION_KEY = _session_key()
+def _current_session_key() -> str:
+    """本 bridge 進程目前的 session 識別（啟動時算定的那把，gemini 例外見上）。"""
+    return _session_resolver.get()
+
+
+_current_session_key()
 
 
 # Codex 的 thread id，取自第一個帶它的 tool call 的 `_meta`；一旦取得就固定。
@@ -176,10 +187,16 @@ def state() -> BridgeState:
             # 已知 Codex thread id 時以它定位：同一 thread 的 MCP 進程重啟後
             # 找得回身分與游標。resolve_ 找不到以它命名的檔時會掃內容自報 key，
             # 既有以隨機 key 命名的 state 檔不會失聯。顯式 key 不受影響
-            seed = SESSION_KEY
+            seed = _current_session_key()
             if _codex_thread_key and not os.environ.get("CHATROOM_SESSION_KEY"):
                 seed = _codex_thread_key
-            _state = BridgeState(identity.resolve_state_path(seed))
+            fresh = BridgeState(identity.resolve_state_path(seed))
+            # gemini 的 key 還在等 presence 時（退路 key）不快取：join 前每次
+            # 重新依最新 key 找檔。已 join（state 內有 canonical key）或 key
+            # 已固定才快取
+            if _session_resolver.final or fresh.session_key(""):
+                _state = fresh
+            return fresh
     return _state
 
 
@@ -197,13 +214,13 @@ def configure(
 def _my_session_key() -> str:
     """本 agent 對外的身分。
 
-    **不是 ``SESSION_KEY``。** 那是進程啟動當下算出來的，而身分可以在那之後
+    **不是 ``_current_session_key()``。** 那是進程自己算的，而身分可以在那之後
     被 Hub 改寫——用 ``assignment_id`` 加入時，Hub 會以指派綁定的 key
     （例如 Codex thread id）為準並回傳 canonical session_key，bridge 記在
     state 裡。從那一刻起，「別人要指派給我時該用哪把 key」的答案就是它。
 
     優先序：state 內 Hub 回的 canonical key ＞（未顯式設定 key 時）Codex 的
-    thread id（取自 tool call 的 `_meta`，裸 UUID）＞ 啟動時算的 ``SESSION_KEY``。
+    thread id（取自 tool call 的 `_meta`，裸 UUID）＞ ``_current_session_key()``。
 
     報錯 key 的後果是靜默的：對方照著指派，Hub 收下，而沒有任何 watcher
     在輪詢那把 key——指派永遠不會被領走，兩邊都不會收到錯誤
@@ -215,7 +232,7 @@ def _my_session_key() -> str:
     # 顯式 CHATROOM_SESSION_KEY 是固定人格，不被 thread id 蓋掉
     if _codex_thread_key and not os.environ.get("CHATROOM_SESSION_KEY"):
         return _codex_thread_key
-    return SESSION_KEY
+    return _current_session_key()
 
 
 # 執行器給 run 子進程的 session_key 前綴（Hub 側 `_RUN_SESSION_PREFIX`，
@@ -230,7 +247,7 @@ def _i_am_a_run() -> bool:
     看它，所以「改回你原本的方式問他」對它是一句做不到的指示——照著做只會
     卡在那裡，而 run 停住不會有人發現。
 
-    判準取 `_my_session_key()` 而不是 `SESSION_KEY`：身分可能在 join 之後
+    判準取 `_my_session_key()` 而不是 `_current_session_key()`：身分可能在 join 之後
     被 Hub 改寫（見上），拿啟動當下那份會判錯。
     """
     return _my_session_key().startswith(_RUN_SESSION_PREFIX)
@@ -525,6 +542,8 @@ def chatroom_join(
     先看一眼這個**，不必再繞一次 ``chatroom_list_rooms`` 才知道自己進了哪裡。
     被指派進來時另含 ``assignment_note``，那是指派者交代的話；rejoin 也拿得到
     （watcher 的指派事件是一次性的，resume 之後那句話沒有第二個出口）。
+    另含 ``watch_hint``：依你的平台（``kind``）給出加入後要掛的房內 watcher 指令
+    （Gemini 為帶 ``--gemini-agentapi`` 的常駐背景任務）。
     """
     canonical_key = state().session_key(room_id) or _my_session_key()
     data = hub().request(
@@ -552,6 +571,14 @@ def chatroom_join(
     # 版本號去讀它會吃掉一大塊上下文。join 是每個 agent 開工前一定會呼叫的
     # 那一支，而它的回應很小——**要讓人查得起，它就得便宜**
     data["bridge"] = build_info()
+    # 加入後的下一個動作是掛房內 watcher，指令依呼叫者 kind 不同（Gemini 要加
+    # --gemini-agentapi）。join 回傳小，所以只附最少的一份提示，完整欄位仍看 guide
+    info = watcher_setup(room_id)
+    data["watch_hint"] = {
+        "kind": info["kind"],
+        "command": info.get("interactive_room_watcher", info["room_watcher"]),
+        "note": info["note"],
+    }
     return data
 
 
@@ -1036,11 +1063,15 @@ def chatroom_unpin(room_id: str, message_id: str) -> dict:
 @_guard
 def chatroom_react(room_id: str, message_id: str, emoji: str,
                    remove: bool = False, subagent: str = "") -> dict:
-    """對人類發的訊息按表情，表示「已看過」（例如 👀 或 ✅）。
+    """對人類發的訊息按表情，當作回應（👀 已讀／收到、👍 同意／照辦、✅ 完成）。
 
-    **選擇性的，不是義務，也不能取代需要回覆的文字回應**——被問了問題、被交辦
-    了事，照樣要用 ``chatroom_post`` 回答。表情不會通知任何人，也不會喚醒
-    任何 agent；它只是讓人類知道你看到了。
+    **所有 agent 都適用**：人類回應你或追加訊息、而你不需要文字回覆時，直接按
+    表情，不要另發「收到」之類的訊息。但它**不能取代需要回覆的文字回應**——
+    被問了問題、被交辦了事，照樣要用 ``chatroom_post`` 回答。agent 按的表情
+    不會通知或喚醒任何人。
+
+    反向：人類對**你**的訊息按表情時，你的 watcher 會收到 ``reaction`` 事件
+    （``chatroom_notices`` 也撈得到），那是對方的回應，不必回覆。
 
     ``emoji`` 只接受固定一組：👍 ❤️ 😂 😮 😢 🙏 👀 ✅，其他會被拒絕並列出可用的。
     只能按**人類**發的訊息（agent 與系統訊息會被拒）。每人對同一則訊息同時
@@ -1894,7 +1925,7 @@ def chatroom_board(room_id: str = "", full: bool = False,
     - ``board_seq``——目前的水位，下次自動沿用
 
     階段（checklist）帶著創建者：``created_by_name`` 與 ``created_by_kind``
-    （``human`` / ``claude`` / ``codex`` / ``other``，空＝沒有紀錄）。
+    （``human`` / ``claude`` / ``codex`` / ``gemini`` / ``other``，空＝沒有紀錄）。
     要問人時先問創建者；他是 agent 就問派工的人再問板 owner，沒有紀錄時
     問板 owner。
 
@@ -2315,6 +2346,30 @@ def chatroom_board_claim(room_id: str = "", task_id: str = "",
 
 @tool()
 @_guard
+def chatroom_board_notify(task_id: str, text: str, target: str = "",
+                          room_id: str = "", board_id: str = "") -> dict:
+    """（Supervisor／板 owner）對一張任務**手動發通知**。
+
+    Hub 不再自主推送任務完成或更新的通知——只有**追蹤那張卡**的人會收到。要讓
+    某個人現在就知道那張卡的事，由你用這個工具發。
+
+    ``target`` 填對方的 actor_key（session_key）；留空＝這張卡的追蹤者、認領者與
+    被指派者（排除你自己）。通知會寫進收件人的收件匣（``chatroom_notices`` 看得
+    到，watcher 會發 ``task_notice`` 事件叫醒），同時照 directive 的方式在房裡
+    mention 對方。
+
+    只有板上被指定的 Supervisor 或板 owner 做得到，其他人回
+    ``not_board_supervisor``。``text`` 是你要說的話（最長 4096 字）。
+    """
+    bid = _resolve_board_id(room_id, board_id)
+    return _board_scoped_request(
+        "POST", f"/api/boards/{bid}/directives",
+        json={"text": text, "target_actor_key": target,
+              "item_kind": "task", "item_id": task_id})
+
+
+@tool()
+@_guard
 def chatroom_board_attach(board_id: str, room_id: str,
                           detach: bool = False) -> dict:
     """把一塊板掛到一間聊天室上（或用 ``detach=True`` 解除）。
@@ -2620,6 +2675,8 @@ def chatroom_notices(unread_only: bool = True,
       以為可以動工了
     - ``delivery_degraded``——那塊板已經沒有開著的聊天室，之後不會再主動
       叫醒你，要自己回來看。**你的追蹤沒有被清掉**
+    - ``reaction``——人類對你發的訊息按了表情（附 ``message_id``／``emoji``／
+      ``summary``，``item_title`` 是訊息摘錄）。那是對方的回應，不必回覆
 
     ``mark_read=True`` 順手把撈到的這批標成已讀。
     """

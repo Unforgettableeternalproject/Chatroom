@@ -10,6 +10,7 @@ import '../../core/util/relative_time.dart';
 import '../../l10n/l10n.dart';
 import '../../models/board.dart';
 import '../../models/participant.dart';
+import '../../state/app_providers.dart';
 import '../../state/board_providers.dart';
 import '../../state/messages_providers.dart';
 import '../../state/rooms_providers.dart';
@@ -21,6 +22,8 @@ import 'board_dependency_picker.dart';
 import 'board_move_dialog.dart';
 import 'board_screen.dart' show cardRoute;
 import 'board_task_edit_dialog.dart';
+import 'task_notice_dialog.dart';
+import '../../widgets/uep_tap.dart';
 
 /// Task 詳情抽屜（設計稿 artboard 03，420px）。
 ///
@@ -219,7 +222,7 @@ class BoardTaskDrawer extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     BoardTask? lookup(String id) => snap?.tasks[id];
 
-    Widget row(String id, String title, Widget trailing) => InkWell(
+    Widget row(String id, String title, Widget trailing) => UepTap(
           key: ValueKey('dep-row-$id'),
           onTap: () => _openTask(context, id),
           child: Padding(
@@ -316,7 +319,7 @@ class BoardTaskDrawer extends ConsumerWidget {
           ),
         ),
         if (!readOnly) ...[
-          InkWell(
+          UepTap(
             onTap: () => _edit(context, ref),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -327,7 +330,7 @@ class BoardTaskDrawer extends ConsumerWidget {
           ),
           const SizedBox(width: 4),
         ],
-        InkWell(
+        UepTap(
           onTap: onClose,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -513,7 +516,7 @@ class BoardTaskDrawer extends ConsumerWidget {
             style:
                 UepText.mono(size: 10, color: s.inkMute, letterSpacing: 1.6)),
         const SizedBox(height: 8),
-        InkWell(
+        UepTap(
           onTap: () => context.go('/rooms/$rid?focusSeq=$seq'),
           child: IntrinsicHeight(
             child: Row(
@@ -664,6 +667,28 @@ class _TaskActionBarState extends ConsumerState<_TaskActionBar> {
       SnackBar(
           content: Text(AppLocalizations.of(context).boardTaskMovedToast)),
     );
+  }
+
+  /// 對這張卡的相關人發通知。
+  Future<void> _notifyPeople(BoardSnapshot snap) async {
+    final picked = await showTaskNoticeDialog(context, task: widget.task, snap: snap);
+    if (picked == null || !mounted) return;
+    final l10n = AppLocalizations.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final n = await ref.read(boardsApiProvider).notifyTask(
+            widget.boardId,
+            sessionKey: ref.read(appConfigProvider).deviceKey,
+            taskId: widget.task.id,
+            text: picked.text,
+            targetActorKey: picked.targetActorKey,
+          );
+      messenger.showSnackBar(SnackBar(
+          content: Text(
+              n == 0 ? l10n.boardTaskNotifyNobody : l10n.boardTaskNotifyDone(n))));
+    } on ApiException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(taskNoticeErrorText(l10n, e))));
+    }
   }
 
   Future<void> _clearAssignee(BoardActions actions) async {
@@ -970,6 +995,13 @@ extension on _TaskActionBarState {
     required bool noRoomToAssign,
   }) {
     final s = context.uep;
+    // 只有板 owner 或房內 Supervisor 看得到；真正的守門仍在 Hub（403）
+    final snap = widget.roomId != null
+        ? ref.watch(boardProvider(widget.roomId!)).value
+        : ref.watch(boardByIdProvider(widget.boardId)).value;
+    final canNotify = snap != null &&
+        (snap.myRole == 'owner' ||
+            snap.supervisesAnyRoom(ref.watch(appConfigProvider).deviceKey));
     final assigned = (widget.task.assigneeParticipantId ?? '').isNotEmpty;
     final entries = <PopupMenuEntry<VoidCallback>>[];
 
@@ -1068,6 +1100,16 @@ extension on _TaskActionBarState {
               style: UepText.sans(size: 13.5, color: s.ink)),
         ));
       }
+    }
+
+    if (canNotify) {
+      if (entries.isNotEmpty) entries.add(const PopupMenuDivider());
+      entries.add(PopupMenuItem<VoidCallback>(
+        value: () => _notifyPeople(snap),
+        height: 38,
+        child: Text(AppLocalizations.of(context).boardTaskNotifyAction,
+            style: UepText.sans(size: 13.5, color: s.ink)),
+      ));
     }
 
     if (dangerRest.isNotEmpty) {
@@ -1257,7 +1299,7 @@ class _DrawerAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.uep;
     final disabled = onTap == null || muted;
-    return InkWell(
+    return UepTap(
       onTap: onTap,
       child: Container(
         padding: bordered

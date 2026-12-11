@@ -201,6 +201,10 @@ ThemeData buildUepTheme(Brightness brightness) {
       onSurface: s.ink,
     ),
     splashFactory: InkSparkle.splashFactory,
+    // IconButton／TextButton 等 Material 元件的 hover 與按下色：預設的灰階淡色在
+    // 深色底上幾乎看不出來，統一成金色淡層（與 UepTap 同一組）
+    hoverColor: UepColors.gold.withValues(alpha: .09),
+    highlightColor: UepColors.gold.withValues(alpha: .14),
   );
   return base.copyWith(
     extensions: [s],

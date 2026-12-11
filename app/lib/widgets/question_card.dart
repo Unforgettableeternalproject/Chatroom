@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../models/question.dart';
 import '../state/composer_drafts.dart';
 import 'uep_button.dart';
+import 'uep_tap.dart';
 
 /// agent 指名問「我」的問題卡。
 ///
@@ -30,6 +31,9 @@ class QuestionCard extends ConsumerStatefulWidget {
     required this.onSkip,
     this.onPickFiles,
     this.askerOnRun = false,
+    this.showAsker = true,
+    this.banner,
+    this.onClose,
   });
 
   final Question question;
@@ -53,6 +57,16 @@ class QuestionCard extends ConsumerStatefulWidget {
   /// 提問者是派工帶進房的臨時成員（`run_id` 非空）。預設 false——查不到
   /// 提問者時維持原本的說法，在不確定的情況下改寫文案比較糟。
   final bool askerOnRun;
+
+  /// 顯示「某某在問你」那一行。問題窗格裡的題目不一定是問我的，
+  /// 發問者與對象由列本身標示，這行要關掉。
+  final bool showAsker;
+
+  /// 卡片頂端的標示列文字（代答時寫「代答：問 X 的題目」）。null＝不顯示。
+  final String? banner;
+
+  /// 收起卡片、不作答。null＝沒有關閉鈕；有 [banner] 時鈕放在標示列右側。
+  final VoidCallback? onClose;
 
   @override
   ConsumerState<QuestionCard> createState() => _QuestionCardState();
@@ -180,20 +194,45 @@ class _QuestionCardState extends ConsumerState<QuestionCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Icon(Icons.help_outline, size: 15, color: s.inkSoft),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                q.askerName == null
-                    ? l10n.chatQuestionAskerUnknown
-                    : l10n.chatQuestionAskerNamed(q.askerName!),
-                style: UepText.mono(
-                    size: 10.5, color: s.inkMute, letterSpacing: 1.4),
+          if (widget.banner != null) ...[
+            Row(children: [
+              Icon(Icons.swap_horiz, size: 15, color: UepColors.gold),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  widget.banner!,
+                  style: UepText.mono(
+                      size: 10.5, color: UepColors.gold, letterSpacing: 1.4),
+                ),
               ),
-            ),
-          ]),
-          const SizedBox(height: 10),
+              if (widget.onClose != null)
+                IconButton(
+                  onPressed: _busy ? null : widget.onClose,
+                  icon: Icon(Icons.close, size: 14, color: s.inkMute),
+                  tooltip: l10n.qProxyCardDismiss,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(),
+                  padding: const EdgeInsets.all(4),
+                ),
+            ]),
+            const SizedBox(height: 10),
+          ],
+          if (widget.showAsker) ...[
+            Row(children: [
+              Icon(Icons.help_outline, size: 15, color: s.inkSoft),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  q.askerName == null
+                      ? l10n.chatQuestionAskerUnknown
+                      : l10n.chatQuestionAskerNamed(q.askerName!),
+                  style: UepText.mono(
+                      size: 10.5, color: s.inkMute, letterSpacing: 1.4),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 10),
+          ],
           Text(q.prompt, style: UepText.sans(size: 15, color: s.ink)),
           const SizedBox(height: 14),
           if (q.options.isNotEmpty) ...[
@@ -390,7 +429,7 @@ class _OptionChip extends StatelessWidget {
       child: Material(
         color: selected ? s.bgSunken : s.bgSoft,
         borderRadius: BorderRadius.circular(999),
-        child: InkWell(
+        child: UepTap(
           borderRadius: BorderRadius.circular(999),
           onTap: enabled ? onTap : null,
           child: Container(

@@ -39,7 +39,7 @@ from . import gitops, prompts
 from .config import (SOFT_STOP_FLAG_NAME, SOFT_STOP_TIMEOUT_FLAG_NAME,
                      ProjectConfig, RunnerConfig, WorkspaceConfig,
                      apply_oauth_token, render_template)
-from .guard import TOOL_MATCHER, GuardContext
+from .guard import JIRA_ATTACH_SCRIPT_PARTS, TOOL_MATCHER, GuardContext
 from .hub import HubError
 from .procs import new_session_kwargs, no_window_kwargs
 from .stream import StreamWatcher
@@ -47,6 +47,8 @@ from .stream import StreamWatcher
 log = logging.getLogger(__name__)
 
 HOOKS_DIR = Path(__file__).resolve().parent / "hooks"
+# PreToolUse／PreCompact hook 的逾時（秒）。見 `_write_run_files` 的說明
+HOOK_TIMEOUT_SECONDS = 60
 # 永遠 exit 1 的 askpass：git 問不到密碼就直接失敗，不會停在那裡等人
 ASKPASS_SCRIPT = HOOKS_DIR / ("askpass-deny.cmd" if os.name == "nt"
                               else "askpass-deny.sh")
@@ -152,6 +154,50 @@ ACLI_WRITE_RULES = ("acli jira workitem comment create:*",
                     "acli jira workitem transition:*")
 
 
+ACLI_AUTH_TIMEOUT_SECONDS = 15.0
+_ACLI_AUTH_TYPE_RE = re.compile(r"authentication\s+type\s*[:=]\s*(\S+)",
+                                re.IGNORECASE)
+ACLI_AUTH_EXPECTED = "api_token"
+
+
+async def acli_auth_warning(env: dict[str, str] | None = None,
+                            timeout: float = ACLI_AUTH_TIMEOUT_SECONDS) -> str:
+    """`acli jira auth status` 的登入方式不是 api_token 時回一句告警，否則回空。
+
+    只告警、不擋開跑：acli 不存在、逾時、叫不起來都只記 log 回空字串
+    （沒裝 acli 的機器不該每筆 run 都被吵）；叫得動但輸出看不出登入方式
+    （多半是沒登入）才回告警。
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "acli", "jira", "auth", "status",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env=env, **no_window_kwargs())
+    except (OSError, ValueError) as exc:
+        log.info("acli jira auth status 叫不起來：%s", exc)
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.kill()
+        log.warning("acli jira auth status 逾時（%s 秒），略過檢查", timeout)
+        return ""
+    text = out.decode("utf-8", "replace")
+    match = _ACLI_AUTH_TYPE_RE.search(text)
+    if match is None:
+        log.warning("acli 登入狀態看不出登入方式（退出碼 %s）：%s",
+                    proc.returncode, text.strip()[:200])
+        return ("acli 登入狀態無法確認（可能沒登入），"
+                "Jira 操作可能失敗；應以 API token 登入。")
+    kind = match.group(1).strip().lower()
+    if kind != ACLI_AUTH_EXPECTED:
+        log.warning("acli 的登入方式是 %s，不是 %s", kind, ACLI_AUTH_EXPECTED)
+        return (f"acli 的登入方式是 {kind}，不是 {ACLI_AUTH_EXPECTED}；"
+                "Jira 操作可能中途失效，請改以 API token 登入。")
+    return ""
+
+
 def acli_allow_rules(write: bool) -> list[str]:
     """Bash 與 PowerShell 各一份（Windows 上模型常選 PowerShell）。"""
     names = ACLI_READ_RULES + (ACLI_WRITE_RULES if write else ())
@@ -159,9 +205,40 @@ def acli_allow_rules(write: bool) -> list[str]:
             for tool in ("Bash", "PowerShell")]
 
 
+# Jira 附件腳本（`jira-ticket-workflow` skill）的精確前綴放行。
+# 讀取（list／download）所有派工都放行；寫入正式 Jira 的 upload 只給
+# WRITE_KINDS。規則裡的腳本路徑是**允許根解析後的絕對路徑（正斜線）**：
+# PreToolUse hook 會把相對或反斜線寫法改寫成這個形式（見
+# guard.canonical_jira_attach_command），這裡才比對得到。其他子指令、其他
+# 路徑都不在清單裡，會回到 auto mode 分類器。`--out`／upload 檔案的位置由
+# 守衛（guard._check_jira_attach）限制在寫入範圍內
+JIRA_ATTACH_SCRIPT_REL = "/".join(JIRA_ATTACH_SCRIPT_PARTS)
+JIRA_ATTACH_READ_SUBS = ("list", "download")
+JIRA_ATTACH_WRITE_SUBS = ("upload",)
+JIRA_ATTACH_PYTHON_HEADS = ("python", "python3", "py")
+
+
+def jira_attachment_rules(roots: list[Path] | None, write: bool) -> list[str]:
+    """每個存在該腳本的允許根 × python 頭 × 子指令 × Bash／PowerShell。"""
+    subs = JIRA_ATTACH_READ_SUBS + (JIRA_ATTACH_WRITE_SUBS if write else ())
+    seen: list[str] = []
+    for root in roots or []:
+        try:
+            script = Path(root).resolve().joinpath(*JIRA_ATTACH_SCRIPT_PARTS)
+        except OSError:  # pragma: no cover
+            continue
+        if not script.is_file() or script.as_posix() in seen:
+            continue
+        seen.append(script.as_posix())
+    return [f"{tool}({head} {path} {sub}:*)"
+            for path in seen for head in JIRA_ATTACH_PYTHON_HEADS
+            for sub in subs for tool in ("Bash", "PowerShell")]
+
+
 def allowed_tools(kind: str, extra: list[str] | None = None,
                   skills: list[str] | None = None,
-                  mcp_servers: list[str] | None = None) -> list[str]:
+                  mcp_servers: list[str] | None = None,
+                  jira_roots: list[Path] | None = None) -> list[str]:
     """這筆 run 要預先授權哪些工具。順序穩定，方便測試與 log 比對。
 
     ``skills`` 是這一輪要授權的 skill 名：工作區的 `primary_skill`（不分
@@ -181,6 +258,7 @@ def allowed_tools(kind: str, extra: list[str] | None = None,
     if kind in WRITE_KINDS or kind == RELEASE_CONFLICT_KIND:
         tools += list(WRITE_ALLOWED_TOOLS)
     tools += acli_allow_rules(kind in WRITE_KINDS)
+    tools += jira_attachment_rules(jira_roots, kind in WRITE_KINDS)
     for name in skills or []:
         entry = f"Skill({name})"
         if name and entry not in tools:
@@ -2490,11 +2568,15 @@ class RunExecutor:
         # 等 repo 鎖時已經報過一次 running（`_on_wait`）：這裡再報 spawn
         # 會是 running→running 且 reason 不在 Hub 的同狀態白名單裡，
         # 送出去只換一句無害但誤導人的 409 警告
+        # 開跑前看一眼 acli 的登入方式（只告警、不擋；附註沿用 running 回報）
+        acli_note = await acli_auth_warning(env)
         if not self._pre_reported_running:
             # 並行寫入時附註要帶一句：面板上只看得到回報，看不到執行器的 log，
             # 而「這筆 run 沒有獨佔工作樹」是看結果的人需要知道的前提
             note = ("" if single_writer(run) or run["kind"] not in WRITE_KINDS
                     else PARALLEL_WRITE_NOTE)
+            if acli_note:
+                note = f"{note} {acli_note}".strip()
             await self._report(run_id, RunOutcome("running", reason="spawn",
                                                   result=note))
 
@@ -2629,9 +2711,12 @@ class RunExecutor:
     def _argv(self, prompt: str, contract: str, project: WorkspaceConfig,
               run_dir: Path, resume: str, kind: str = "") -> list[str]:
         # 優先載入的 skill 不分 kind 都要授權，否則契約叫它就卡權限提示
+        # Jira 附件腳本可能在 skill 目錄，也可能在專案的 repo 裡
+        jira_roots = [*project.skill_dirs,
+                      *(p.path for p in project.projects.values())]
         tools = allowed_tools(kind, self.cfg.extra_allowed_tools,
                               project.all_skills_for(kind),
-                              self.cfg.allowed_mcp_servers)
+                              self.cfg.allowed_mcp_servers, jira_roots)
         denied = disallowed_tools(self.cfg.allowed_mcp_servers,
                                   self.cfg.extra_allowed_tools)
         argv = list(self.cfg.claude_bin) + [
@@ -2681,6 +2766,10 @@ class RunExecutor:
             "CHATROOM_RUNNER_RUN_DIR": str(run_dir),
             "CHATROOM_DOWNLOAD_DIR": str(run_dir / DOWNLOADS_DIR_NAME),
         })
+        if self.cfg.jira_env_file:
+            # Jira 附件腳本讀的憑證檔（JIRA_EMAIL／JIRA_API_TOKEN 放在裡面）。
+            # 只透傳檔案路徑，不把值放進環境；檔案本身列入守衛的保護路徑
+            env["JIRA_ENV_FILE"] = self.cfg.jira_env_file
         # 子 claude 的執行旗標。放進程環境：啟動當下就在，不必依賴 run 的
         # settings.json `env` 何時套用。一律蓋掉執行器本身環境帶進來的同名值
         env.update(CHILD_CLAUDE_ENV)
@@ -3162,12 +3251,15 @@ class RunExecutor:
                     # ⚠️ 一定要含 PowerShell：Windows 上模型預設選它，
                     # 只擋 Bash 的話 `echo hi` 直接跑過去
                     "matcher": TOOL_MATCHER,
-                    "hooks": [{"type": "command",
+                    # timeout（秒）明設：預設是 600。Claude Code 的 hook 逾時
+                    # 是**非阻斷**（不擋工具、照常走權限流程），所以守衛自己
+                    # 有 25 秒的時限、到了就 exit 2；這個值是更外層的保險
+                    "hooks": [{"type": "command", "timeout": HOOK_TIMEOUT_SECONDS,
                                "command": f'"{python}" "{hook}"'}],
                 }],
                 "PreCompact": [{
                     "matcher": "",
-                    "hooks": [{"type": "command",
+                    "hooks": [{"type": "command", "timeout": HOOK_TIMEOUT_SECONDS,
                                "command": f'"{python}" "{precompact}"'}],
                 }],
             }
@@ -3223,7 +3315,10 @@ class RunExecutor:
                              # SSH 簽章私鑰（暫時措施）：路徑經 GIT_CONFIG_*
                              # 交給了 run，Read／Write 要精確擋下
                              *([Path(self.cfg.agent_signing_key)]
-                               if self.cfg.agent_signing_key else [])],
+                               if self.cfg.agent_signing_key else []),
+                             # Jira 憑證檔：腳本自己讀，agent 不必也不該讀
+                             *([Path(self.cfg.jira_env_file)]
+                               if self.cfg.jira_env_file else [])],
             # run 目錄整個在 state_dir 底下，本來會被「執行器自己的目錄」擋掉。
             # 附件是 agent 自己要來的，讀得到才有意義——只鑿這一個洞
             downloads_dir=downloads,
@@ -3233,6 +3328,9 @@ class RunExecutor:
             else [],
             # 只有 release_fix 會帶：push／tag／merge 的放寬範圍
             release_push=dict(release_push or {}),
+            # 起 claude 時 `--add-dir` 的 skill 目錄：它們底下的
+            # `.claude/skills/` 可讀、可執行（寫入與其餘 .claude 照擋）
+            skill_dirs=list(project.skill_dirs) if project else [],
         )
         (run_dir / "guard.json").write_text(
             json.dumps(ctx.to_dict(), ensure_ascii=False, indent=2),
