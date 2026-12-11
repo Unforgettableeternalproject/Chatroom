@@ -77,6 +77,7 @@ state_dir 下（與 `claude-config` 同層）放一個 `claude-oauth-token` 檔�
 | `require_gpg` | 自檢要不要驗簽章（預設 true） |
 | `gpg_bin` | 自檢用哪一支 gpg。留空＝跟 git 同源（`git config --get gpg.program`），再退回 PATH 上的 `gpg`。排程工作的 PATH 跟互動 shell 不一樣 |
 | `agent_signing_key` | **暫時措施，清空即停用**（預設空）。SSH 私鑰路徑：有值時 run 進程的 commit 改用這把 key 做 SSH 簽章（以 `GIT_CONFIG_*` 覆寫 `gpg.format=ssh`、`user.signingkey`、`gpg.ssh.program`），自檢也改驗 `ssh-keygen -Y sign`、不跑 gpg 探針。本機 git 設定與互動 session 不受影響，仍是 GPG。給 GPG passphrase 快取會過期、又沒有人能按 pinentry 的期間用。私鑰**必須放在 `.ssh` 或 `.gnupg` 目錄下**（例如 `~/.ssh/chatroom_agent_signing`），否則設定載入失敗（啟動不起來；重讀時維持舊設定）：路徑會交給 run，guard 只對這類目錄擋 Read 與 shell 參數。guard 是指令層的防護，擋不住經環境變數或腳本的間接讀取；GitHub 上只登記為 Signing Key，不要登記成 Authentication Key |
+| `jira_env_file` | Jira 附件腳本（`jira-ticket-workflow/scripts/jira_attachments.py`）讀的憑證檔路徑（內含 `JIRA_EMAIL`／`JIRA_API_TOKEN`；腳本也認進程環境裡的這兩個變數，優先於檔案）。有值時 run 的 claude 進程會多一個環境變數 `JIRA_ENV_FILE`（只傳路徑），這個檔案同時列入守衛的保護路徑（agent 讀不到內容）。留空＝不帶。部署值例：`E:/ProgramFiles/Chatroom/Runner/jira.env` |
 | `agent_allowed_signers` | 搭配 `agent_signing_key`：`gpg.ssh.allowedSignersFile` 的路徑。可空，空＝不覆寫 |
 | `ssh_keygen_bin` | 搭配 `agent_signing_key`：簽章與自檢用的 `ssh-keygen`。留空＝PATH 上的 `ssh-keygen`（排程工作的 PATH 可能沒有，Git for Windows 自帶一支） |
 | `claude_bin` | `claude` 的路徑。要帶參數請給陣列 |
@@ -180,6 +181,7 @@ matcher：`Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Glob|Grep`
 - 讀取型工具（`Read`／`Glob`／`Grep`）：**不限 cwd**，但路徑或 glob 命中
   `.env*`／`*.pem`／`*.key`／`*.p12`／`id_rsa*`／`.ssh`／`.gnupg`／`.claude`／
   `.claude.json`／`credentials*`／執行器自己的目錄就擋。
+- **Jira 附件腳本**（`<允許根>/.claude/skills/jira-ticket-workflow/scripts/jira_attachments.py`）：`list`／`download` 以 `--allowedTools` 的精確前綴規則（`python`／`python3`／`py` × Bash／PowerShell，路徑為允許根解析後的絕對路徑）對所有派工放行，`upload`（寫入正式 Jira）只給 WRITE_KINDS。cwd 在子 repo 時寫的相對或反斜線路徑，由 PreToolUse hook 改寫成規則比對得到的絕對路徑（只改腳本那一個 token，且指令必須是單一指令，pipe／串接不改寫）。`--out` 與 `upload` 的檔案參數須落在 repo／`extra_write_dirs`／run 附件目錄以內，含 `~`、變數或相對路徑而 cwd 不明者一律擋。開跑前會跑 `acli jira auth status`，登入方式不是 `api_token`（或看不出）時在 running 回報附註告警，不擋開跑。
 - **`.claude/skills/` 的唯讀例外**：路徑正規化後（相對路徑以 hook 事件的 `cwd`
   解析——官方文件：呼叫當下 shell 的目錄，隨 Claude 的 `cd` 移動；`..`／大小寫／
   反斜線／Git Bash 的 `/c/...` 都先解開）落在**允許根目錄**（專案的 repo 與設定的

@@ -1543,6 +1543,121 @@ def _skills_use_denied(head: str, tokens: list[str],
             "（含改檔、複製、輸出型參數）不開放。")
 
 
+# ── Jira 附件腳本（jira-ticket-workflow/scripts/jira_attachments.py）──────
+# 形狀：`python <允許根>/.claude/skills/jira-ticket-workflow/scripts/
+# jira_attachments.py list|download|upload <KEY> ...`。腳本本身已經能被
+# skills 例外跑起來；這裡補兩件事：
+# 1. `--out DIR`（download）與 `upload` 的檔案參數是**路徑**，要落在寫入範圍
+#    （repo／extra_write_dirs／這筆 run 的附件目錄）以內；
+# 2. `canonical_jira_attach_command`：給 hook 把腳本路徑改寫成「允許根解析後的
+#    絕對路徑」，`--allowedTools` 的精確前綴規則（run.jira_attachment_rules）
+#    才比對得到（cwd 在子 repo 時模型常寫 `../.claude/...`）。
+JIRA_ATTACH_SCRIPT_PARTS = (".claude", "skills", "jira-ticket-workflow",
+                            "scripts", "jira_attachments.py")
+JIRA_ATTACH_SUBCOMMANDS = ("list", "download", "upload")
+_JIRA_COMPOUND_RE = re.compile(r"[|&;<>`\n\r]|\$\(")
+
+
+def jira_attach_script_path(raw: str, ctx: GuardContext,
+                            base: Path | None) -> Path | None:
+    """token 解析後若恰是某個允許根底下的 Jira 附件腳本，回傳規範化的路徑
+    （以那個允許根為準）；否則 None。"""
+    text = _normalize_token_path(raw)
+    if text is None or any(ch in text for ch in "*?["):
+        return None
+    resolved = _resolve_from(text, base)
+    if resolved is None:
+        return None
+    for root in _skills_read_roots(ctx):
+        rel = _relative_parts(resolved, root)
+        if rel is not None and [s.lower() for s in rel] == list(
+                JIRA_ATTACH_SCRIPT_PARTS):
+            return root.joinpath(*JIRA_ATTACH_SCRIPT_PARTS)
+    return None
+
+
+def _jira_attach_path_args(tokens: list[str], script: int) -> list[str]:
+    """腳本之後會被當成本機路徑寫入／讀取的參數：`--out` 的值，與 upload 的
+    檔案。tokens 是整段指令（含直譯器與腳本），script 是腳本的 index。"""
+    args = [_unquote(t) for t in tokens[script + 2:]]
+    sub = (_unquote(tokens[script + 1]).lower()
+           if len(tokens) > script + 1 else "")
+    paths: list[str] = []
+    i = 0
+    positional = 0
+    while i < len(args):
+        a = args[i]
+        low = a.lower()
+        if low == "--out":
+            if i + 1 < len(args):
+                paths.append(args[i + 1])
+            i += 2
+            continue
+        if low.startswith("--out="):
+            paths.append(a.split("=", 1)[1])
+        elif low in ("--max-mb",):
+            i += 2
+            continue
+        elif a.startswith("-"):
+            pass
+        else:
+            positional += 1
+            # upload <KEY> <FILE>...：第一個位置參數是票號，其餘是檔案
+            if sub == "upload" and positional > 1:
+                paths.append(a)
+        i += 1
+    return paths
+
+
+def _check_jira_attach(tokens: list[str], ctx: GuardContext,
+                       st: "_CmdState") -> Decision:
+    """Jira 附件腳本的路徑參數必須落在寫入範圍內（沿用 check_path）。"""
+    script = _script_index(_head_of(tokens), tokens)
+    if script is None or jira_attach_script_path(
+            tokens[script], ctx, st.base) is None:
+        return ALLOW
+    for raw in _jira_attach_path_args(tokens, script):
+        text = _normalize_token_path(raw)
+        if text is None:
+            return _deny("jira_attach_path",
+                         f"附件路徑「{raw}」含變數或 ~，無法確認位置。"
+                         "請改用明確的路徑。")
+        target = _resolve_from(text, st.base)
+        if target is None:
+            return _deny("jira_attach_path",
+                         f"附件路徑「{raw}」無法解析（相對路徑需要已知的"
+                         "工作目錄）。請改用絕對路徑。")
+        decision = check_path(str(target), ctx)
+        if not decision.allowed:
+            return decision
+    return ALLOW
+
+
+def canonical_jira_attach_command(command: str,
+                                  ctx: GuardContext) -> str | None:
+    """單一 `python <jira_attachments.py> list|download|upload ...` 指令回傳
+    「腳本路徑改成允許根解析後的絕對路徑（正斜線）」的版本；不是這個形狀、
+    已經是規範形式或路徑含空白時回 None。
+
+    只改腳本那個 token，其餘參數原樣保留。必須在 `check_command` 放行之後才
+    呼叫（改寫的結果是原指令的同義寫法，不放寬任何東西）。"""
+    if _JIRA_COMPOUND_RE.search(command):
+        return None
+    tokens = tokenize(command.strip())
+    if len(tokens) < 3 or _head_of(tokens) not in PYTHON_HEADS:
+        return None
+    if _unquote(tokens[2]).lower() not in JIRA_ATTACH_SUBCOMMANDS:
+        return None
+    base = shell_base(ctx)
+    canon = jira_attach_script_path(tokens[1], ctx, base)
+    if canon is None:
+        return None
+    text = canon.as_posix()
+    if any(ch.isspace() for ch in text) or text == tokens[1]:
+        return None
+    return " ".join([tokens[0], text, *tokens[2:]])
+
+
 def _check_segment(segment: str, ctx: GuardContext,
                    st: "_CmdState | None" = None,
                    tokens: list[str] | None = None) -> Decision:
@@ -1665,6 +1780,10 @@ def _check_segment(segment: str, ctx: GuardContext,
         if reason:
             return _deny("skills_not_readonly",
                          reason + SKILLS_READ_NOTE)
+        decision = (_check_jira_attach(tokens, ctx, st)
+                    if head in PYTHON_HEADS else ALLOW)
+        if not decision.allowed:
+            return decision
         st.skills_used = True
     return ALLOW
 

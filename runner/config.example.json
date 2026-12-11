@@ -16,6 +16,8 @@
   "require_gpg": true,
   "_agent_signing_key說明": "暫時措施，清空即停用。填 SSH 私鑰路徑（必須在 .ssh 或 .gnupg 目錄下，例如 ~/.ssh/chatroom_agent_signing）時，run 的 commit 改用 SSH key 簽章、自檢改驗 ssh-keygen；本機 git 與互動 session 仍是 GPG。agent_allowed_signers 可空；ssh_keygen_bin 留空＝PATH 上的 ssh-keygen。",
   "agent_signing_key": "",
+  "_jira_env_file說明": "Jira 附件腳本（jira_attachments.py）讀的憑證檔（JIRA_EMAIL／JIRA_API_TOKEN）。有值時起 claude 會帶入環境變數 JIRA_ENV_FILE（只傳路徑），並列入守衛保護路徑；留空＝不帶。",
+  "jira_env_file": "",
   "agent_allowed_signers": "",
   "ssh_keygen_bin": "",
   "claude_bin": "claude",

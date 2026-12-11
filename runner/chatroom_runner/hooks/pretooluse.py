@@ -39,6 +39,7 @@ from pathlib import Path
 # 這支殼自己只依賴標準函式庫，載入失敗一律 exit 2。
 INJECT_CURSOR_NAME = INJECT_FILE_NAME = SOFT_STOP_FLAG_NAME = ""
 GuardContext = apply_event_cwd = check_tool = None
+canonical_jira_attach_command = None
 GUARDED_TOOLS: frozenset = frozenset()
 
 # 守衛自己的時限（秒）。Claude Code 的 hook 逾時是**非阻斷**：逾時的 PreToolUse
@@ -60,6 +61,8 @@ def _load_guard() -> None:
     names["GuardContext"] = guard.GuardContext
     names["apply_event_cwd"] = guard.apply_event_cwd
     names["check_tool"] = guard.check_tool
+    names["canonical_jira_attach_command"] = (
+        guard.canonical_jira_attach_command)
     names["GUARDED_TOOLS"] = frozenset(guard.TOOL_MATCHER.split("|"))
 
 HANDOFF_MESSAGE = (
@@ -338,6 +341,12 @@ def _main() -> int:
         stripped = strip_cd_before_acli(
             tool_name, str(tool_input.get("command") or ""),
             str(event.get("cwd") or ""))
+        if (stripped is None
+                and tool_name in ("Bash", "PowerShell")):
+            # Jira 附件腳本：腳本路徑改成允許根解析後的絕對路徑，
+            # `--allowedTools` 的精確前綴規則才比對得到（見 run.jira_attachment_rules）
+            stripped = canonical_jira_attach_command(
+                str(tool_input.get("command") or ""), ctx)
         if stripped is not None:
             # updatedInput 會整個取代 input，其他欄位（description 等）要帶著
             out["updatedInput"] = {**tool_input, "command": stripped}
