@@ -173,6 +173,11 @@ python -m venv /tmp/hub-venv
   `~/.gemini/config/skills/chatroom/SKILL.md`（`--gemini-skill-dir` 可改位置），教 agent
   加入後以常駐背景任務掛 `--gemini-agentapi` watcher（路徑已填成這台的）。
 
+  `--targets` 含 `codex`（預設就含）時，另裝一份 Codex 技能到
+  `~/.codex/skills/chatroom/SKILL.md`（`--codex-skill-dir` 可改位置）。Codex 由桌面 App
+  內建轉送以 `codex queue` 喚醒、代送 heartbeat，所以這份技能教 agent **不要自己掛
+  watcher**；樣板沒有佔位符，內容與機器無關。
+
   ⚠️ **不要用 `chatroom_watch` 做這件事。** 那支 MCP 工具是「追蹤任務板上的
   一張卡」（必填 `task_id`），跟背景通知無關，只是名字像——實測有 agent
   就是這樣掛錯的。任何 client 都能用 `chatroom_guide()` 取得正確指令，

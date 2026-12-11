@@ -24,6 +24,7 @@ import '../../state/notification_providers.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/settings_form.dart';
 import '../../widgets/invite_manager.dart';
+import '../../widgets/readonly_token_manager.dart';
 import '../../widgets/uep_button.dart';
 import '../../widgets/uep_tab_bar.dart';
 import '../../ws/ws_client.dart';
@@ -410,6 +411,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         Divider(color: s.line, height: 1),
         const SizedBox(height: 22),
         const InviteManager(),
+        const SizedBox(height: 26),
+        Divider(color: s.line, height: 1),
+        const SizedBox(height: 22),
+        const ReadonlyTokenManager(),
       ],
     );
   }

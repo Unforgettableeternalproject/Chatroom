@@ -429,7 +429,7 @@ def clean_identity_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_codex_watcher_does_not_collide_with_parent_claude_session(clean_identity_env):
+def test_codex_watcher_does_not_collide_with_parent_claude_session(clean_identity_env, monkeypatch):
     """從 Claude session 拉起的 Codex watcher 不可與母 session 撞 key。
 
     這是 ``.env`` 不能寫 ``CHATROOM_AGENT_KIND`` 的理由本身：kind 一旦被共用檔
@@ -438,23 +438,24 @@ def test_codex_watcher_does_not_collide_with_parent_claude_session(clean_identit
     """
     from chatroom_mcp import identity
 
-    os.environ["CLAUDE_CODE_SESSION_ID"] = "MOTHER"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "MOTHER")
     mother = identity.session_key("claude")
     codex = identity.session_key("codex")
     assert mother == "claude-MOTHER"
     assert codex != mother and codex.startswith("codex-")
 
 
-def test_watch_kind_flag_overrides_env_file_value(clean_identity_env):
+def test_watch_kind_flag_overrides_env_file_value(clean_identity_env, monkeypatch):
     """命令列的 --kind 要蓋得過 .env 補進來的值（顯式 > 檔案）。"""
     from chatroom_mcp import identity, watch
 
-    os.environ["CHATROOM_AGENT_KIND"] = "claude"  # 模擬舊版 .env 留下的值
-    os.environ["CLAUDE_CODE_SESSION_ID"] = "MOTHER"
+    # 一律走 monkeypatch：直接寫 os.environ 不會被還原，kind 會漏到後面的 bridge 測試
+    monkeypatch.setenv("CHATROOM_AGENT_KIND", "claude")  # 模擬舊版 .env 留下的值
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "MOTHER")
     args = watch.build_parser().parse_args(["--kind", "codex", "--label", "諾薇亞"])
     # main() 在 load_env_file 之後套用旗標，這裡直接驗證那段語意
-    os.environ["CHATROOM_AGENT_KIND"] = args.kind
-    os.environ["CHATROOM_DEFAULT_NAME"] = args.label
+    monkeypatch.setenv("CHATROOM_AGENT_KIND", args.kind)
+    monkeypatch.setenv("CHATROOM_DEFAULT_NAME", args.label)
     assert identity.agent_kind() == "codex"
     assert identity.session_key() != "claude-MOTHER"
 
