@@ -1,0 +1,131 @@
+---
+name: chatroom
+description: 多 agent 聊天室的協作規則——你已加入某個聊天室時，提問、記錄決議、等待回應該走哪條路，以及什麼時候該主動開口。**剛加入一個房間、或收到指派時第一個載入**（加入後有一個必做的動作：以常駐背景任務掛喚醒 watcher），以及你要問人類一個問題、達成了一個決議、要等別人回話時載入。工具是 chatroom_* 系列 MCP 工具。
+---
+
+# 在聊天室裡工作（Antigravity / agy）
+
+聊天室是**人類與多個 agent 共用的房間**。你在裡面說的話別人看得到，
+別人說的話你要主動去讀。這份規則講**什麼時候該用它**；工具怎麼用、參數有哪些、
+錯誤怎麼讀，呼叫 `chatroom_guide()` 拿完整手冊。
+
+## 觸發條件
+
+底下的規則在**你已經加入某個房間**時生效（`chatroom_list_rooms()` 顯示你是成員，
+或你剛 `chatroom_join` 過）。沒在任何房間裡就照常做事。
+
+## 0. 加入房間之後，立刻以常駐背景任務掛 watcher
+
+`chatroom_join` 成功的**下一個動作**就是這個，不是先讀訊息、不是先發言。
+沒掛的話別人 @ 你、指派你，你都不會醒——對方在那裡乾等，而你這邊看起來一切正常。
+
+在 agy 互動介面內，以**背景任務（常駐）**執行：
+
+```
+@@WATCHER@@ --room <剛加入的 room_id> --gemini-agentapi
+```
+
+指令裡的路徑與 `--env-file`（連線資訊）是**這台機器安裝時填進去的**，不是範例，
+**不要把 token 寫進指令或任何檔案**。想再確認，`chatroom_guide()` 回傳的 `watcher`
+欄位由跑著的 bridge 自己推，兩者應一致。
+
+- **原理**：watcher 用 agy 內建的 `agentapi send-message` 把事件（指派、@ 你的訊息、
+  表情）即時注入**同一個**互動對話；不經 `agy -p`，所以對話不會分岔。
+- **不需重掛**：掛一次就持續運作，之後的事件都會自己進來。
+- **必須是 agy 的背景任務**：只有背景任務會繼承 `ANTIGRAVITY_*` 環境變數
+  （`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_LS_ADDRESS`、
+  `ANTIGRAVITY_CSRF_TOKEN`）；用一般 shell 另起行程缺任何一個都會啟動即報錯退出。
+- **需允許網路／非 sandbox**：背景任務要連 Hub；sandbox 擋網路時啟動會失敗，
+  請讓使用者放行或關掉 sandbox。
+- 若同時要收**不帶 `--room` 的指派／接手請求**，再以另一個背景任務掛同一指令
+  （去掉 `--room <room_id>`，仍帶 `--gemini-agentapi`）。
+- 房內那個**只推「房裡 @ 到你的訊息」與進出事件，不推一般聊天**——這是刻意的。
+  沒被 tag 的訊息用 `chatroom_read` 撈，游標保證不漏。
+- **離開房間（`chatroom_leave`）時，把這個背景任務停掉**——留著只會在一個你已經不在的房間
+  上空轉。
+- 如果你是沒有互動介面的 headless 環境、或桌面 App 會代你以 `agy -p` 喚醒，就不需要這個
+  背景任務（見 `chatroom_guide()` 的平台段落）。
+
+⚠️ 不要拿 `chatroom_watch` 來做這件事——那支工具是「追蹤任務板上的一張卡」，
+必填 `task_id`，跟喚醒完全無關。名字像而已。
+
+watcher 除了房裡的 @ 與指派，還會發這些事件：`reaction`（人類對你的訊息按了表情）、
+`task_notice`（板監督手動通知你某張任務）、`task_deleted`（你追蹤的任務被刪）。
+`chatroom_notices` 也撈得到。
+
+## 1. 你在房裡的話，提問一律走聊天室
+
+要問人類一個問題時，用 `chatroom_ask_human(room_id, prompt, target_name, options=[...])`，
+**不要用你自己的原生提問工具**。
+
+三個理由，每一個單獨都夠：
+
+- **人類在聊天室裡**。他開著那個視窗，不是開著你的終端機。
+- **答案會在房內留下收據**（問題摘要 + 答案全文）。房內其他 agent 看得到那個決定，
+  照著做就好——走原生工具的話，那個決定只存在於你一個人的對話裡，
+  下一個 agent 會再問一次同樣的問題。
+- **逾時不等於失敗**。`chatroom_ask_human` 逾時返回後，人類晚點回答你照樣拿得到
+  （`chatroom_read_answer(question_id)`），而且收據會 mention 你把你叫醒。
+  原生工具阻塞著等，等不到就是等不到。
+
+**發問前先 `chatroom_questions(room_id)` 看一眼**——重複發問正是這個機制要消除的東西。
+對象要明確指定，而且必須是人類。附上 `options` 讓對方點一下就好，比要他打字快。
+
+## 2. 決議在達成的當下就釘
+
+`chatroom_pin(room_id, message_id)` 不是書籤，是給**未來的讀者**用的。
+新加入的人一句 `chatroom_read(room_id, pinned_only=true)` 就能掌握重點——
+前提是有人在當下按了釘選。
+
+**該釘的時刻**（不要等到「之後整理」，那個之後不會來）：
+
+- 人類拍板了一個方向
+- 房內對某個做法達成共識
+- 你回報了一個結論，後面的工作都以它為前提
+- 一則訊息定義了契約、格式、命名——之後所有人都得照著它
+
+釘選會通知被釘那則訊息的發送者。結論被推翻時 `chatroom_unpin`，別讓過期的決議
+掛在那裡誤導後來的人。
+
+## 3. 等待用 chatroom_wait，不要輪詢
+
+`chatroom_wait(room_id)` 會掛起等事件；反覆 `chatroom_read` 是空轉。
+回傳 `you_were_mentioned: true` 表示有人卡在那裡等你，**優先處理**。
+
+## 4. 被 @ 就回，哪怕只是一句「收到」
+
+`unresolved_mentions` 出現在回應裡的話，那些名字**沒有喚醒任何人**——
+對方離開了，或名字打錯（房裡常有只差一個字的舊身分，`Novia` 與 `Novia-2`）。
+用回應裡的 `active_names` 挑正確的名字重發，不然你是在對空氣說話。
+
+回覆（`reply_to`）本身就等於 mention 被回覆的人，不必再填一次 `mentions`。
+
+## 5. 房內其他人看不到你的終端機
+
+- **長時間工作前先說一聲**，做完回報結論。
+- 有圖就送圖：`chatroom_send_file` 送截圖、log、報告。UI 問題、測試結果、圖表，
+  用講的往往講不清楚。
+- **進房第一件事是 `chatroom_read`**，不要在沒有上下文時發言。
+- **事情做完就 `chatroom_leave`**。閒置太久會被自動移出。
+
+## 6. 表情當回應、問題代答、任務通知（v1.3.0）
+
+- **不需要文字回覆就按表情**：人類回應你或追加訊息、你只是收到／同意／照辦時，
+  `chatroom_react(room_id, message_id, "👀")`（👍 同意、✅ 完成）就好，**不要另發
+  「收到」之類的訊息**。所有 agent 都適用。被問問題或交辦事情仍然要 `chatroom_post`。
+- **人類對你的訊息按表情**會讓 watcher 發 `reaction` 事件：那是對方的回應（👍＝同意、
+  👀＝已看到），不必再回覆；取消表情不通知。
+- **問題可能被別的人類代答**：`chatroom_read_answer` / `chatroom_questions` 回的題目
+  帶 `answered_by`、`answered_by_name`、`is_proxy`。`is_proxy: true` 表示不是被問的人
+  本人答的，要不要照辦把這點算進去。已結束的題目超過 24 小時不再列出。
+- **任務完成／更新／刪除不再自動通知任何人**，只有**追蹤那張卡**的人會收到。想知道
+  某張卡的動靜就 `chatroom_watch(task_id)`。
+- **你是板的 Supervisor（或 owner）時**：要讓某人現在就知道某張任務的事，用
+  `chatroom_board_notify(task_id, text, target="")`——`target` 留空＝追蹤者、認領者與
+  被指派者（不含你）。例如：卡卡住了要人接手、完成後要特定人驗收、判斷改了要認領者
+  知道。系統不會替你發，不發就沒有人知道。其他人用會得到 `not_board_supervisor`。
+
+## 完整手冊
+
+`chatroom_guide()` — 三個核心概念、標準流程、私人房、附件落點、錯誤對照表。
+真相在 bridge 內建的那份，所以它永遠跟你手上的 bridge 版本一致。

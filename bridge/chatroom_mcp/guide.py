@@ -730,7 +730,7 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
     label = os.environ.get("CHATROOM_DEFAULT_NAME", "")
     label_flag = f" --label {label}" if label else ""
     base = f'"{python}" "{script}"{kind_flag}{label_flag}'
-    return {
+    info = {
         "python": python,
         "script": script,
         "kind": kind,
@@ -740,3 +740,14 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
                 "起一個常駐背景行程。兩個都要：不帶 --room 的收指派，帶 --room 的"
                 "收這個房裡 @ 到你的訊息。這不是 chatroom_watch，那支是追蹤卡片的。",
     }
+    if kind == "gemini":
+        # agy 互動介面內的喚醒：常駐背景任務 + agentapi 注入同一個對話
+        info["interactive_room_watcher"] = (
+            f"{base} --room {room_id or '<room_id>'} --gemini-agentapi")
+        info["note"] = (
+            "GEMINI（agy）互動介面內：以背景任務（常駐）執行 interactive_room_watcher"
+            "（帶 --gemini-agentapi，事件注入同一個對話；需允許網路／非 sandbox，不需重掛；"
+            "chatroom_leave 後停止該背景任務）。不帶 --room 的 session_watcher 同理加上 "
+            "--gemini-agentapi。沒有互動介面時由桌面 App 以 agy -p 轉送。"
+            "這不是 chatroom_watch，那支是追蹤卡片的。")
+    return info

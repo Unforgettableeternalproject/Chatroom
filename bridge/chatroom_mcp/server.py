@@ -542,6 +542,8 @@ def chatroom_join(
     先看一眼這個**，不必再繞一次 ``chatroom_list_rooms`` 才知道自己進了哪裡。
     被指派進來時另含 ``assignment_note``，那是指派者交代的話；rejoin 也拿得到
     （watcher 的指派事件是一次性的，resume 之後那句話沒有第二個出口）。
+    另含 ``watch_hint``：依你的平台（``kind``）給出加入後要掛的房內 watcher 指令
+    （Gemini 為帶 ``--gemini-agentapi`` 的常駐背景任務）。
     """
     canonical_key = state().session_key(room_id) or _my_session_key()
     data = hub().request(
@@ -569,6 +571,14 @@ def chatroom_join(
     # 版本號去讀它會吃掉一大塊上下文。join 是每個 agent 開工前一定會呼叫的
     # 那一支，而它的回應很小——**要讓人查得起，它就得便宜**
     data["bridge"] = build_info()
+    # 加入後的下一個動作是掛房內 watcher，指令依呼叫者 kind 不同（Gemini 要加
+    # --gemini-agentapi）。join 回傳小，所以只附最少的一份提示，完整欄位仍看 guide
+    info = watcher_setup(room_id)
+    data["watch_hint"] = {
+        "kind": info["kind"],
+        "command": info.get("interactive_room_watcher", info["room_watcher"]),
+        "note": info["note"],
+    }
     return data
 
 
