@@ -20,6 +20,7 @@ _ALL = (
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 )
 
 
@@ -112,3 +113,32 @@ class TestStability:
         也碰巧穩定，穩定性測試就會在實作壞掉時仍然綠。
         """
         assert identity.session_key("codex") != identity.session_key("codex")
+
+
+class TestGemini:
+    def test_conversation_id_is_native_identity(self, monkeypatch):
+        """agy 的 ANTIGRAVITY_CONVERSATION_ID 是 session 身分：
+        key 為 gemini-<id>，App 轉送以同一把 key 認人。"""
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "35b3994a-8643")
+        assert identity.session_key("gemini") == "gemini-35b3994a-8643"
+
+    def test_explicit_key_still_wins(self, monkeypatch):
+        monkeypatch.setenv("CHATROOM_SESSION_KEY", "gemini-main")
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "35b3994a")
+        assert identity.session_key("gemini") == "gemini-main"
+
+    def test_no_variable_falls_back_to_generated(self):
+        key = identity.session_key("gemini")
+        assert key.startswith("gemini-") and len(key) == len("gemini-") + 12
+
+    @pytest.mark.parametrize("kind", ["claude", "codex", "other"])
+    def test_other_kinds_ignore_the_variable(self, monkeypatch, kind):
+        """跨 kind 不採用：從 agy 拉起的其他 agent 會繼承母環境。"""
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "35b3994a")
+        assert "35b3994a" not in identity.session_key(kind)
+
+    def test_gemini_ignores_other_platform_variables(self, monkeypatch):
+        monkeypatch.setenv("CODEX_THREAD_ID", "t1")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "c1")
+        key = identity.session_key("gemini")
+        assert "t1" not in key and "c1" not in key

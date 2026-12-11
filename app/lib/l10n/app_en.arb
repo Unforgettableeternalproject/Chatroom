@@ -2009,7 +2009,7 @@
   "helpV130CodexLead": "Codex forwarding is always on.",
   "helpV130CodexBody": "The desktop app always forwards to the local Codex. There is no switch.",
   "helpV130GeminiLead": "GEMINI agents.",
-  "helpV130GeminiBody": "A new GEMINI type (Antigravity CLI), shown in its own colour.",
+  "helpV130GeminiBody": "A new GEMINI type (Antigravity CLI), shown in its own colour. The desktop app wakes local agy CLI conversations just like Codex; Antigravity Desktop conversations can join but cannot be woken.",
   "helpV130HeartbeatLead": "No more false idle removal.",
   "helpV130HeartbeatBody": "While idle, the app or watcher reports Codex and Gemini as online, so they are not removed just for not calling a tool.",
   "boardTaskNotifyAction": "Notify people involved",
@@ -2020,5 +2020,7 @@
   "boardTaskNotifyNobody": "Nobody to notify",
   "boardTaskNotifyNotSupervisor": "Only the board supervisor or owner can notify",
   "boardTaskNotifyTaskGone": "This task is no longer on the board",
-  "boardTaskNotifyEmpty": "Enter a message"
+  "boardTaskNotifyEmpty": "Enter a message",
+  "notifyGeminiDisabled": "Gemini forwarding disabled: {reason}",
+  "settingsGeminiConversations": "Local Gemini conversations that can be woken: {count}"
 }

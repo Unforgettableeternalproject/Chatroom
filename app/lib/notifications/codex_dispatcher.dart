@@ -1,3 +1,4 @@
+// ignore_for_file: prefer_initializing_formals
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,6 +10,7 @@ import '../l10n/l10n.dart';
 import '../models/agent_session.dart';
 import '../models/assignment.dart';
 import '../models/message.dart';
+import 'gemini_dispatch.dart';
 import 'notification_center.dart';
 
 final _log = Logger('codex_dispatch');
@@ -70,7 +72,15 @@ class CodexDispatchStatus {
     this.localThreads = 0,
     this.busyThreads = 0,
     this.lastEvent = '',
+    this.geminiLocal = 0,
+    this.geminiNote = '',
   });
+
+  /// 這台機器上可由 App 喚醒的 Gemini（agy CLI）對話數。
+  final int geminiLocal;
+
+  /// Gemini 轉送不可用的原因（空＝沒問題）。
+  final String geminiNote;
 
   /// 投不出去、等著補投的 mention 則數。
   final int pending;
@@ -89,11 +99,15 @@ class CodexDispatchStatus {
     int? localThreads,
     int? busyThreads,
     String? lastEvent,
+    int? geminiLocal,
+    String? geminiNote,
   }) => CodexDispatchStatus(
     pending: pending ?? this.pending,
     localThreads: localThreads ?? this.localThreads,
     busyThreads: busyThreads ?? this.busyThreads,
     lastEvent: lastEvent ?? this.lastEvent,
+    geminiLocal: geminiLocal ?? this.geminiLocal,
+    geminiNote: geminiNote ?? this.geminiNote,
   );
 }
 
@@ -122,7 +136,21 @@ class CodexDispatcher {
     String? codexHome,
     this.heartbeat,
     DateTime Function()? now,
+    Future<List<Assignment>> Function(String sessionKey)? fetchGeminiAssignments,
+    Map<String, DateTime> Function()? geminiConversationsResolver,
+    AgyResolution Function()? agyResolver,
+    bool Function(String conversationId)? geminiBusyResolver,
+    Future<bool> Function(List<String> argv)? runAgy,
+    String? geminiRoot,
   }) : _now = now ?? DateTime.now,
+       _fetchGeminiAssignments = fetchGeminiAssignments,
+       _geminiBusyResolver = geminiBusyResolver,
+       _runAgy = runAgy,
+       _geminiConversationsResolver = geminiConversationsResolver,
+       _agyResolver = agyResolver ?? resolveAgyArgv,
+       _geminiRoot = geminiRoot ??
+           '${Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? ''}'
+               '${Platform.pathSeparator}.gemini',
        _scheduleTimer = scheduleTimer ?? Timer.new,
        _runProcess = runProcess ?? _defaultRun,
        _codexArgvResolver = codexArgvResolver ?? _codexArgv,
@@ -133,6 +161,39 @@ class CodexDispatcher {
            codexHome ??
            '${Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? ''}'
                '${Platform.pathSeparator}.codex';
+
+  // ── Gemini（agy CLI）轉送 ──────────────────────────────────────────
+  // 與 Codex 共用事件分流（routes／mention／加入／board／指派），只有「怎麼
+  // 送」不同：Codex 是 `codex queue`（秒回），Gemini 是 `agy -p`（跑完整個
+  // 回合）——後者入列即算送達，執行與退避在 [GeminiQueue]。內部以
+  // `gemini:<conversation id>` 標示 Gemini 的目標，與 Codex 裸 thread id 分開。
+  static const _geminiPrefix = 'gemini:';
+  static const _geminiKeyPrefix = 'gemini-';
+  final Future<List<Assignment>> Function(String sessionKey)?
+      _fetchGeminiAssignments;
+  final Map<String, DateTime> Function()? _geminiConversationsResolver;
+  final AgyResolution Function() _agyResolver;
+  final String _geminiRoot;
+  List<String>? _geminiArgv;
+  String _geminiNote = '';
+  final Set<String> _desktopNoted = {};
+  late final GeminiQueue _gemini = GeminiQueue(
+    argvProvider: () => _geminiArgv,
+    isBusy: _geminiBusyResolver ??
+        (id) => isGeminiConversationRunning(_geminiRoot, id),
+    runProcess: _runAgy,
+    now: _now,
+  );
+  final bool Function(String)? _geminiBusyResolver;
+  final Future<bool> Function(List<String> argv)? _runAgy;
+
+  /// 等 Gemini 佇列裡進行中的 agy 跑完（測試用）。
+  @visibleForTesting
+  Future<void> settleGemini() => _gemini.settle();
+
+  static bool _isGemini(String t) => t.startsWith(_geminiPrefix);
+  static String _bare(String t) =>
+      _isGemini(t) ? t.substring(_geminiPrefix.length) : t;
 
   /// roomId → 房內成員快照。
   final Future<RoomMembers> Function(String roomId) _fetchMembers;
@@ -311,6 +372,10 @@ class CodexDispatcher {
       localThreads: _localThreads().length,
       busyThreads: busy.length,
       lastEvent: event,
+      geminiLocal: _localGemini().length,
+      geminiNote: _geminiNote.isEmpty
+          ? ''
+          : L10n.current.notifyGeminiDisabled(_geminiNote),
     );
   }
 
@@ -382,6 +447,7 @@ class CodexDispatcher {
     }
     _boardQuietTimers.clear();
     _boardMaxTimers.clear();
+    _gemini.dispose();
   }
 
   void _rememberPendingBoard(String roomId, int boardSeq) {
@@ -636,7 +702,7 @@ class CodexDispatcher {
           'event': 'message',
           'room_id': batch.roomId,
           'room_name': batch.roomName,
-          'target_session_id': thread,
+          'target_session_id': _bare(thread),
           'count': msgs.length,
           'latest': {
             'seq': last.seq,
@@ -687,7 +753,7 @@ class CodexDispatcher {
           'event': 'member_joined',
           'room_id': batch.roomId,
           'room_name': batch.roomName,
-          'target_session_id': thread,
+          'target_session_id': _bare(thread),
           'count': msgs.length,
           'latest': {'seq': last.seq, 'participant_id': last.senderId, 'display_name': last.senderName, 'content': last.content},
         })}';
@@ -841,6 +907,7 @@ class CodexDispatcher {
           _log.warning('Codex session 報到／指派輪詢失敗（thread=$thread）：$e');
         }
       }
+      await _pollGemini();
       try {
         await _proxyHeartbeats();
       } catch (e) {
@@ -852,6 +919,37 @@ class CodexDispatcher {
       // 把訊息移出佇列**之前**，只靠它的話畫面會停在舊數字——而那正是
       // 這個面板要回答的問題。
       _publish();
+    }
+  }
+
+  /// Gemini 的報到與指派：與 Codex 同一個 10 秒節奏。
+  ///
+  /// `_fetchGeminiAssignments` 兼任向 Hub 報到（帶 kind／host），
+  /// 指派 UI 靠它把本機 Gemini 列為「本機、活躍」。key 用 bridge 對外的
+  /// `gemini-<conversation id>`，與 agy 內的 MCP 自報同一把。
+  Future<void> _pollGemini() async {
+    final fetch = _fetchGeminiAssignments;
+    try {
+      _gemini.kick();
+      if (fetch == null) return;
+      for (final id in _localGemini()) {
+        try {
+          final assignments = await fetch('$_geminiKeyPrefix$id');
+          if (!enabled) continue;
+          for (final a in assignments) {
+            if (_seenAssignments.contains(a.id)) continue;
+            final text =
+                '[chatroom 通知] ${jsonEncode({'event': 'assignment', 'assignment_id': a.id, 'room_id': a.roomId, 'room_name': a.roomName, 'room_topic': a.roomTopic, 'assigned_name': a.assignedName, 'note': a.note, 'target_session_id': id, 'action': '請呼叫 chatroom_join(room_id, assignment_id=assignment_id) 接受並加入'})}';
+            if (await _queue('$_geminiPrefix$id', text)) {
+              _seenAssignments.add(a.id);
+            }
+          }
+        } catch (e) {
+          _log.warning('Gemini session 報到／指派輪詢失敗（conversation=$id）：$e');
+        }
+      }
+    } catch (e) {
+      _log.warning('Gemini 輪詢失敗：$e');
     }
   }
 
@@ -867,16 +965,27 @@ class CodexDispatcher {
     final send = heartbeat;
     if (send == null || !enabled) return;
     final local = _localThreads();
-    if (local.isEmpty) return;
+    final localG = _localGemini();
+    if (local.isEmpty && localG.isEmpty) return;
     final sessions = await _fetchSessions();
     final now = _now();
     for (final session in sessions) {
-      if (session.kind != 'codex') continue;
-      final key = session.sessionKey;
-      final thread = key.startsWith(_codexKeyPrefix)
-          ? key.substring(_codexKeyPrefix.length)
-          : key;
-      if (!local.contains(thread)) continue;
+      final String thread;
+      if (session.kind == 'codex') {
+        final key = session.sessionKey;
+        thread = key.startsWith(_codexKeyPrefix)
+            ? key.substring(_codexKeyPrefix.length)
+            : key;
+        if (!local.contains(thread)) continue;
+      } else if (session.kind == 'gemini') {
+        // 存活證據：CLI 對話庫有它、且 24h 內有動靜（見 [_localGemini]）。
+        // Desktop App 的對話不在其內，不代送
+        final id = _geminiIdOf(session.sessionKey);
+        if (id == null || !localG.contains(id)) continue;
+        thread = id;
+      } else {
+        continue;
+      }
       for (final room in session.rooms) {
         final k = '${room.roomId}|${room.displayName}';
         final last = _heartbeatAt[k];
@@ -906,10 +1015,28 @@ class CodexDispatcher {
     try {
       // lock 在就代表那個 Codex 進程還活著，這裡問的正是這件事。
       final local = _localThreads();
-      if (local.isEmpty) return const {};
+      final localG = _localGemini();
+      if (local.isEmpty && localG.isEmpty) return const {};
       final sessions = await _fetchSessions();
       final routes = <String, Set<String>>{};
       for (final session in sessions) {
+        if (session.kind == 'gemini') {
+          final id = _geminiIdOf(session.sessionKey);
+          if (id == null) continue;
+          if (!localG.contains(id)) {
+            if (_desktopNoted.add(id) &&
+                isGeminiDesktopConversation(_geminiRoot, id)) {
+              _log.info('Gemini 對話 $id 是 Desktop App 的，agy 無法喚醒，不轉送');
+            }
+            continue;
+          }
+          for (final room in session.rooms.where((r) => r.roomId == roomId)) {
+            routes
+                .putIfAbsent(room.displayName, () => <String>{})
+                .add('$_geminiPrefix$id');
+          }
+          continue;
+        }
         if (session.kind != 'codex') continue;
         // bridge 對外的 key 是裸 thread id（取自 tool call 的 `_meta`，或經
         // 指派加入時 Hub 回的 canonical key）；`codex-<thread>` 只會來自
@@ -982,14 +1109,70 @@ class CodexDispatcher {
   }
 
   /// thread id 太長，畫面上只顯示尾巴八碼（與指派 UI 的 label 同一套）。
-  static String _shortThread(String t) =>
-      t.length > 8 ? t.substring(t.length - 8) : t;
+  static String _shortThread(String t) {
+    final b = _bare(t);
+    return b.length > 8 ? b.substring(b.length - 8) : b;
+  }
+
+  /// 本機可由 App 喚醒的 Gemini conversation（bare id）。
+  ///
+  /// 條件：agy CLI 對話庫裡有這段對話（`antigravity-cli/conversations/<id>.db`，
+  /// 同時證明它在本機）、檔案最後修改在 Hub session_ttl（24h）內、且 agy 解析得到。
+  /// 對話閒置、沒有 agy 行程在跑也算——queue 式喚醒不需要行程存活。
+  /// Desktop App 的對話不在這裡：agy 接不到它們。
+  Set<String> _localGemini() {
+    final all = (_geminiConversationsResolver ??
+        () => scanGeminiCliConversations(_geminiRoot))();
+    final cutoff = _now().subtract(geminiSessionTtl);
+    final alive = {
+      for (final e in all.entries)
+        if (e.value.isAfter(cutoff)) e.key,
+    };
+    if (alive.isEmpty) {
+      _setGeminiNote('');
+      return const {};
+    }
+    final res = _agyResolver();
+    if (res.argv == null) {
+      _geminiArgv = null;
+      _setGeminiNote(res.reason ?? '找不到 agy');
+      return const {};
+    }
+    _geminiArgv = res.argv;
+    _setGeminiNote('');
+    return alive;
+  }
+
+  void _setGeminiNote(String reason) {
+    if (reason == _geminiNote) return;
+    _geminiNote = reason;
+    if (reason.isNotEmpty) {
+      _log.warning('Gemini 轉送停用：$reason');
+    }
+  }
+
+  /// Hub session key → agy conversation id；不是合法 UUID 就回 null
+  /// （key 是 Hub 給的、不可信，進路徑與 argv 之前先驗）。
+  static String? _geminiIdOf(String key) {
+    final id =
+        key.startsWith(_geminiKeyPrefix) ? key.substring(_geminiKeyPrefix.length) : key;
+    return isGeminiConversationId(id) ? id : null;
+  }
 
   static final _threadIdPattern = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
 
   Future<bool> _queue(String thread, String text) async {
+    if (_isGemini(thread)) {
+      // 入列即算送達：agy -p 跑完整個回合才退出，不能在這裡等
+      if (_geminiArgv == null) {
+        _log.warning('找不到 agy，略過 Gemini 轉送');
+        return false;
+      }
+      _gemini.enqueue(_bare(thread), text);
+      return true;
+    }
     final argv = _codexArgvResolver();
     if (argv == null) {
       _log.warning('找不到 codex CLI，略過轉送');

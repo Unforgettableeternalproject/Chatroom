@@ -9641,7 +9641,7 @@
   "@helpV130GeminiLead": {
     "description": "v1.3.0 說明"
   },
-  "helpV130GeminiBody": "新增 GEMINI 類型（Antigravity CLI），成員列以專屬顏色標示。",
+  "helpV130GeminiBody": "新增 GEMINI 類型（Antigravity CLI），成員列以專屬顏色標示。桌面版 App 會像 Codex 一樣常駐喚醒本機 agy CLI 的對話；Desktop App 的對話可加入但喚醒不了。",
   "@helpV130GeminiBody": {
     "description": "v1.3.0 說明"
   },
@@ -9693,5 +9693,23 @@
   "boardTaskNotifyEmpty": "請輸入內容",
   "@boardTaskNotifyEmpty": {
     "description": "通知相關人錯誤 422"
+  },
+  "notifyGeminiDisabled": "Gemini 轉送已停用：{reason}",
+  "@notifyGeminiDisabled": {
+    "description": "Gemini 轉送狀態：不可用原因",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsGeminiConversations": "本機可喚醒的 Gemini 對話：{count} 個",
+  "@settingsGeminiConversations": {
+    "description": "設定頁：本機可喚醒的 Gemini 對話數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }
