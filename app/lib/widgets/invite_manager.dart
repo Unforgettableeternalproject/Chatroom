@@ -481,7 +481,11 @@ class _InviteManagerState extends ConsumerState<InviteManager> {
           inviteErrorText(e),
           style: UepText.serif(size: 13, color: s.inkMute, height: 1.7),
         ),
-        data: (tokens) => tokens.isEmpty
+        // 唯讀權杖不是邀請碼（沒有 QR／加發 agent 那一套），在
+        // ReadonlyTokenManager 另外管理
+        data: (all) {
+          final tokens = all.where((t) => t.audience != 'readonly').toList();
+          return tokens.isEmpty
             ? Text(l10n.inviteNoneIssued,
                 style: UepText.serif(size: 13, color: s.inkMute))
             : _limited([
@@ -572,7 +576,8 @@ class _InviteManagerState extends ConsumerState<InviteManager> {
                       ),
                     ]),
                   ),
-              ]),
+              ]);
+        },
       ),
     ]);
   }

@@ -9741,5 +9741,42 @@
         "type": "int"
       }
     }
+  },
+  "readonlySectionTitle": "唯讀權杖",
+  "@readonlySectionTitle": {
+    "description": "唯讀權杖區塊標題"
+  },
+  "readonlySectionHint": "給外部系統讀取每日彙總用，只能讀、不能改任何東西。",
+  "@readonlySectionHint": {
+    "description": "唯讀權杖區塊說明"
+  },
+  "readonlyLabelHint": "這張給哪個系統？",
+  "@readonlyLabelHint": {
+    "description": "唯讀權杖的備註欄提示"
+  },
+  "readonlyCreateAction": "發行權杖",
+  "@readonlyCreateAction": {
+    "description": "發行唯讀權杖的按鈕"
+  },
+  "readonlyNoneIssued": "還沒發行任何唯讀權杖",
+  "@readonlyNoneIssued": {
+    "description": "沒有任何唯讀權杖時的空狀態"
+  },
+  "readonlyShownTitle": "唯讀權杖",
+  "@readonlyShownTitle": {
+    "description": "剛發行的權杖視窗標題"
+  },
+  "readonlyShownTitleLabeled": "「{label}」的唯讀權杖",
+  "@readonlyShownTitleLabeled": {
+    "description": "剛發行的權杖視窗標題（有備註）",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "readonlyShownNote": "請立即複製保存這個權杖。",
+  "@readonlyShownNote": {
+    "description": "唯讀權杖只顯示一次的提醒"
   }
 }

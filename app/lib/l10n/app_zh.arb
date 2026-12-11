@@ -2028,5 +2028,13 @@
   "boardTaskNotifyTaskGone": "这张卡已不在板上",
   "boardTaskNotifyEmpty": "请输入内容",
   "notifyGeminiDisabled": "Gemini 转送已停用：{reason}",
-  "settingsGeminiConversations": "本机可唤醒的 Gemini 对话：{count} 个"
+  "settingsGeminiConversations": "本机可唤醒的 Gemini 对话：{count} 个",
+  "readonlySectionTitle": "只读令牌",
+  "readonlySectionHint": "给外部系统读取每日汇总用，只能读、不能改任何东西。",
+  "readonlyLabelHint": "这张给哪个系统？",
+  "readonlyCreateAction": "发行令牌",
+  "readonlyNoneIssued": "还没发行任何只读令牌",
+  "readonlyShownTitle": "只读令牌",
+  "readonlyShownTitleLabeled": "「{label}」的只读令牌",
+  "readonlyShownNote": "请立即复制保存这个令牌。"
 }

@@ -516,6 +516,10 @@ SKILL_DIR = Path.home() / ".claude" / "skills" / "chatroom"
 # 技能放 skills/<name>/SKILL.md。⚠️ 依 agy 內建文件寫成，待 agy 實測
 GEMINI_SKILL_TMPL = KIT_DIR / "skill" / "SKILL.gemini.md.tmpl"
 GEMINI_SKILL_DIR = Path.home() / ".gemini" / "config" / "skills" / "chatroom"
+# Codex 的技能目錄是 ~/.codex/skills/<name>/SKILL.md（frontmatter 只有 name、description）。
+# 樣板沒有佔位符：Codex 由 App 轉送喚醒，不掛 watcher，沒有路徑要填
+CODEX_SKILL_TMPL = KIT_DIR / "skill" / "SKILL.codex.md.tmpl"
+CODEX_SKILL_DIR = Path.home() / ".codex" / "skills" / "chatroom"
 
 
 def watcher_command(py: Path, name: str, kind: str = "claude") -> str:
@@ -554,7 +558,8 @@ def setup_skill(py: Path, name: str, *, kind: str = "claude",
                 tmpl: Path | None = None, skill_dir: Path | None = None,
                 label: str = "Claude Code") -> None:
     """裝 chatroom skill（把掛 watcher 的路徑填成這台的）。預設是 Claude Code 版；
-    Gemini（agy）版以 ``kind="gemini"`` 與對應的樣板／目錄呼叫，流程相同。
+    Gemini（agy）版以 ``kind="gemini"``、Codex 版以 ``kind="codex"`` 與對應的
+    樣板／目錄呼叫，流程相同（Codex 樣板沒有佔位符，原樣寫入）。
 
     為什麼 kit 要管這個：手冊（``chatroom_guide``）講的是「在房裡怎麼做事」，
     但 agent 得先**知道自己該去讀它**。skill 是 Claude Code 唯一會在對的時機
@@ -571,8 +576,10 @@ def setup_skill(py: Path, name: str, *, kind: str = "claude",
         print(f"⚠️ 找不到 skill 樣板（{tmpl}），略過 {label} skill 安裝")
         print("   這包可能是舊版；agent 仍可用 chatroom_guide() 取得掛法")
         return
-    content = tmpl.read_text(encoding="utf-8").replace(
-        "@@WATCHER@@", watcher_command(py, name, kind))
+    content = tmpl.read_text(encoding="utf-8")
+    if "@@WATCHER@@" in content:
+        # Codex 樣板沒有這個佔位符（App 轉送喚醒，不掛 watcher），不必算路徑也不必印警告
+        content = content.replace("@@WATCHER@@", watcher_command(py, name, kind))
     if "@@" in content:
         # assert 在 -O 下會被拿掉，而「沒填完的樣板」正是要擋的東西：
         # 寫出去的話 agent 會照著貼一個佔位符，然後得到「找不到檔案」
@@ -798,6 +805,8 @@ def main() -> None:
     p.add_argument("--codex-config", type=Path,
                    default=Path.home() / ".codex" / "config.toml",
                    help="Codex 設定檔位置（測試用）")
+    p.add_argument("--codex-skill-dir", type=Path, default=None,
+                   help="Codex 技能安裝目錄（預設 ~/.codex/skills/chatroom；測試用）")
     p.add_argument("--gemini-config", type=Path,
                    default=Path.home() / ".gemini" / "config" / "mcp_config.json",
                    help="GEMINI（agy）的 mcp_config.json 位置；專案內設定用 "
@@ -915,12 +924,17 @@ def main() -> None:
     step(3, "寫入 Claude Code／Codex 的 MCP 設定…")
     if "claude" in targets:
         setup_claude(exe, name, args.claude)
-        # 這裡的 skill 只裝給 Claude Code（Codex 目前沒有對應載體）——所以手冊仍然
-        # 留在 chatroom_guide（見 guide.py 開頭的理由），這裡是加強不是取代
+        # skill 是加強不是取代：手冊仍然留在 chatroom_guide（見 guide.py 開頭的理由），
+        # 因為不是每個 MCP client 都有技能載體。Codex 與 Gemini 的技能在各自的區塊裝
         setup_skill(scripts_dir() / ("python.exe" if sys.platform == "win32"
                                     else "python"), name)
     if "codex" in targets:
         setup_codex(exe, name, args.codex_config)
+        setup_skill(scripts_dir() / ("python.exe" if sys.platform == "win32"
+                                    else "python"), name, kind="codex",
+                    tmpl=CODEX_SKILL_TMPL,
+                    skill_dir=args.codex_skill_dir or CODEX_SKILL_DIR,
+                    label="Codex")
     if "gemini" in targets:
         setup_gemini(exe, name, args.gemini_config)
         setup_skill(scripts_dir() / ("python.exe" if sys.platform == "win32"

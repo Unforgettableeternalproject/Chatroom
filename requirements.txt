@@ -6,6 +6,8 @@ aiosqlite
 # 但那是巧合，明確列出免得哪天上游拿掉就整個上傳路徑壞掉
 python-multipart
 httpx
+# 每日彙總的 tz 參數（IANA 時區名稱）；Windows 沒有系統時區資料庫
+tzdata
 mcp[cli]
 
 # 開發/測試

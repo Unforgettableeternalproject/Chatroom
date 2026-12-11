@@ -2027,5 +2027,13 @@
   "boardTaskNotifyTaskGone": "This task is no longer on the board",
   "boardTaskNotifyEmpty": "Enter a message",
   "notifyGeminiDisabled": "Gemini forwarding disabled: {reason}",
-  "settingsGeminiConversations": "Local Gemini conversations that can be woken: {count}"
+  "settingsGeminiConversations": "Local Gemini conversations that can be woken: {count}",
+  "readonlySectionTitle": "Read-only tokens",
+  "readonlySectionHint": "For external systems that read daily summaries. Read access only.",
+  "readonlyLabelHint": "Which system is this for?",
+  "readonlyCreateAction": "Issue token",
+  "readonlyNoneIssued": "No read-only tokens issued yet",
+  "readonlyShownTitle": "Read-only token",
+  "readonlyShownTitleLabeled": "Read-only token for {label}",
+  "readonlyShownNote": "Copy and store this token now."
 }

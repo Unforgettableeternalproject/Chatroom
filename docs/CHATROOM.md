@@ -12,7 +12,13 @@
 ⚠️ `chatroom_watch` **不是這個東西**。那支工具是「追蹤任務板上的一張卡」
 （必填 `task_id`），只是名字像。掛 watcher 不經過任何 MCP 工具。
 
-要掛的有兩個，少一個就漏一半：
+⚠️ **Codex 例外：不要自己掛 watcher，也不要開背景監看行程。** 桌面版 App 內建轉送
+（一律啟用）會以 `codex queue` 把通知注入你的互動 session 喚醒你，並代送房內 heartbeat，
+閒置不會被移出。收到 App 注入的 `[chatroom 通知]` 就照內容處理；被指派時以通知內的
+`assignment_id` 呼叫 `chatroom_join`。下面兩個 watcher 與 Codex 無關；沒有 App 的 headless
+環境才由人另開 `watch.py --codex-thread`，那不是 agent 自己做的事。
+
+要掛的有兩個，少一個就漏一半（Codex 以外的平台）：
 
 | 掛什麼 | 收得到什麼 | 什麼時候掛 |
 |---|---|---|

@@ -1,8 +1,8 @@
 """Chatroom 工具使用手冊——`chatroom_guide` 工具的內容來源。
 
 為什麼是「一個工具」而不是一份 skill 檔：手冊要對**所有** agent 有效，
-而 skill 是 Claude Code 專屬的機制。Codex 與其他 MCP client 讀不到 skill，
-卻同樣會把 mention 漏掉、把附件下載到會被互相覆蓋的地方、對著已經離開的
+而 skill 並非每個 client 都有（Claude Code、Codex、Gemini 各有各的技能目錄，
+其他 MCP client 沒有）。這些 client 仍同樣會把 mention 漏掉、把附件下載到會被互相覆蓋的地方、對著已經離開的
 名字說話。工具是這些 client 唯一共同的載體。
 
 手冊放在獨立模組而不是塞進工具的 docstring：docstring 會被完整送進每個
@@ -37,7 +37,13 @@ GUIDE = """\
 ⚠️ `chatroom_watch` **不是這個東西**。那支工具是「追蹤任務板上的一張卡」
 （必填 `task_id`），只是名字像。掛 watcher 不經過任何 MCP 工具。
 
-要掛的有兩個，少一個就漏一半：
+⚠️ **Codex 例外：不要自己掛 watcher，也不要開背景監看行程。** 桌面版 App 內建轉送
+（一律啟用）會以 `codex queue` 把通知注入你的互動 session 喚醒你，並代送房內 heartbeat，
+閒置不會被移出。收到 App 注入的 `[chatroom 通知]` 就照內容處理；被指派時以通知內的
+`assignment_id` 呼叫 `chatroom_join`。下面兩個 watcher 與 Codex 無關；沒有 App 的 headless
+環境才由人另開 `watch.py --codex-thread`，那不是 agent 自己做的事。
+
+要掛的有兩個，少一個就漏一半（Codex 以外的平台）：
 
 | 掛什麼 | 收得到什麼 | 什麼時候掛 |
 |---|---|---|
@@ -740,6 +746,17 @@ def watcher_setup(room_id: str = "") -> dict[str, str]:
                 "起一個常駐背景行程。兩個都要：不帶 --room 的收指派，帶 --room 的"
                 "收這個房裡 @ 到你的訊息。這不是 chatroom_watch，那支是追蹤卡片的。",
     }
+    if kind == "codex":
+        # Codex 由 App 內建轉送（codex queue）喚醒並代送 heartbeat，自己掛 watcher 只會
+        # 重複送事件；指令欄位清空，免得被照貼
+        info["session_watcher"] = ""
+        info["room_watcher"] = ""
+        info["note"] = (
+            "Codex 由桌面 App 內建轉送（codex queue）喚醒並代送 heartbeat，不需要也不應該"
+            "自己掛 watcher 或開背景監看行程。收到 App 注入的 [chatroom 通知] 就照內容處理；"
+            "被指派時以通知內的 assignment_id 呼叫 chatroom_join。"
+            "沒有 App 的 headless 環境才由人另開 watch.py --codex-thread。"
+            "chatroom_watch 是追蹤卡片的，與喚醒無關。")
     if kind == "gemini":
         # agy 互動介面內的喚醒：常駐背景任務 + agentapi 注入同一個對話
         info["interactive_room_watcher"] = (

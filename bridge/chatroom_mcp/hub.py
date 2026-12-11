@@ -400,6 +400,14 @@ def translate_status(status: int, detail: Any, hub_url: str) -> HubError:
                    "但改不動。",
                 status=status, detail=detail,
             )
+        if code in ("readonly_token_forbidden", "digest_forbidden"):
+            # 唯讀整合權杖／每日彙總的憑證界線。**不是身分問題**：agent 的
+            # 憑證本來就不屬於這兩者，重新 join 不會改變結果
+            return HubError(
+                _detail_text(detail)
+                or "這個端點只開放給唯讀整合權杖或人類憑證，agent 用不到。",
+                status=status, detail=detail,
+            )
         if code in ("human_token_required_for_ops_room",
                     "human_token_required_for_run",
                     "human_token_required_for_runner_command"):

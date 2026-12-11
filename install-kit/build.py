@@ -2,7 +2,7 @@
 
     python install-kit/build.py
 
-內容：install.bat（雙擊入口）+ install-help.txt + install.py + README.md + skill/（Claude Code 與 Gemini agy 的 skill 樣板）+ bridge/（原始碼與 pyproject，不含測試與快取）。
+內容：install.bat（雙擊入口）+ install-help.txt + install.py + README.md + skill/（Claude Code、Codex 與 Gemini agy 的 skill 樣板）+ bridge/（原始碼與 pyproject，不含測試與快取）。
 """
 
 from __future__ import annotations
@@ -61,7 +61,8 @@ def main() -> None:
     shutil.copy2(KIT_DIR / "install.sh", stage / "install.sh")
     shutil.copy2(KIT_DIR / "install-help.txt", stage / "install-help.txt")
     shutil.copy2(KIT_DIR / "README.md", stage / "README.md")
-    # skill 樣板：install.py 會把 @@WATCHER@@ 換成該台機器的實際路徑。
+    # skill 樣板：install.py 會把 @@WATCHER@@ 換成該台機器的實際路徑
+    # （Codex 樣板沒有佔位符，原樣安裝）。
     # 漏帶這個目錄的話 setup_skill 會印出「略過」而安裝仍算成功——
     # 那正是 09/15 要修掉的那種靜默缺口，所以這裡不是 ignore_errors
     shutil.copytree(KIT_DIR / "skill", stage / "skill")
