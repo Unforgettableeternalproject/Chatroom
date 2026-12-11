@@ -411,47 +411,16 @@ def _write_watch_cursor(session_key: str, room_id: str, seq: int) -> None:
     """記下推到哪。失敗只記 log：寧可重掛時重推，也不讓 watcher 死掉。"""
     path = _cursor_path(session_key)
     try:
-        raw = _load_watch_file(path)
-        rooms = dict(raw.get("rooms") or {})
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            rooms = dict(raw.get("rooms") or {})
+        except (OSError, ValueError, AttributeError):
+            rooms = {}
         rooms[room_id] = seq
-        raw["rooms"] = rooms
-        _save_watch_file(path, raw)
-    except OSError as exc:
-        _log(f"游標寫入失敗（重掛時可能重推）：{exc}")
-
-
-def _load_watch_file(path: Path) -> dict:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_watch_file(path: Path, raw: dict) -> None:
-    raw["version"] = 1
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(raw), encoding="utf-8")
-    os.replace(tmp, path)
-
-
-# --once 模式要跨行程記住的「已推過」集合上限（防檔案無界成長）
-_ONCE_SEEN_MAX = 200
-
-
-def _read_once_state(session_key: str) -> dict:
-    """--once 每次都是新行程，記憶體裡的去重集合與表情游標必須落地。"""
-    once = _load_watch_file(_cursor_path(session_key)).get("once")
-    return once if isinstance(once, dict) else {}
-
-
-def _write_once_state(session_key: str, state: dict) -> None:
-    path = _cursor_path(session_key)
-    try:
-        raw = _load_watch_file(path)
-        raw["once"] = state
-        _save_watch_file(path, raw)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"version": 1, "rooms": rooms}), encoding="utf-8")
+        os.replace(tmp, path)
     except OSError as exc:
         _log(f"游標寫入失敗（重掛時可能重推）：{exc}")
 
@@ -497,15 +466,6 @@ class Watcher:
         # 會被當成新事件——房裡進出頻繁的話，agent 一掛上就收到一串「某某
         # 離開了」（2026-08-29 外部測試端實測）。
         self.first_poll = True
-        self.once = bool(getattr(args, "once", False))
-        # --once：事件先進緩衝，整批印出後才落地游標（見 _loop_once）
-        self._once_buf: list[dict[str, Any]] = []
-        self._once_written: str | None = None
-        if self.once and self.room_id and _read_watch_cursor(
-                self.session_key, self.room_id) > 0:
-            # 有跨行程游標＝游標之後都是「我不在時真的發生的事」，進出事件
-            # 也要補（不像全新掛載會倒出整個房間歷史）
-            self.first_poll = False
         self.suppressed_presence = 0
         # subagent 的進出**不進訊息流**，所以 after_seq 掃不到它們。Hub 另給
         # 一條游標（它自己發的時間戳），我們原封 echo 回去——不自己造值，
@@ -526,15 +486,6 @@ class Watcher:
         # Hub 的時間戳，兩邊有偏差就會漏推或重推
         self.reaction_since: str | None = None
         self._warned_reactions = False
-        if self.once:
-            saved = _read_once_state(self.session_key)
-            self.seen_assignments.update(
-                str(x) for x in saved.get("seen_assignments") or [])
-            self.seen_task_requests.update(
-                str(x) for x in saved.get("seen_task_requests") or [])
-            since = saved.get("reaction_since")
-            if isinstance(since, str):
-                self.reaction_since = since
         # 注入模式（codex／gemini）的 heartbeat 事實：server 的閒置時限與名冊
         self._idle_timeout: float | None = None
         self._last_roster_lookup = -1e9
@@ -546,9 +497,7 @@ class Watcher:
         self._warned_no_name = False
         # Codex 沒有 Monitor 那種自掛機制，只能反向推：事件經 codex queue
         # 注入其 session（前提：該 thread 已有至少一輪對話，否則 queue 讀不到）
-        # --once 是互動介面自己的背景任務（exit 時喚醒），不走任何 queue 注入
-        self.codex_argv = (_resolve_codex_argv()
-                           if args.codex_thread and not self.once else None)
+        self.codex_argv = _resolve_codex_argv() if args.codex_thread else None
         # 待送給 Codex 的事件。`codex queue` 的成功只代表「接受入列」，CLI
         # 沒有 replace/dedupe/cancel，所以先累積、一次送出；送失敗的事件放回
         # 這裡，下一輪重試。若 [_codex_thread_busy] 日後有真訊號，忙的期間
@@ -558,11 +507,11 @@ class Watcher:
         # Gemini（agy headless）：與 Codex 同樣先累積再送，但 agy 一次執行會跑
         # 完整個回合才退出，所以用背景執行緒、一次只跑一個；跑的期間進來的
         # 事件留在 pending，併進下一次。
-        self.gemini_conversation: str = "" if self.once else (
+        self.gemini_conversation: str = (
             getattr(args, "gemini_conversation", None)
             or os.environ.get("CHATROOM_GEMINI_CONVERSATION", "")).strip()
-        gemini_on = not self.once and bool(
-            getattr(args, "gemini_queue", False) or self.gemini_conversation)
+        gemini_on = bool(getattr(args, "gemini_queue", False)
+                         or self.gemini_conversation)
         self.gemini_argv = _resolve_agy_argv() if gemini_on else None
         self._gemini_pending: list[dict[str, Any]] = []
         self._gemini_lock = threading.Lock()
@@ -719,7 +668,7 @@ class Watcher:
                     ]} if (atts := m.get("attachments") or []) else {}),
                 }
             )
-        if self.after_seq > prev and not self.once:
+        if self.after_seq > prev:
             # 事件都已 emit 完才記：中途崩潰最多重推，不會漏
             _write_watch_cursor(self.session_key, self.room_id, self.after_seq)
         if self.first_poll:
@@ -1215,9 +1164,6 @@ class Watcher:
         })
 
     def emit(self, event: dict[str, Any]) -> None:
-        if self.once:
-            self._once_buf.append(event)
-            return
         _emit(event)
         self.emitted += 1
         if self.codex_argv:
@@ -1417,8 +1363,6 @@ class Watcher:
             )
         self.report_stale_states()
         self.preflight()
-        if self.once:
-            return self._loop_once()
         # 有 room 時指派輪詢自己一條執行緒，不被 long-poll 擋住
         assignment_thread: threading.Thread | None = None
         if self.args.assignments and self.room_id:
@@ -1432,94 +1376,6 @@ class Watcher:
             self._stop.set()
             if assignment_thread:
                 assignment_thread.join(timeout=2.0)
-
-    def _once_snapshot(self) -> dict:
-        return {
-            "seen_assignments": sorted(self.seen_assignments)[-_ONCE_SEEN_MAX:],
-            "seen_task_requests": sorted(self.seen_task_requests)[-_ONCE_SEEN_MAX:],
-            "reaction_since": self.reaction_since,
-        }
-
-    def _persist_once(self) -> None:
-        """落地房間游標與去重狀態。**只在事件已印出（或本輪沒有事件）後呼叫**。"""
-        if self.room_id and self.after_seq > _read_watch_cursor(
-                self.session_key, self.room_id):
-            _write_watch_cursor(self.session_key, self.room_id, self.after_seq)
-        snap = self._once_snapshot()
-        key = json.dumps(snap, sort_keys=True)
-        if key != self._once_written:
-            _write_once_state(self.session_key, snap)
-            self._once_written = key
-
-    def _flush_once(self) -> bool:
-        """緩衝裡有事件就整批印出、**再**落地游標。回傳是否印了。"""
-        if not self._once_buf:
-            return False
-        batch, self._once_buf = self._once_buf, []
-        for ev in batch:
-            _emit(ev)
-        self.emitted += len(batch)
-        self._persist_once()
-        return True
-
-    def _loop_once(self) -> int:
-        """一次性模式：等到第一批事件就印出並結束（exit 0）。
-
-        單執行緒依序輪詢指派與房間——沒有並行寫游標的競態，「印出後才前進」
-        的順序就靠這裡的單線流程保證。房間 long-poll 的長度被限制在
-        idle-interval 內，指派的延遲上限因此與無房間時相同。
-        """
-        timeout = getattr(self.args, "timeout", None)
-        deadline = time.monotonic() + timeout if timeout else None
-        while True:
-            try:
-                if self.args.assignments:
-                    try:
-                        self.poll_assignments()
-                    except HubError as exc:
-                        if exc.departure or exc.identity_invalid:
-                            raise
-                        _log(f"指派輪詢暫時失敗，稍後重試：{exc.reason}")
-                if self.room_id:
-                    # 已有事件就不再等：只順手撈同批（timeout=0）
-                    wait = 0.0 if self._once_buf else min(
-                        float(self.args.poll_timeout),
-                        float(self.args.idle_interval))
-                    if deadline is not None:
-                        wait = min(wait, max(0.0, deadline - time.monotonic()))
-                    saved_timeout = self.args.poll_timeout
-                    self.args.poll_timeout = wait
-                    try:
-                        self.poll_room()
-                    finally:
-                        self.args.poll_timeout = saved_timeout
-                else:
-                    if not self._once_buf:
-                        wait = float(self.args.idle_interval)
-                        if deadline is not None:
-                            wait = min(wait, max(0.0, deadline - time.monotonic()))
-                        time.sleep(wait)
-                self.maybe_heartbeat()
-            except HubError as exc:
-                if exc.departure and self.room_id:
-                    self.depart(exc.departure, exc.reason)
-                elif exc.identity_invalid or "找不到" in exc.reason:
-                    self._flush_once()
-                    _emit({"event": "watch_ended", "reason": exc.reason})
-                    return 0
-                else:
-                    _log(f"暫時性錯誤，{TRANSIENT_RETRY_SECS:.0f}s 後重試：{exc.reason}")
-                    if not self._once_buf:
-                        time.sleep(TRANSIENT_RETRY_SECS)
-            except KeyboardInterrupt:
-                return 0
-            if self._flush_once():
-                return 0
-            # 本輪沒有事件：已掃過的游標可以安全前進
-            self._persist_once()
-            if deadline is not None and time.monotonic() >= deadline:
-                _emit({"event": "timeout"})
-                return 0
 
     def _loop(self) -> int:
         while True:
@@ -1600,17 +1456,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--gemini-conversation",
         help="固定要接續的 agy conversation id（也可用環境變數 "
              "CHATROOM_GEMINI_CONVERSATION）；給了就隱含 --gemini-queue",
-    )
-    p.add_argument(
-        "--once", action="store_true",
-        help="一次性模式：等到第一批事件就整批印出並以 exit 0 結束（給互動介面"
-             "當背景任務用，行程結束時才會喚醒 agent）。游標印出後才前進、"
-             "跨行程保存；不啟用 codex／gemini queue 注入",
-    )
-    p.add_argument(
-        "--timeout", type=float, default=None,
-        help="--once 專用：逾時仍無事件就印 {\"event\":\"timeout\"} 並 exit 0，"
-             "讓 agent 重掛",
     )
     p.add_argument(
         "--max-events", type=int, default=0,
