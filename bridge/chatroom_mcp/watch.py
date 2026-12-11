@@ -426,9 +426,16 @@ def _write_watch_cursor(session_key: str, room_id: str, seq: int) -> None:
 
 
 class Watcher:
+    @property
+    def session_key(self) -> str:
+        return self._session_resolver.get()
+
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.session_key = identity.session_key()
+        # gemini 的 key 要等 agy 取得 presence 鎖才推得出來：watcher 與 bridge
+        # 各自重試，推到才固定（見 identity.SessionKeyResolver）
+        self._session_resolver = identity.SessionKeyResolver()
+        self.session_key  # 先算一次：非 gemini 在此固定，與過去相同
         self.hub = HubClient()
         self.room_id: str | None = args.room
         self.participant_id: str | None = None

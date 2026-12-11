@@ -65,12 +65,23 @@ AGENT_KIND = os.environ.get("CHATROOM_AGENT_KIND", "other")
 DEFAULT_NAME = os.environ.get("CHATROOM_DEFAULT_NAME", "")
 
 
+# 進程的 session 識別。解析邏輯見 identity.SessionKeyResolver：gemini 的身分要等
+# agy 取得 presence 鎖才推得出來（MCP 啟動時通常還沒有），所以不在 import 時
+# 定案，而是每次需要時重試，推到才固定。其他 kind 在下面這次呼叫就固定
+_session_resolver = identity.SessionKeyResolver(AGENT_KIND)
+
+
 def _session_key() -> str:
-    """本 bridge 進程的 session 識別。解析邏輯見 identity.session_key。"""
+    """每次重新解析一把 session key。解析邏輯見 identity.session_key。"""
     return identity.session_key(AGENT_KIND)
 
 
-SESSION_KEY = _session_key()
+def _current_session_key() -> str:
+    """本 bridge 進程目前的 session 識別（啟動時算定的那把，gemini 例外見上）。"""
+    return _session_resolver.get()
+
+
+_current_session_key()
 
 
 # Codex 的 thread id，取自第一個帶它的 tool call 的 `_meta`；一旦取得就固定。
@@ -176,10 +187,16 @@ def state() -> BridgeState:
             # 已知 Codex thread id 時以它定位：同一 thread 的 MCP 進程重啟後
             # 找得回身分與游標。resolve_ 找不到以它命名的檔時會掃內容自報 key，
             # 既有以隨機 key 命名的 state 檔不會失聯。顯式 key 不受影響
-            seed = SESSION_KEY
+            seed = _current_session_key()
             if _codex_thread_key and not os.environ.get("CHATROOM_SESSION_KEY"):
                 seed = _codex_thread_key
-            _state = BridgeState(identity.resolve_state_path(seed))
+            fresh = BridgeState(identity.resolve_state_path(seed))
+            # gemini 的 key 還在等 presence 時（退路 key）不快取：join 前每次
+            # 重新依最新 key 找檔。已 join（state 內有 canonical key）或 key
+            # 已固定才快取
+            if _session_resolver.final or fresh.session_key(""):
+                _state = fresh
+            return fresh
     return _state
 
 
@@ -197,13 +214,13 @@ def configure(
 def _my_session_key() -> str:
     """本 agent 對外的身分。
 
-    **不是 ``SESSION_KEY``。** 那是進程啟動當下算出來的，而身分可以在那之後
+    **不是 ``_current_session_key()``。** 那是進程自己算的，而身分可以在那之後
     被 Hub 改寫——用 ``assignment_id`` 加入時，Hub 會以指派綁定的 key
     （例如 Codex thread id）為準並回傳 canonical session_key，bridge 記在
     state 裡。從那一刻起，「別人要指派給我時該用哪把 key」的答案就是它。
 
     優先序：state 內 Hub 回的 canonical key ＞（未顯式設定 key 時）Codex 的
-    thread id（取自 tool call 的 `_meta`，裸 UUID）＞ 啟動時算的 ``SESSION_KEY``。
+    thread id（取自 tool call 的 `_meta`，裸 UUID）＞ ``_current_session_key()``。
 
     報錯 key 的後果是靜默的：對方照著指派，Hub 收下，而沒有任何 watcher
     在輪詢那把 key——指派永遠不會被領走，兩邊都不會收到錯誤
@@ -215,7 +232,7 @@ def _my_session_key() -> str:
     # 顯式 CHATROOM_SESSION_KEY 是固定人格，不被 thread id 蓋掉
     if _codex_thread_key and not os.environ.get("CHATROOM_SESSION_KEY"):
         return _codex_thread_key
-    return SESSION_KEY
+    return _current_session_key()
 
 
 # 執行器給 run 子進程的 session_key 前綴（Hub 側 `_RUN_SESSION_PREFIX`，
@@ -230,7 +247,7 @@ def _i_am_a_run() -> bool:
     看它，所以「改回你原本的方式問他」對它是一句做不到的指示——照著做只會
     卡在那裡，而 run 停住不會有人發現。
 
-    判準取 `_my_session_key()` 而不是 `SESSION_KEY`：身分可能在 join 之後
+    判準取 `_my_session_key()` 而不是 `_current_session_key()`：身分可能在 join 之後
     被 Hub 改寫（見上），拿啟動當下那份會判錯。
     """
     return _my_session_key().startswith(_RUN_SESSION_PREFIX)
