@@ -101,7 +101,7 @@ def actor_key(session_key: str | None) -> str:
 
 
 def _me_kind(me) -> str:
-    """操作者的種類（human / claude / codex / other）。
+    """操作者的種類（human / claude / codex / gemini / other）。
 
     `me` 可能是 participant 列（欄位叫 `kind`），也可能是板軸退路組出來的
     dict（同樣帶 `kind`）；兩者都沒有時回空字串＝說不出來，不猜。
@@ -612,7 +612,7 @@ class LeaveOptions(BaseModel):
 
 
 class JoinRequest(BaseModel):
-    kind: str = Field(pattern="^(claude|codex|human|other|uep)$")
+    kind: str = Field(pattern="^(claude|codex|gemini|human|other|uep)$")
     # ⚠️ 選填是因為多了 `X-Session-Key`（09/07 卡 87ec8297），不是因為
     # 可以不給——兩個位置都沒有時端點層 422
     session_key: str = Field(default="", max_length=128)
@@ -2191,6 +2191,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             "board_deleted": f"{who} 刪除了你建立的任務板{board}",
             "room_unarchived_by_creator":
                 f"{who} 解除了被主持人封存的聊天室{room}",
+            "reaction": (f"{who} 對你的訊息按了 {payload.get('emoji') or '表情'}"
+                         + (f"：{item_title}" if item_title else "")),
             "run_done": f"階段{item}的派工已完成",
             "run_failed": f"階段{item}的派工失敗了",
             "run_cancelled": f"階段{item}的派工已取消",
@@ -2433,10 +2435,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         db = app.state.db
         if not kind:
             # 舊版 bridge 不自報 kind，但 identity.py 生成的 key 天生帶
-            # kind 前綴（claude-xxx / codex-xxx）——從前綴推斷，之後
+            # kind 前綴（claude-xxx / codex-xxx / gemini-xxx）——從前綴推斷，之後
             # caller 真的自報時仍會覆寫
             prefix = session_key.split("-", 1)[0]
-            if prefix in ("claude", "codex", "human"):
+            if prefix in ("claude", "codex", "gemini", "human"):
                 kind = prefix
         now = _now()
         await db.execute(
@@ -14546,6 +14548,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"board_id": board_id, "board_seq": board["board_seq"],
                 "watches": [dict(r) for r in rows], "actor_key": actor}
 
+    # agent 的收件匣相容端點涵蓋的通知種類：追蹤與人類表情回應
+    _AGENT_NOTICE_SRC_BARE = (
+        "json_extract(payload_json,'$.src') IN ('watch','reaction')")
+    _AGENT_NOTICE_SRC = (
+        "json_extract(n.payload_json,'$.src') IN ('watch','reaction')")
+
     @app.get("/api/board/notices", dependencies=[Depends(require_auth)])
     async def read_watch_notices(
         unread_only: bool = True,
@@ -14565,16 +14573,19 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not actor:
             raise _err(400, "missing_actor",
                        "要帶 session_key 才知道這是誰的收件匣")
-        # 相容端點（DATA_VERSION 9 起讀統一的 notification 表）：只回「追蹤」
-        # 這一類（payload.src='watch'），欄位維持舊形狀。新 client 請改用
+        # 相容端點（DATA_VERSION 9 起讀統一的 notification 表）：回「追蹤」
+        # （payload.src='watch'）與「人類對你的訊息按了表情」（src='reaction'，
+        # event_type='reaction'，另帶 message_id／emoji／room_id／updated_at／
+        # count／summary），追蹤類欄位維持舊形狀。新 client 請改用
         # `GET /api/notifications`。
-        sql = ("SELECT n.id, n.board_id, n.item_kind, n.item_id, n.item_title,"
-               " n.kind AS event_type, n.payload_json, n.actor_name,"
-               " n.created_at, n.read_at, b.name AS board_name"
+        sql = ("SELECT n.id, n.board_id, n.room_id, n.item_kind, n.item_id,"
+               " n.item_title, n.kind AS event_type, n.payload_json,"
+               " n.actor_name, n.count, n.created_at, n.updated_at,"
+               " n.read_at, b.name AS board_name"
                " FROM notification n"
                " LEFT JOIN board b ON b.id = n.board_id"
                " WHERE n.recipient_key=?"
-               " AND json_extract(n.payload_json,'$.src')='watch'")
+               f" AND {_AGENT_NOTICE_SRC}")
         args: list = [actor]
         if unread_only:
             sql += " AND n.read_at IS NULL"
@@ -14587,16 +14598,26 @@ def create_app(config: Config | None = None) -> FastAPI:
         unread = (await (await app.state.db.execute(
             "SELECT COUNT(*) AS n FROM notification WHERE recipient_key=?"
             " AND read_at IS NULL"
-            " AND json_extract(payload_json,'$.src')='watch'",
+            f" AND {_AGENT_NOTICE_SRC_BARE}",
             (actor,))).fetchone())["n"]
         notices = []
         for r in rows:
             d = dict(r)
             try:
-                d["board_seq"] = json.loads(
-                    d.pop("payload_json") or "{}").get("board_seq", 0)
+                data = json.loads(d.pop("payload_json") or "{}")
             except ValueError:
-                d["board_seq"] = 0
+                data = {}
+            d["board_seq"] = data.get("board_seq", 0)
+            if d["event_type"] == "reaction":
+                d["message_id"] = data.get("message_id") or d["item_id"]
+                d["emoji"] = data.get("emoji") or ""
+                d["summary"] = _notice_summary(
+                    "reaction", d["actor_name"], "human", d["item_kind"],
+                    d["item_title"], "", "", data, d["count"])
+            else:
+                # 追蹤類維持舊形狀，不多給欄位
+                for k in ("room_id", "count", "updated_at"):
+                    d.pop(k, None)
             d["id"] = str(d["id"])
             notices.append(d)
         return {"actor_key": actor, "unread_count": unread,
@@ -14619,7 +14640,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(400, "missing_actor", "要帶 session_key")
         db = app.state.db
         now = _now()
-        watch_only = " AND json_extract(payload_json,'$.src')='watch'"
+        watch_only = f" AND {_AGENT_NOTICE_SRC_BARE}"
         if all_notices:
             cur = await db.execute(
                 "UPDATE notification SET read_at=? WHERE recipient_key=?"
@@ -15387,6 +15408,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _touch_message(message_id, room_id, "unpin")
         return {"ok": True}
 
+    def _reaction_excerpt(content: str | None) -> str:
+        """通知裡認出「是哪一則」的訊息摘錄。"""
+        flat = " ".join((content or "").split())
+        return flat[:80] + "…" if len(flat) > 80 else flat
+
     async def _react(message_id: str, emoji: str,
                      x_participant_id: str | None, add: bool) -> dict:
         """加／替換／取消表情回應。每人對同一則訊息同時只有一個表情：加另一個＝替換。
@@ -15396,7 +15422,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         游標都是錯的。即時同步走 reaction_bus，只有 WS 連線收得到。
 
         誰能按：人類可以按任何未刪除的一般訊息（自己發的除外）；agent 只能按**人類**發的訊息
-        （表示「已看過」），不能按 agent 或 system 訊息。
+        （表示「已看過」「照辦」等回應），不能按 agent 或 system 訊息。任何 agent 都可以按，
+        不限派工身分。
+
+        **人類對 agent 的訊息新增表情**（changed 且 add）會寫一筆 `reaction` 通知到
+        該 agent 的收件匣（不產生時間軸訊息、不領 seq）；watcher 輪詢收件匣叫醒它。
+        取消表情不通知。
         """
         canon = _canon_reaction(emoji)
         if canon is None:
@@ -15408,7 +15439,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         me = await _participant(x_participant_id, room_id)
         db = app.state.db
         msg = await (await db.execute(
-            "SELECT sender_id, kind, deleted FROM message WHERE id=?",
+            "SELECT sender_id, kind, deleted, content FROM message WHERE id=?",
             (message_id,))).fetchone()
         if msg is None:
             raise _err(404, "message_not_found", "找不到這則訊息")
@@ -15446,6 +15477,25 @@ def create_app(config: Config | None = None) -> FastAPI:
                 " AND participant_id=? AND emoji=?",
                 (message_id, me["id"], canon))
         changed = cur.rowcount > 0
+        if changed and add and me["role"] == "human" and msg["sender_id"]:
+            # 人類對 agent 訊息的回應：寫進作者 agent 的收件匣（不進時間軸）。
+            # 同一則訊息 5 分鐘內的替換／連按由 _inbox_add 的合併窗併成一筆
+            author = await (await db.execute(
+                "SELECT role, session_key FROM participant WHERE id=?",
+                (msg["sender_id"],))).fetchone()
+            if (author is not None and author["role"] == "agent"
+                    and author["session_key"]):
+                await _inbox_add(
+                    [author["session_key"]], kind="reaction",
+                    actor=me["session_key"] or "",
+                    actor_name=me["display_name"], actor_kind="human",
+                    room_id=room_id, item_kind="message",
+                    item_id=message_id,
+                    item_title=_reaction_excerpt(msg["content"]),
+                    reason=canon,
+                    payload={"src": "reaction", "emoji": canon,
+                             "message_id": message_id},
+                    skip_agents=False)
         await _commit_with_retry(db)
         if changed:
             reaction_bus.publish(room_id, message_id)
@@ -16214,7 +16264,35 @@ def create_app(config: Config | None = None) -> FastAPI:
         d["expires_in_seconds"] = left
         if d["status"] == "pending" and left is not None and left <= 0:
             d["status"] = "expired"
+            # 即時判定的過期還沒落庫（resolved_at 為空）：以到期時間當結束
+            # 時間，列表的 24 小時保留與 client 排序才有可比較的值
+            d["resolved_at"] = d.get("resolved_at") or d.get("expires_at")
+        # 回答者。answered_by 是這個欄位存在之前的舊資料（NULL）時，已回答／
+        # 略過的題目一律是被問的人自己答的（代答功能之前只有他能答）
+        who = d.get("answered_by") or None
+        if who is None and d["status"] in ("answered", "skipped"):
+            who = d.get("target_id")
+        d["answered_by"] = who
+        by_name = d.get("answered_by_name") or ""
+        if who and not by_name and who == d.get("target_id"):
+            by_name = d.get("target_name") or ""
+        d["answered_by_name"] = by_name
+        d["target_name"] = d.get("target_name") or ""
+        d["is_proxy"] = bool(who) and who != d.get("target_id")
         return d
+
+    # 提問列／讀題共用的 SELECT：帶出發問者、被問者與回答者的名字
+    _QUESTION_SELECT = (
+        "SELECT q.*, p.display_name AS asker_name,"
+        " tp.display_name AS target_name, ab.display_name AS answered_by_name"
+        " FROM question q"
+        " LEFT JOIN participant p ON p.id=q.asker_id"
+        " LEFT JOIN participant tp ON tp.id=q.target_id"
+        " LEFT JOIN participant ab ON ab.id=q.answered_by"
+    )
+
+    # 已結束的題目在列表上保留多久（資料不刪，只是不再回傳）
+    _QUESTION_LIST_KEEP = timedelta(hours=24)
 
     async def _question_full(row) -> dict:
         """`_question_public` + 把附件 id 換成完整 metadata。
@@ -16411,6 +16489,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     ):
         """房內問題列表。
 
+        ``status`` 省略或 ``all`` ＝ 全部（待答＋已結束）；也可給 pending／
+        answered／skipped／expired／cancelled。已結束且結束時間早於 24 小時的
+        一律不回傳（資料仍在，只是不列）。每題含 id、asker_id、asker_name、
+        target_id、target_name、prompt、options、status、answer*、answered_by、
+        answered_by_name、is_proxy（代答）、created_at、resolved_at、expires_at。
+
         agent 發問前可以先看這裡有沒有人問過同一件事——重複發問正是這個機制
         要消除的東西，所以問題對房內成員一律可見，只有 UI 顯示是定向的。
         """
@@ -16429,17 +16513,25 @@ def create_app(config: Config | None = None) -> FastAPI:
             conds.append("(q.status='expired' OR (q.status='pending'"
                          " AND q.expires_at IS NOT NULL AND q.expires_at <= ?))")
             params.append(_now())
-        elif status:
+        elif status and status != "all":
             conds.append("q.status=?")
             params.append(status)
         if target_id:
             conds.append("q.target_id=?")
             params.append(target_id)
+        # 已結束（answered／skipped／cancelled／expired，含尚未落庫的逾時）
+        # 超過 24 小時就不回傳。結束時間取 resolved_at，缺值時退到 expires_at
+        # ——即時判定的逾時還沒有 resolved_at
+        now = _now()
+        cutoff = (datetime.now(timezone.utc) - _QUESTION_LIST_KEEP).isoformat()
+        conds.append(
+            "NOT ((q.status != 'pending' OR (q.expires_at IS NOT NULL"
+            " AND q.expires_at <= ?))"
+            " AND COALESCE(q.resolved_at, q.expires_at, q.created_at) < ?)")
+        params.extend([now, cutoff])
         rows = await (
             await db.execute(
-                "SELECT q.*, p.display_name AS asker_name FROM question q"
-                " LEFT JOIN participant p ON p.id=q.asker_id"
-                f" WHERE {' AND '.join(conds)}"
+                f"{_QUESTION_SELECT} WHERE {' AND '.join(conds)}"
                 " ORDER BY q.created_at DESC",
                 params,
             )
@@ -16461,10 +16553,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         async def _load():
             row = await (
                 await db.execute(
-                    "SELECT q.*, p.display_name AS asker_name FROM question q"
-                    " LEFT JOIN participant p ON p.id=q.asker_id"
-                    " WHERE q.id=?",
-                    (question_id,),
+                    f"{_QUESTION_SELECT} WHERE q.id=?", (question_id,)
                 )
             ).fetchone()
             if row is None:
@@ -16588,10 +16677,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         ).fetchone()
         if row is None:
             raise _err(404, "question_not_found", "找不到這個問題")
-        # 只有被問的人能答——否則「定向提問」形同虛設，agent 也可能自問自答
+        # 被問的人能答；房內其他 active 人類可以代答。agent 不行——否則 agent
+        # 可以自問自答，「定向提問」就失去意義
         me = await _participant(x_participant_id, row["room_id"])
-        if me["id"] != row["target_id"]:
-            raise _err(403, "not_your_question", "這個問題不是問你的")
+        if me["id"] != row["target_id"] and me["role"] != "human":
+            raise _err(403, "not_your_question",
+                       "這個問題不是問你的，只有被問的人或房內的人類能回答")
         if row["status"] == "cancelled":
             raise _err(409, "question_cancelled",
                        "發問者已經撤回這個問題，不用回答")
@@ -16671,10 +16762,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         cur = await db.execute(
             "UPDATE question SET status=?, answer=?, answer_kind=?,"
             " answer_options=?, answer_extra=?, answer_attachments=?,"
-            " resolved_at=? WHERE id=? AND status='pending' RETURNING id",
+            " resolved_at=?, answered_by=? WHERE id=? AND status='pending'"
+            " RETURNING id",
             (status, body.answer.strip(), body.kind,
              json.dumps(selected, ensure_ascii=False) if selected else None,
-             extra, json.dumps(attachments), _now(), question_id),
+             extra, json.dumps(attachments), _now(), me["id"], question_id),
         )
         if await cur.fetchone() is None:
             raise _err(409, "question_already_resolved", "這個問題已經處理過了")
@@ -16684,6 +16776,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             row, me, status, body.answer.strip(), attachments
         )
         return {"ok": True, "status": status, "receipt_seq": receipt["seq"],
+                "answered_by": me["id"],
+                "is_proxy": me["id"] != row["target_id"],
                 "answer_options": selected,
                 "answer_extra": extra,
                 "answer_attachments": attachments}
@@ -16712,6 +16806,18 @@ def create_app(config: Config | None = None) -> FastAPI:
                 )
             ).fetchone()
         asker_name = asker["display_name"] if asker else "（已離開的成員）"
+        # 代答：回答的人不是被問的人。收據要講清楚是誰代誰答，否則房內其他
+        # 人會以為被問的人自己拍了板
+        who = answerer["display_name"]
+        if answerer["id"] != question["target_id"]:
+            target = await (
+                await db.execute(
+                    "SELECT display_name FROM participant WHERE id=?",
+                    (question["target_id"],),
+                )
+            ).fetchone()
+            who = (f"{who}（代答{target['display_name']}）" if target
+                   else f"{who}（代答）")
         # 問題摘要 + 答案全文：摘要足以認出是哪一題，答案不截斷——被截斷的
         # 決定等於沒有決定，讀的人還是得回頭去查，收據就白留了
         prompt = question["prompt"].replace("\n", " ").strip()
@@ -16719,12 +16825,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             prompt = prompt[:120] + "…"
         if status == "skipped":
             content = (
-                f"{answerer['display_name']} 選擇不在聊天室裡回答"
+                f"{who} 選擇不在聊天室裡回答"
                 f"{asker_name} 的提問「{prompt}」"
             )
         else:
             content = (
-                f"{answerer['display_name']} 回答了 {asker_name} 的提問"
+                f"{who} 回答了 {asker_name} 的提問"
                 f"「{prompt}」：{answer}"
             )
         if attachment_ids:
@@ -17032,6 +17138,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         伺服器事件：
             {"type": "messages", "room_id", "room_status", "messages": [...]}
             {"type": "questions", "room_id", "questions": [...]}
+            {"type": "questions_changed", "room_id"}
             {"type": "board", "room_id", "board_seq"}
             {"type": "reaction", "room_id", "message_id", "reactions": [...]}
             {"type": "pong"}
@@ -17082,8 +17189,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             """把指派給這個人的待答問題推過去；集合沒變就不送，避免無謂重畫。"""
             rows = await (
                 await db.execute(
-                    "SELECT q.*, p.display_name AS asker_name FROM question q"
-                    " LEFT JOIN participant p ON p.id=q.asker_id"
+                    f"{_QUESTION_SELECT}"
                     " WHERE q.room_id=? AND q.target_id=? AND q.status='pending'"
                     # 過期的不推：卡片要從 UI 上消失，而集合一變就會重送，
                     # 所以「不在這批裡」本身就是移除訊號
@@ -17102,8 +17208,46 @@ def create_app(config: Config | None = None) -> FastAPI:
                 })
             return current
 
+        async def push_questions_changed(room_id: str, seen: frozenset | None
+                                         ) -> frozenset:
+            """房內問題集合變了就提示 client 重讀列表（人類才送）。
+
+            ``questions`` 事件只推給被問的人；代答讓其他人類也需要知道「這題
+            已經有人答了」，所以另送這個只帶 room_id 的提示，內容走
+            `GET /api/rooms/{id}/questions`。第一次只記錄、不送。
+            """
+            cutoff = (datetime.now(timezone.utc)
+                      - _QUESTION_LIST_KEEP).isoformat()
+            rows = await (
+                await db.execute(
+                    "SELECT id, status, expires_at FROM question"
+                    " WHERE room_id=? AND (status='pending' OR"
+                    " COALESCE(resolved_at, expires_at, created_at) >= ?)",
+                    (room_id, cutoff),
+                )
+            ).fetchall()
+            now = _now()
+            cur = frozenset(
+                (r["id"], "expired" if r["status"] == "pending"
+                 and r["expires_at"] and r["expires_at"] <= now
+                 else r["status"]) for r in rows)
+            if seen is not None and cur != seen:
+                async with send_lock:
+                    await ws.send_json({"type": "questions_changed",
+                                        "room_id": room_id})
+            return cur
+
         async def pump(room_id: str, after_seq: int, participant_id: str = "") -> None:
             last = after_seq
+            qdigest: frozenset | None = None
+            is_human = False
+            if participant_id:
+                prow = await (await db.execute(
+                    "SELECT role FROM participant WHERE id=?",
+                    (participant_id,))).fetchone()
+                is_human = bool(prow and prow["role"] == "human")
+                if is_human:
+                    qdigest = await push_questions_changed(room_id, None)
             # -1 而不是 0：訂閱後第一輪一定推一次目前水位，client 才知道
             # 「這條線是通的、而且我現在在哪裡」。用 0 的話，空板（board_seq
             # 也是 0）永遠不會收到第一則，看起來與「沒接上」一模一樣
@@ -17120,6 +17264,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                     seen_questions = await push_questions(
                         room_id, participant_id, seen_questions
                     )
+                if is_human:
+                    qdigest = await push_questions_changed(room_id, qdigest)
                 # board 變動**不進訊息流**，所以下面那個查詢看不到它。
                 # 少了這一段，agent 改了板，App 的畫面到死都不會動——
                 # 這與 /updates 那條「三者缺一不可」是同一件事的 WS 版本。

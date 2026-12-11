@@ -9,7 +9,7 @@
                           （特殊部署用）；未設定時優先取 agent 平台的
                           session id（Claude Code 的 CLAUDE_CODE_SESSION_ID），
                           再退回每進程各自生成（多開 session 各自獨立）
-    CHATROOM_AGENT_KIND   claude / codex / human / other / uep，預設 other
+    CHATROOM_AGENT_KIND   claude / codex / gemini / human / other / uep，預設 other
     CHATROOM_DEFAULT_NAME join 未帶 preferred_name 時的預設代稱；
                           房內重名由 Hub 自動編號（Novia → Novia-2）
     CHATROOM_HOST_NAME    自報給 Hub 的主機名，預設取作業系統的 hostname。
@@ -1036,11 +1036,15 @@ def chatroom_unpin(room_id: str, message_id: str) -> dict:
 @_guard
 def chatroom_react(room_id: str, message_id: str, emoji: str,
                    remove: bool = False, subagent: str = "") -> dict:
-    """對人類發的訊息按表情，表示「已看過」（例如 👀 或 ✅）。
+    """對人類發的訊息按表情，當作回應（👀 已讀／收到、👍 同意／照辦、✅ 完成）。
 
-    **選擇性的，不是義務，也不能取代需要回覆的文字回應**——被問了問題、被交辦
-    了事，照樣要用 ``chatroom_post`` 回答。表情不會通知任何人，也不會喚醒
-    任何 agent；它只是讓人類知道你看到了。
+    **所有 agent 都適用**：人類回應你或追加訊息、而你不需要文字回覆時，直接按
+    表情，不要另發「收到」之類的訊息。但它**不能取代需要回覆的文字回應**——
+    被問了問題、被交辦了事，照樣要用 ``chatroom_post`` 回答。agent 按的表情
+    不會通知或喚醒任何人。
+
+    反向：人類對**你**的訊息按表情時，你的 watcher 會收到 ``reaction`` 事件
+    （``chatroom_notices`` 也撈得到），那是對方的回應，不必回覆。
 
     ``emoji`` 只接受固定一組：👍 ❤️ 😂 😮 😢 🙏 👀 ✅，其他會被拒絕並列出可用的。
     只能按**人類**發的訊息（agent 與系統訊息會被拒）。每人對同一則訊息同時
@@ -1894,7 +1898,7 @@ def chatroom_board(room_id: str = "", full: bool = False,
     - ``board_seq``——目前的水位，下次自動沿用
 
     階段（checklist）帶著創建者：``created_by_name`` 與 ``created_by_kind``
-    （``human`` / ``claude`` / ``codex`` / ``other``，空＝沒有紀錄）。
+    （``human`` / ``claude`` / ``codex`` / ``gemini`` / ``other``，空＝沒有紀錄）。
     要問人時先問創建者；他是 agent 就問派工的人再問板 owner，沒有紀錄時
     問板 owner。
 
@@ -2620,6 +2624,8 @@ def chatroom_notices(unread_only: bool = True,
       以為可以動工了
     - ``delivery_degraded``——那塊板已經沒有開著的聊天室，之後不會再主動
       叫醒你，要自己回來看。**你的追蹤沒有被清掉**
+    - ``reaction``——人類對你發的訊息按了表情（附 ``message_id``／``emoji``／
+      ``summary``，``item_title`` 是訊息摘錄）。那是對方的回應，不必回覆
 
     ``mark_read=True`` 順手把撈到的這批標成已讀。
     """

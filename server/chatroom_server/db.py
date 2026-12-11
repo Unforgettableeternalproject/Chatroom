@@ -230,7 +230,10 @@ CREATE TABLE IF NOT EXISTS question (
     resolved_at   TEXT,
     -- 過了這個時間就不再是待答。發問的 agent 是**卡在那裡等**的，不是留言，
     -- 所以時限要短——等太久等於讓一條工作流癱瘓著
-    expires_at    TEXT
+    expires_at    TEXT,
+    -- 實際回答的人（participant id）。與 target_id 不同＝代答；舊資料為 NULL，
+    -- 視為 target_id
+    answered_by   TEXT
 );
 -- 附件：內容存磁碟，這裡只留 metadata。sqlite 塞 BLOB 會讓資料庫迅速膨脹，
 -- 而 long-poll 查詢與它共用同一個連線，大檔讀寫會拖累整個房間的即時性。
@@ -1611,7 +1614,7 @@ async def _migrate(db: aiosqlite.Connection) -> None:
 # 資料遷移的版次。**與欄位遷移分開**：補欄位靠「這個欄位在不在」判斷，
 # 天生冪等；改資料沒有那種自然的判準，跑第二次會把使用者後來的修改蓋回去，
 # 所以要一個只前進的版次擋著。用 SQLite 內建的 `user_version`，不另立表。
-DATA_VERSION = 13
+DATA_VERSION = 14
 
 
 async def _migrate_data(db: aiosqlite.Connection) -> None:
@@ -1765,6 +1768,13 @@ async def _migrate_data(db: aiosqlite.Connection) -> None:
             " board_supervisor_set_at=NULL, board_supervisor_left_at=NULL"
             " WHERE board_supervisor_left_at IS NOT NULL"
             "   AND board_supervisor_left_at != ''")
+    if version < 14:
+        # 問題代答：既有已回答／略過的題目都是被問的人自己答的，回填
+        # answered_by=target_id。只動 answered_by 為 NULL 的列，重跑不會蓋掉
+        # 之後的代答記錄；版次只前進。
+        await db.execute(
+            "UPDATE question SET answered_by=target_id"
+            " WHERE status IN ('answered','skipped') AND answered_by IS NULL")
     await db.execute(f"PRAGMA user_version={DATA_VERSION}")
 
 

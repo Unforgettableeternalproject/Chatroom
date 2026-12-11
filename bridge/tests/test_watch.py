@@ -495,3 +495,190 @@ def test_the_requester_gets_told_the_answer(fake_hub, tmp_path, monkeypatch,
     assert ev[0]["status"] == "declined"
     assert ev[0]["target_name"] == "米勒"
     assert ev[0]["task_title"] == "那張卡"
+
+
+# ---------- 人類表情通知（reaction） ----------
+
+def _reaction_notice(nid, updated_at, emoji="\U0001F44D", count=1):
+    return {"id": str(nid), "event_type": "reaction", "item_id": "m1",
+            "message_id": "m1", "room_id": ROOM, "actor_name": "Bernie",
+            "emoji": emoji, "item_title": "方案 A 做完了", "count": count,
+            "updated_at": updated_at, "created_at": updated_at}
+
+
+def test_reaction_notice_wakes_once_and_merged_update_wakes_again(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = make_watcher(fake_hub, tmp_path, monkeypatch)
+    old = "2000-01-01T00:00:00+00:00"
+    new1 = "2999-01-01T00:00:00+00:00"
+    new2 = "2999-01-01T00:05:00+00:00"
+    fake_hub.json("GET", "/api/board/notices", {"notices": [
+        _reaction_notice(1, old),            # 啟動前的：不推
+        _reaction_notice(2, new1),
+        {"id": "3", "event_type": "task_done", "updated_at": new1},  # 非表情
+    ]})
+    w.poll_reactions()
+    w.poll_reactions()                        # 游標：同一筆不重複推
+    ev = events_from(capsys)
+    assert len(ev) == 1
+    assert ev[0]["event"] == "reaction" and ev[0]["message_id"] == "m1"
+    assert ev[0]["who"] == "Bernie" and ev[0]["emoji"] == "\U0001F44D"
+    assert "方案 A" in ev[0]["preview"]
+    # Hub 把連按合併成同一筆（id 不變、updated_at 前進）：要再叫醒一次
+    fake_hub.json("GET", "/api/board/notices", {"notices": [
+        _reaction_notice(2, new2, emoji="\U0001F440", count=2)]})
+    w.poll_reactions()
+    ev = events_from(capsys)
+    assert len(ev) == 1 and ev[0]["count"] == 2
+
+
+def test_reaction_events_also_go_to_codex_queue(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    """emit 同一條路徑：Codex 的 queue 也收得到，不另外接線。"""
+    w = make_watcher(fake_hub, tmp_path, monkeypatch)
+    sent = []
+    w.codex_argv = ["codex"]
+    w.args.codex_thread = "t-1"
+    monkeypatch.setattr(w, "dispatch_codex", lambda e: sent.append(e))
+    fake_hub.json("GET", "/api/board/notices", {"notices": [
+        _reaction_notice(1, "2999-01-01T00:00:00+00:00")]})
+    w.poll_reactions()
+    assert [e["event"] for e in sent] == ["reaction"]
+
+
+def test_reaction_poll_failure_does_not_break_assignments(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = make_watcher(fake_hub, tmp_path, monkeypatch)
+    fake_hub.json("GET", "/api/assignments", {"assignments": [
+        {"id": "a1", "room_id": ROOM, "room_name": "房", "note": "來"}]})
+    # /api/board/notices 沒註冊 → 404
+    w.poll_assignments()
+    assert [e["event"] for e in events_from(capsys)] == ["assignment"]
+
+
+def test_watch_accepts_gemini_kind():
+    args = watch.build_parser().parse_args(["--kind", "gemini"])
+    assert args.kind == "gemini"
+
+
+# ---------- gemini（agy headless）----------
+
+def _gemini_watcher(fake_hub, tmp_path, monkeypatch, *argv):
+    monkeypatch.setattr(watch, "_resolve_agy_argv", lambda: ["agy"])
+    return make_watcher(fake_hub, tmp_path, monkeypatch, "--kind", "gemini",
+                        *argv)
+
+
+class _Done:
+    def __init__(self, out="", code=0, err=""):
+        self.stdout, self.returncode, self.stderr = out, code, err
+
+
+def test_gemini_runs_agy_and_reuses_conversation_id(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return _Done(json.dumps({"conversation_id": "conv-1"}))
+
+    monkeypatch.setattr(watch.subprocess, "run", fake_run)
+    w.run_gemini([{"event": "reaction", "emoji": "x"}])
+    w.run_gemini([{"event": "assignment"}])
+    assert calls[0][:2] == ["agy", "-p"] and "[chatroom 通知]" in calls[0][2]
+    assert "--conversation" not in calls[0] and "--continue" not in calls[0]
+    assert calls[1][calls[1].index("--conversation") + 1] == "conv-1"
+
+
+def test_gemini_fixed_conversation_and_continue_fallback(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch,
+                        "--gemini-conversation", "fixed-id")
+    calls = []
+    monkeypatch.setattr(watch.subprocess, "run",
+                        lambda argv, **kw: calls.append(argv) or _Done("{}"))
+    w.run_gemini([{"event": "x"}])
+    assert calls[0][calls[0].index("--conversation") + 1] == "fixed-id"
+    # 沒給 id 且取不到 conversation_id：第二次起退回 --continue
+    w2 = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
+    calls.clear()
+    w2.run_gemini([{"event": "x"}])
+    w2.run_gemini([{"event": "y"}])
+    assert "--continue" not in calls[0] and "--continue" in calls[1]
+
+
+def test_gemini_failure_requeues_and_emit_dispatches(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue")
+    monkeypatch.setattr(watch.subprocess, "run",
+                        lambda argv, **kw: _Done("", 1, "boom"))
+    ran = []
+    monkeypatch.setattr(w, "kick_gemini", lambda: ran.append(1))
+    w.emit({"event": "assignment"})
+    assert ran and w._gemini_pending == [{"event": "assignment"}]
+    # worker：失敗時事件放回、running 旗標放掉，下一輪可重試
+    w._gemini_running = True
+    w._gemini_worker()
+    assert w._gemini_pending == [{"event": "assignment"}]
+    assert w._gemini_running is False
+
+
+def test_gemini_off_without_flag_and_codex_unchanged(
+        fake_hub, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("CHATROOM_GEMINI_CONVERSATION", raising=False)
+    w = make_watcher(fake_hub, tmp_path, monkeypatch, "--kind", "gemini")
+    assert w.gemini_argv is None
+    w.emit({"event": "x"})  # 只有 stdout
+    assert [e["event"] for e in events_from(capsys)] == ["x"]
+
+
+# ---------- 注入模式（codex／gemini）的 heartbeat ----------
+
+def _room_detail(participants, idle=600):
+    return {"room": {"id": ROOM}, "participants": participants,
+            "server": {"idle_timeout_seconds": idle}}
+
+
+def test_heartbeat_default_is_well_below_idle_timeout():
+    args = watch.build_parser().parse_args([])
+    assert args.heartbeat <= 120.0
+
+
+def test_injected_watcher_finds_identity_in_roster_and_heartbeats(
+        fake_hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("CHATROOM_DEFAULT_NAME", "Sol")
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue",
+                        "--room", ROOM)
+    fake_hub.json("GET", f"/api/rooms/{ROOM}", _room_detail([
+        {"id": "p-sol", "display_name": "Sol", "status": "active",
+         "role": "agent"},
+        {"id": "p-bob", "display_name": "Bob", "status": "active",
+         "role": "human"}]))
+    fake_hub.json("POST", f"/api/rooms/{ROOM}/heartbeat", {"ok": True})
+    w.maybe_heartbeat()
+    assert w.participant_id == "p-sol"
+    assert any(c.url.path.endswith("/heartbeat") for c in fake_hub.calls)
+    # 間隔取 server 時限的 1/3（600 → 200），但不超過 --heartbeat
+    assert w.heartbeat_interval() == 120.0
+    w._idle_timeout = 90.0
+    assert w.heartbeat_interval() == 30.0
+
+
+def test_injected_watcher_without_unique_match_sends_nothing(
+        fake_hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("CHATROOM_DEFAULT_NAME", "Sol")
+    w = _gemini_watcher(fake_hub, tmp_path, monkeypatch, "--gemini-queue",
+                        "--room", ROOM)
+    fake_hub.json("GET", f"/api/rooms/{ROOM}", _room_detail([
+        {"id": "a", "display_name": "Sol", "status": "active", "role": "agent"},
+        {"id": "b", "display_name": "Sol", "status": "active", "role": "agent"}]))
+    w.maybe_heartbeat()
+    assert w.participant_id is None
+    assert not any(c.url.path.endswith("/heartbeat") for c in fake_hub.calls)
+
+
+def test_claude_watcher_does_not_probe_roster(fake_hub, tmp_path, monkeypatch):
+    w = make_watcher(fake_hub, tmp_path, monkeypatch, "--room", ROOM)
+    w.maybe_heartbeat()  # 沒有 participant_id、非注入模式：什麼都不做
+    assert fake_hub.calls == []
