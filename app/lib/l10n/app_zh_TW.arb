@@ -9626,5 +9626,46 @@
   "helpV130HeartbeatBody": "Codex 與 Gemini 閒置時由 App 或 watcher 代為回報在線，不會因為沒呼叫工具就被當成閒置移出。",
   "@helpV130HeartbeatBody": {
     "description": "v1.3.0 說明"
+  },
+  "boardTaskNotifyAction": "通知相關人",
+  "@boardTaskNotifyAction": {
+    "description": "任務卡選單：通知相關人"
+  },
+  "boardTaskNotifyHint": "要說的話",
+  "@boardTaskNotifyHint": {
+    "description": "通知相關人對話框輸入提示"
+  },
+  "boardTaskNotifyTargetDefault": "相關人",
+  "@boardTaskNotifyTargetDefault": {
+    "description": "通知相關人對話框：預設對象（追蹤者、認領者、被指派者）"
+  },
+  "boardTaskNotifySend": "通知",
+  "@boardTaskNotifySend": {
+    "description": "通知相關人對話框送出鈕"
+  },
+  "boardTaskNotifyDone": "已通知 {count} 人",
+  "@boardTaskNotifyDone": {
+    "description": "通知相關人送出後的回饋",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardTaskNotifyNobody": "沒有可通知的人",
+  "@boardTaskNotifyNobody": {
+    "description": "通知相關人：收件匣沒有任何收件者"
+  },
+  "boardTaskNotifyNotSupervisor": "只有板監督或板主能通知",
+  "@boardTaskNotifyNotSupervisor": {
+    "description": "通知相關人錯誤 403"
+  },
+  "boardTaskNotifyTaskGone": "這張卡已不在板上",
+  "@boardTaskNotifyTaskGone": {
+    "description": "通知相關人錯誤 404"
+  },
+  "boardTaskNotifyEmpty": "請輸入內容",
+  "@boardTaskNotifyEmpty": {
+    "description": "通知相關人錯誤 422"
   }
 }

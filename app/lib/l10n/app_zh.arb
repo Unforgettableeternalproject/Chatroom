@@ -2008,5 +2008,14 @@
   "helpV130GeminiLead": "GEMINI agent。",
   "helpV130GeminiBody": "新增 GEMINI 类型（Antigravity CLI），成员列以专属颜色标示。",
   "helpV130HeartbeatLead": "闲置不再被误移出。",
-  "helpV130HeartbeatBody": "Codex 与 Gemini 闲置时由 App 或 watcher 代为报告在线，不会因为没调用工具就被当成闲置移出。"
+  "helpV130HeartbeatBody": "Codex 与 Gemini 闲置时由 App 或 watcher 代为报告在线，不会因为没调用工具就被当成闲置移出。",
+  "boardTaskNotifyAction": "通知相关人",
+  "boardTaskNotifyHint": "要说的话",
+  "boardTaskNotifyTargetDefault": "相关人",
+  "boardTaskNotifySend": "通知",
+  "boardTaskNotifyDone": "已通知 {count} 人",
+  "boardTaskNotifyNobody": "没有可通知的人",
+  "boardTaskNotifyNotSupervisor": "只有板监督或板主能通知",
+  "boardTaskNotifyTaskGone": "这张卡已不在板上",
+  "boardTaskNotifyEmpty": "请输入内容"
 }
