@@ -1738,7 +1738,7 @@
   "helpOpsTplRow4C": "只有房内的人类能按，agent 派不了",
   "helpOpsAllReposCallout": "一次派工能动到那个专案底下的所有 repo，不只你选的那个。每个 repo 都必须停在自己的允许分支上，只要有一个不合，就不会开工。",
   "helpOpsSyncRow1A": "远端有新 commit，本机没分岔",
-  "helpOpsSyncRow1B": "先 `fetch`，再用 `pull --ff-only` 快转",
+  "helpOpsSyncRow1B": "先 `fetch`，再用 `merge --ff-only` 快转",
   "helpOpsSyncRow2A": "本机有未推送的 commit，远端也前进（分岔）",
   "helpOpsSyncRow2B": "自动合并远端，沿用执行器的签章设定，不绕过 hooks；收工摘要会写明合并了几颗、本机未推送几颗",
   "helpOpsSyncRow3A": "合并失败",

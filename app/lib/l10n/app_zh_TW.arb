@@ -8553,7 +8553,7 @@
   "@helpOpsSyncRow1A": {
     "description": "說明頁文案"
   },
-  "helpOpsSyncRow1B": "先 `fetch`，再用 `pull --ff-only` 快轉",
+  "helpOpsSyncRow1B": "先 `fetch`，再用 `merge --ff-only` 快轉",
   "@helpOpsSyncRow1B": {
     "description": "說明頁文案"
   },

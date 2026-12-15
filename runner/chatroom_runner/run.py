@@ -678,6 +678,18 @@ def _tail(text: str, limit: int = 600) -> str:
     return text if len(text) <= limit else "…" + text[-limit:]
 
 
+def _sync_failure(counts: tuple[int, int] | None) -> str:
+    """快轉指令失敗、但分支沒有分岔時的說明。``counts`` 是（領先, 落後）。"""
+    if counts is None:
+        return "同步遠端失敗，也讀不到本機與遠端的領先／落後狀態，請檢查該 repo。"
+    ahead, behind = counts
+    if behind > 0:
+        return f"本機落後遠端 {behind} 顆、沒有分岔，但快轉失敗，請依下方 git 訊息處理。"
+    state = (f"本機領先 {ahead} 顆、沒有落後遠端" if ahead > 0
+             else "本機與遠端一致")
+    return f"同步指令失敗，但{state}，分支不需要處理，可直接重新派工。"
+
+
 @dataclass
 class RunOutcome:
     status: str
@@ -1150,10 +1162,9 @@ class RunExecutor:
                 # claude 進程並行跑，不排隊。守衛（PreToolUse 的 git 與寫入
                 # 範圍）一點都沒有變鬆，鬆掉的只有排隊這條規則。
                 # 🚨 **派工前的同步仍然要序列化**（敏卡裁決 09/21）：兩筆同時
-                # 在同一份工作樹上 `git pull --ff-only` 會對撞（實測
-                # `fatal: Cannot fast-forward to multiple branches.`），輸的
-                # 那筆以 sync_not_fast_forward 收場——那是並行的副作用，不是
-                # 它自己的問題。同步完就放鎖，之後兩筆並行
+                # 在同一份工作樹上 fetch／merge 會搶 git 的鎖，輸的那筆以
+                # sync_not_fast_forward 收場——那是並行的副作用，不是它自己的
+                # 問題。同步完就放鎖，之後兩筆並行
                 log.warning("run %s：%s", run_id, PARALLEL_WRITE_NOTE)
                 try:
                     return await self._claude_run(run, project, repo, cancel,
@@ -3186,7 +3197,8 @@ class RunExecutor:
           走到這裡。merge commit 與 agent 的 commit 走同一套簽章
           （`_signing_args`），不繞過 hooks。**失敗**（衝突、hook、簽章…）就
           `merge --abort` 還原到原 HEAD，再以 `sync_not_fast_forward` 失敗。
-        - 其他原因的不能快轉：維持失敗，往下跑等於在錯的基礎上做事。
+        - 其他原因的快轉失敗：維持失敗，往下跑等於在錯的基礎上做事。訊息
+          照實際的領先／落後講（`_sync_failure`）。
         """
         dirty = await gitops.status_porcelain(repo.path)
         if dirty:
@@ -3204,8 +3216,8 @@ class RunExecutor:
         counts = await gitops.ahead_behind(repo.path)
         if counts is None or counts[0] <= 0 or counts[1] <= 0:
             raise _SyncBlocked(
-                "分支落後遠端且無法快轉，請先手動處理。\n"
-                f"git pull --ff-only：{pulled.summary}")
+                f"{_sync_failure(counts)}\n"
+                f"git merge --ff-only：{_tail(pulled.summary)}")
         ahead, behind = counts
         merged = await gitops.merge_upstream(repo.path, self._signing_args())
         if not merged.ok:
@@ -3258,8 +3270,8 @@ class RunExecutor:
             return ""
 
         # `sync_keys` 有值 ＝ 這筆 run 不排整筆的 repo 鎖（房間關掉了單一寫入
-        # 者限制），但**同步這一段仍然要獨佔**：兩筆同時 `git pull --ff-only`
-        # （或分岔時的 merge）會對撞。拿完就放，claude 進程照樣並行。等這一段
+        # 者限制），但**同步這一段仍然要獨佔**：兩筆同時 fetch／merge 同一份
+        # 工作樹會對撞。拿完就放，claude 進程照樣並行。等這一段
         # 不回報 running（通常只有幾秒，報了反而多一筆雜訊），但 log 要留得到
         if sync_keys:
             if any(self.locks.is_held(k) for k in set(sync_keys)):

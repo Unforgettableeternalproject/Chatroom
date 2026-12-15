@@ -90,11 +90,11 @@ async def fetch(repo: Path) -> GitResult:
 
 @dataclass
 class PullOutcome:
-    """``pull --ff-only`` 的結果。
+    """快轉到 upstream 的結果。
 
-    ``ok`` 為假只有一個意思：**不能快轉**（分支分岔或遠端讀不到），不是
-    「沒有更新」——已經是最新時 ``ok`` 仍為真。兩者混在同一個空字串裡的話，
-    呼叫端沒辦法分開處理。
+    ``ok`` 為假代表快轉指令沒有成功（分支分岔，或 git 本身出錯、逾時），
+    不是「沒有更新」——已經是最新時 ``ok`` 仍為真。是哪一種失敗由呼叫端看
+    ``ahead_behind`` 分辨，``summary`` 只帶 git 的原文。
     """
 
     ok: bool
@@ -102,8 +102,14 @@ class PullOutcome:
 
 
 async def pull_ff(repo: Path) -> PullOutcome:
+    """快轉到 upstream。呼叫端要先 ``fetch``。
+
+    不用 ``git pull``：它會再 fetch 一次並從 ``FETCH_HEAD`` 讀要合併的對象，
+    別的程序同時 fetch 同一份工作樹時就會回 ``Cannot fast-forward to multiple
+    branches``。``@{u}`` 是遠端追蹤 ref，不受影響。
+    """
     before = await head_sha(repo)
-    res = await git(repo, "pull", "--ff-only")
+    res = await merge_ff_only(repo, "@{u}")
     if not res.ok:
         return PullOutcome(False, res.err or res.out)
     after = await head_sha(repo)

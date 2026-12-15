@@ -1737,7 +1737,7 @@
   "helpOpsTplRow4C": "Only a human in the room can press it; agents cannot dispatch it",
   "helpOpsAllReposCallout": "One dispatch can touch every repo under that project, not only the one you chose. Each repo must sit on its own allowed branch; one mismatch stops the whole run.",
   "helpOpsSyncRow1A": "Remote is ahead, no divergence",
-  "helpOpsSyncRow1B": "`fetch`, then fast-forward with `pull --ff-only`",
+  "helpOpsSyncRow1B": "`fetch`, then fast-forward with `merge --ff-only`",
   "helpOpsSyncRow2A": "Unpushed local commits and a remote that moved on (diverged)",
   "helpOpsSyncRow2B": "Merges the remote automatically with the runner's signing setup and without bypassing hooks; the wrap-up summary says how many commits were merged and how many are unpushed",
   "helpOpsSyncRow3A": "Merge fails",
