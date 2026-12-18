@@ -124,6 +124,71 @@ def ask_human_block(ask: dict | None) -> str:
     return "\n".join(lines)
 
 
+def jira_comment_block(keys: list[str], posted: list[str], *, run_id: str,
+                       ref: str, draft_dir: str) -> str:
+    """investigate 把結論留言到 Jira 票上的那一段。**沒有票號就回空字串**——
+    沒抽到票號的調查不給任何留言規則，prompt 與以前完全一樣。
+
+    ⚠️ 守衛（guard._check_acli）只驗證票號名單、旗標與草稿檔位置；
+    「人類同意了這份草稿」守衛看不到，那一步只靠這段文字要求 agent 照做。
+    """
+    if not keys:
+        return ""
+    already = [k for k in posted or [] if k in keys]
+    listing = "\n".join(
+        f"- `{k}`" + ("（這張卡先前已經對它發過留言）" if k in already else "")
+        for k in keys)
+    footer = f"Chatroom 調查 · run {run_id[:8]} · 卡 {ref}"
+    lines = [
+        "## 把結論留在 Jira 票上",
+        "",
+        "調查結論要留在票上，給不在房裡的人看。這張卡的標題或簡述提到下列票號，"
+        "**只能**對這些票留言：",
+        "",
+        listing,
+        "",
+        "⚠️ 這份名單是從標題與簡述**自動抽**的，`UTF-8`、`SHA-256` 這類字樣"
+        "也可能被收進來。只對你確認是這次調查對象的票留言。",
+        "",
+        "留言內容四段：**結論、證據（檔案與行號）、建議、未驗證的前提**。"
+        "repo 仍然唯讀；留言是這一輪唯一能寫到外部系統的動作。",
+        "",
+        "流程（照順序，每一步都不能省）：",
+        "",
+        f"1. 把草稿寫成 `{draft_dir}/jira-comment-<票號>.md`（用 Write；"
+        "一定要放在這個目錄，其他位置發不出去）。最後一行固定是：",
+        "",
+        f"   `{footer}`",
+        "",
+        "2. 在房裡 `chatroom_post` 貼出**草稿全文**（或用 "
+        "`chatroom_stage_file_add` 把草稿掛成階段素材）。",
+        "3. 用 `chatroom_ask_human`（**一定要設 timeout**）問「要不要把這份草稿"
+        "發到 <票號>？」，問誰照上面「要問人時問誰」的順序。",
+        f"4. **人類明確同意才**發出：`acli jira workitem comment create --key "
+        f"<票號> --body-file {draft_dir}/jira-comment-<票號>.md`。"
+        "單獨執行，不接 pipe、不加 `cd`。只准用 `--key` 與 `--body-file`"
+        "（`--body`、`--jql`、`--filter`、`--edit-last`、`--editor` 與 "
+        "`update`／`delete` 都會被擋）。",
+        "5. 發出成功後呼叫 `chatroom_jira_comment_record(run_id=\""
+        f"{run_id}\", jira_key=<票號>)` 留一筆紀錄（防止下一輪重複發）。"
+        "記錄失敗不影響已發的留言，在回房報告裡講一聲即可。",
+        "",
+        "**拒絕、逾時或沒有人回就不發**：把草稿全文與「未發出：<原因>」寫進"
+        "回房報告。人類同意之後**不得再改草稿檔**；要改內容就回到第 2 步重新問。",
+        "",
+        "`acli` 失敗時不要改走 Atlassian MCP——它的寫入工具在這一輪全部被封鎖。"
+        "把錯誤訊息與草稿寫進回房報告。",
+    ]
+    if already:
+        lines += [
+            "",
+            f"⚠️ 已發過留言的票：{'、'.join(f'`{k}`' for k in already)}。"
+            "這些票**只有在結論和上次不同時**才發新留言，而且留言開頭先註明"
+            "「更新：」並說明改了什麼；結論沒變就不要再發。",
+        ]
+    return "\n".join(lines)
+
+
 # 專案設定允許瀏覽器實機測試時，模板多這一句。**預設不加**：模板本文已經
 # 說「實機／瀏覽器測試不是交付門檻」，只有這台機器的設定說可以時才翻案
 LIVETEST_LINE = "這個專案允許瀏覽器實機測試，能做就做。"
@@ -222,6 +287,7 @@ def build(kind: str, fields: dict[str, str], brief: str,
     merged = dict(fields)
     merged["brief_block"] = frame_brief(brief)
     merged.setdefault("livetest_block", "")
+    merged.setdefault("jira_comment_block", "")
     _fill_repo_defaults(merged)
     return render(load_template(kind, prompt_dir), merged)
 

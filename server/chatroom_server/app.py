@@ -356,6 +356,15 @@ class RoomCreate(BaseModel):
 
 # ---------- 遠端派工（Remote Ops）的請求模型 ----------
 
+class JiraCommentRecord(BaseModel):
+    """investigate 的 run 發完一則 Jira 留言之後留的紀錄。
+
+    只收票號；run 與卡（ref）一律從 URL 與 run 本身取，不接受 body 指定，
+    所以不能替別的 run 或別張卡記。
+    """
+    jira_key: str = Field(pattern=r"^[A-Z][A-Z0-9]+-[0-9]+$", max_length=64)
+
+
 class RunCreate(BaseModel):
     """派工。**人類不寫自由 prompt**（§6.2）：選模板 + 選目標 + 一段簡述。
 
@@ -19123,7 +19132,117 @@ def create_app(config: Config | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001
                 logger.warning("run %s 的提問對象查不出來", got["id"],
                                exc_info=True)
+        if got["kind"] == "investigate":
+            # 執行器從「卡標題＋簡述」抽票號決定這一輪能不能留言，所以要
+            # 把標題帶過去；已留過言的票號讓 agent 避免重複。**查不出來
+            # 不能讓領單失敗**（同上）：標題給空字串，執行器仍會從 brief
+            # 抽票號；已留言清單給空，代價只是 agent 看不到重複提醒
+            run["card_title"] = ""
+            run["jira_comments_posted"] = []
+            try:
+                _kind, title, _bid = await _run_ref_item(got["ref"])
+                run["card_title"] = title
+                run["jira_comments_posted"] = await _jira_comments_posted(
+                    got["ref"])
+            except Exception:  # noqa: BLE001
+                logger.warning("run %s 的卡標題與留言紀錄查不出來", got["id"],
+                               exc_info=True)
         return {"run": run}
+
+    async def _run_ref_item(ref: str) -> tuple[str, str, str]:
+        """run 的 ref 指到什麼：(item_kind, 標題, board_id)。
+
+        ref 先當卡（task）查，再當階段（checklist）查；都不是回空字串。
+        """
+        ref = (ref or "").strip()
+        if not ref:
+            return "", "", ""
+        db = app.state.db
+        task = await (await db.execute(
+            "SELECT title, board_id FROM board_task WHERE id=?",
+            (ref,))).fetchone()
+        if task is not None:
+            return "task", task["title"] or "", task["board_id"] or ""
+        stage = await (await db.execute(
+            "SELECT title, board_id FROM board_checklist WHERE id=?",
+            (ref,))).fetchone()
+        if stage is not None:
+            return "checklist", stage["title"] or "", stage["board_id"] or ""
+        return "", "", ""
+
+    async def _jira_comments_posted(ref: str) -> list[str]:
+        """這個 ref 先前已經發過 Jira 留言的票號（去重、保序）。"""
+        rows = await (await app.state.db.execute(
+            "SELECT payload_json FROM board_event WHERE item_id=?"
+            " AND event_type='jira_comment_posted' ORDER BY board_seq",
+            (ref,))).fetchall()
+        keys: list[str] = []
+        for r in rows:
+            data = _loads_or(r["payload_json"] or "", {})
+            key = data.get("jira_key") if isinstance(data, dict) else ""
+            if isinstance(key, str) and key and key not in keys:
+                keys.append(key)
+        return keys
+
+    @app.post("/api/runs/{run_id}/jira-comments",
+              dependencies=[Depends(require_auth)])
+    async def record_jira_comment(
+        run_id: str,
+        body: JiraCommentRecord,
+        x_participant_id: str | None = Header(default=None),
+    ):
+        """investigate 的 agent 發完 Jira 留言後記一筆（防止下一輪重複發）。
+
+        身分只認 `participant.run_id`（join 時已驗過 `claude-run-<id>` 屬於
+        本房一筆 run）：呼叫者必須就是這筆 run 的成員，而且 run 要是
+        `investigate`、還在跑。記在 run 自己的 `ref` 上——body 只有票號，
+        沒有任何欄位能指到別張卡。
+
+        這裡**不驗證**留言真的發出去了，也不驗證票號在名單內（名單在執行器
+        端，由守衛強制）；它只是一筆紀錄。記成 `board_event`（照規矩領
+        `board_seq`），agent 發的事件不會觸發收件匣通知。
+        """
+        db = app.state.db
+        row = await _run_or_404(run_id)
+        me = None
+        if x_participant_id:
+            me = await (await db.execute(
+                "SELECT * FROM participant WHERE id=? AND status='active'",
+                (x_participant_id,))).fetchone()
+        if (me is None or (me["run_id"] or "") != run_id
+                or me["room_id"] != row["room_id"]):
+            raise _err(403, "run_identity_required",
+                       "只有這筆派工自己的 agent 可以記它的 Jira 留言"
+                       "（要帶這筆 run 在房裡的身分）")
+        if row["kind"] != "investigate":
+            raise _err(403, "investigate_only",
+                       "只有調查（investigate）派工會發 Jira 留言，"
+                       "其他種類的派工不能記這個")
+        if row["status"] not in ("claimed", "running", "limited", "handoff"):
+            raise _err(409, "run_not_active",
+                       f"這筆派工已經是「{row['status']}」，不再收留言紀錄")
+        ref = (row["ref"] or "").strip()
+        item_kind, _title, item_board = await _run_ref_item(ref)
+        board_id = (row["board_id"] or "").strip() or item_board
+        if not board_id:
+            attached = await _board_for_room(row["room_id"])
+            board_id = attached["id"] if attached is not None else ""
+        if not board_id:
+            raise _err(409, "board_required",
+                       "這間房還沒有任務板，留言紀錄沒有地方記。"
+                       "留言本身不受影響，請在回房報告裡寫明發到哪張票")
+        seq = await _next_seq_for_board(board_id)
+        await _record_board_event(
+            board_id, seq, "jira_comment_posted",
+            actor=actor_key(me["session_key"]),
+            actor_name=me["display_name"] or "",
+            origin_room_id=row["room_id"], item_kind=item_kind,
+            item_id=ref,
+            payload={"jira_key": body.jira_key, "run_id": run_id})
+        await _commit_with_retry(db)
+        await _notify_board_rooms(board_id)
+        return {"ok": True, "run_id": run_id, "ref": ref,
+                "jira_key": body.jira_key, "board_seq": seq}
 
     @app.post("/api/runs/{run_id}/report", dependencies=[Depends(require_auth)])
     async def report_run(

@@ -2993,6 +2993,34 @@ def chatroom_run_cancel(run_id: str, room_id: str = "") -> dict:
     return _room_request(rid, "POST", f"/api/runs/{run_id}/cancel")
 
 
+@tool()
+@_guard
+def chatroom_jira_comment_record(run_id: str, jira_key: str,
+                                 room_id: str = "") -> dict:
+    """**你是一筆 investigate run、剛把結論發到 Jira 票上**：記一筆紀錄。
+
+    只在 ``acli jira workitem comment create`` **成功之後**呼叫。Hub 把它
+    記在這筆 run 的目標卡上，下一輪調查領單時會看到「這張卡已對哪些票發過
+    留言」，只在結論改變時才再發，不會重複。
+
+    - ``run_id`` 是你自己這筆派工的 id；只有這筆 run 自己的 agent 記得了
+      （403 ``run_identity_required``），而且 run 要是 ``investigate``
+      （403 ``investigate_only``）、還在跑（409 ``run_not_active``）。
+    - 記在哪張卡由 Hub 從 run 的 ``ref`` 決定，沒有參數能指到別張卡。
+    - ``jira_key`` 要是 ``ABC-123`` 這種格式。
+    - 板上沒有任務板時回 409 ``board_required``——留言本身不受影響，
+      在回房報告裡寫明發到哪張票即可。
+
+    ⚠️ 這支**只是紀錄**：它不會發留言，也不驗證留言真的發出去了。
+    """
+    key = (jira_key or "").strip()
+    if not key:
+        raise HubError("jira_key 不能是空的，例如 ABC-123。")
+    rid = _run_room(room_id)
+    return _room_request(rid, "POST", f"/api/runs/{run_id}/jira-comments",
+                         json={"jira_key": key})
+
+
 def main() -> None:
     print(f"[chatroom-mcp] {version_string()}", file=sys.stderr)
     # token 缺席時每次呼叫才報 401 會讓人誤以為 Hub 或指派壞了——啟動就把話說清楚

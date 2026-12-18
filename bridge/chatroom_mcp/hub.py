@@ -485,6 +485,14 @@ def translate_status(status: int, detail: Any, hub_url: str) -> HubError:
                    "先確認手上的 runner_id 是不是領到這一筆的那台。",
                 status=status, detail=detail,
             )
+        if code in ("run_identity_required", "investigate_only"):
+            # **不是房間身分失效**：呼叫的人不是這筆 run 自己的 agent，或這筆
+            # 不是調查派工。重新 join 沒有用
+            return HubError(
+                _detail_text(detail)
+                or "只有這筆調查派工自己的 agent 可以記它的 Jira 留言。",
+                status=status, detail=detail,
+            )
         if code in ("runner_token_required", "runner_token_invalid"):
             # 執行器憑證（REMOTE-OPS-PLAN §4.3）。**不是房間身分問題**：
             # 明文只在註冊成功那一次回傳，重新 join 拿不到它。弄丟了只能

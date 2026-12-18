@@ -967,6 +967,16 @@ def test_argv_preauthorizes_tools(tmp_path, work_repo):
     assert "mcp__chatroom__*" in investigate
     for name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         assert name not in investigate, "investigate 是唯讀的"
+    assert not [t for t in investigate if t.startswith(("Write(", "Edit("))], \
+        "沒有票號的 investigate 不含任何檔案寫入放行"
+    with_keys = _allowed(ex._argv("p", "c", proj, tmp_path, "",
+                                  "investigate", ["ABC-1"]))
+    scoped = [t for t in with_keys if t.startswith(("Write(", "Edit("))]
+    assert (len(scoped) == 1 and scoped[0].startswith("Edit(//")
+            and "/downloads/**)" in scoped[0]), \
+        "有票號時只多 downloads 範圍的 Edit 一條"
+    for name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        assert name not in with_keys, "裸名仍不放行"
 
 
 def test_argv_allows_acli_by_narrow_prefix(tmp_path, work_repo):

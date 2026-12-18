@@ -56,6 +56,9 @@
   `ToolSearch`，依上一條重試）。兩條都不通，才把票號、`acli` 的錯誤訊息與
   「Jira 不可用」寫進卡，改以卡與簡述的內容工作。`acli jira auth status`
   顯示未登入時寫進卡，不要自己登入。
+  **例外：`investigate` 只讀。**它沒有轉狀態的權限；留言只有任務 prompt 裡
+  列出票號的調查才可以，而且要照那一段的流程先讓人類確認草稿——任務 prompt
+  沒有那一段，就一則留言都不要發。
   票上的附件用 `python <skill 目錄>/.claude/skills/jira-ticket-workflow/scripts/jira_attachments.py`：`list <KEY>`、`download <KEY> [--out DIR] [--only-new]`（唯讀）；`upload <KEY> <檔>...` 會寫入正式 Jira，只有寫入型派工放行。`--out` 與上傳的檔案要在 repo 內。退出碼：0 成功、2 HTTP 錯誤（401＝token 失效，寫進卡回報，**不要重試**）、3 連不上、1 其他。
 - 卡住、前提不明、需要人類決定時用 `chatroom_ask_human`，**一定要設 timeout**；
   沒人回就把問題寫進卡然後結束，不要空等。

@@ -21,6 +21,7 @@ import fnmatch
 import os
 import re
 import shlex
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -129,6 +130,12 @@ class GuardContext:
     # `<根>/.claude/skills/` 這條唯讀例外：repo_roots 之外，skill 常放在
     # cwd 的上一層。留空＝只有 repo_roots 底下的 skills 放行
     skill_dirs: list[Path] = field(default_factory=list)
+    # 🚨 只有 investigate 會帶：它碰 `acli` 時走專用的檢查（`_check_acli`）。
+    # False（寫入型 kind 與舊的 guard.json）＝完全不檢查 acli，行為不變
+    investigate: bool = False
+    # 這一筆 investigate 可以留言的票號（Runner 領單後從卡標題與簡述抽出）。
+    # 空＝不能留言：`comment create` 一律被擋
+    jira_comment_keys: list[str] = field(default_factory=list)
     # hook 事件帶來的 cwd：官方文件定義為「呼叫當下」的工作目錄，會隨 Claude
     # 執行的 `cd` 移動。**只用來解析 `.claude/skills` 例外裡的相對路徑**；
     # 寫入範圍與 repo 判斷仍用固定的 `cwd`，事件 cwd 不能放寬它們。
@@ -154,6 +161,9 @@ class GuardContext:
                               for p in raw.get("extra_write_dirs", [])],
             release_push=dict(raw.get("release_push") or {}),
             skill_dirs=[Path(p) for p in raw.get("skill_dirs", [])],
+            investigate=bool(raw.get("investigate", False)),
+            jira_comment_keys=[str(k) for k in
+                               raw.get("jira_comment_keys") or []],
         )
 
     def to_dict(self) -> dict:
@@ -166,7 +176,9 @@ class GuardContext:
                                   if self.downloads_dir else ""),
                 "extra_write_dirs": [str(p) for p in self.extra_write_dirs],
                 "release_push": dict(self.release_push),
-                "skill_dirs": [str(p) for p in self.skill_dirs]}
+                "skill_dirs": [str(p) for p in self.skill_dirs],
+                "investigate": bool(self.investigate),
+                "jira_comment_keys": list(self.jira_comment_keys)}
 
 
 @dataclass
@@ -1306,6 +1318,23 @@ def check_command(command: str, ctx: GuardContext) -> Decision:
     segments = _split_ops(command)
     tokenized = [tokenize(seg) for seg, _ in segments]
     ops = [op for _, op in segments]
+    if (ctx.investigate and _has_odd_chars(command)
+            and any(_is_acli_token(t) for toks in tokenized for t in toks)):
+        return _acli_deny(
+            "acli_odd_chars",
+            "含 acli 的指令裡有不尋常的空白、控制字元或彎引號（例如 NBSP、"
+            "全形空白、“ ”），守衛與 shell 對它們的切法不同。請只用一般空格"
+            "與直引號。", ctx)
+    if (ctx.investigate and _LINE_JOIN_RE.search(command)
+            and any(_is_acli_token(t) for toks in tokenized for t in toks)):
+        # 🚨 `_split_ops` 把反引號與換行當分隔符，但在 PowerShell／Bash 裡它們
+        # 是跳脫與續行：接在 acli 指令後面的下一段其實是同一個指令的旗標
+        # （`... -F 草稿 `⏎--jql x`），逐段檢查會漏掉它。合法的留言指令
+        # 用不到這兩種寫法，整則擋掉
+        return _acli_deny(
+            "acli_line_join",
+            "含 acli 的指令不能用反引號或行尾續行串起來，請寫成單獨一行。",
+            ctx)
     if sum(len(t) for t in tokenized) > MAX_COMMAND_TOKENS:
         return _deny("command_too_large",
                      "這則指令的參數太多，守衛無法在時限內檢查完。請拆成幾個"
@@ -1658,6 +1687,231 @@ def canonical_jira_attach_command(command: str,
     return " ".join([tokens[0], text, *tokens[2:]])
 
 
+# ── investigate 的 Jira 留言守衛（acli）──────────────────────────────
+# investigate 本來是唯讀；它第一次能寫外部系統，所以收得很窄：
+# - `acli jira workitem` 底下只放行讀取子指令，與 `comment create`／`comment list`；
+# - `comment create` 只准 `--key` 在票號名單內、`--body-file` 在這筆 run 的
+#   附件目錄（`downloads_dir`，run 目錄底下唯一 agent 寫得進去的地方）內，
+#   其餘旗標一律擋——`--jql`／`--filter` 能把留言灑到名單外的票，`--edit-last`
+#   會改別人的留言，`--body`／`--editor` 讓「人看過的草稿」與「發出去的內容」
+#   不是同一份檔。
+# 🚨 這一層**只能**驗證票號、旗標與檔案位置。人類有沒有同意那份草稿，
+# 守衛看不到；那一步只靠 prompts/investigate.md 要求 agent 照做。
+# 🚨 **只擋直接呼叫形式**（`acli ...` 或 `acli.exe ...` 開頭的一段）。變數、
+# 別名、函式、字串拼接等間接寫法既不吻合這裡的檢查、也不吻合
+# `--allowedTools` 的放行規則，會落到 auto mode 分類器與 Jira 帳號本身的
+# 權限——這一層不保證擋得住它們。
+def _has_odd_chars(text: str) -> bool:
+    """有 ASCII 空白（空格、\\t、\\r、\\n）以外的空白、控制、格式字元，或
+    U+2018–U+201F 的引號類字元。
+
+    PowerShell 把 NBSP、U+3000 等當參數分隔、把彎引號當引號，而 `tokenize`
+    兩者都不認：旗標或 `..` 因此躲在守衛看不見的地方。
+    """
+    for ch in text:
+        if ch in " \t\r\n":
+            continue
+        if "\u2018" <= ch <= "\u201f" or ch.isspace():
+            return True
+        if unicodedata.category(ch) in ("Cc", "Cf", "Zs", "Zl", "Zp"):
+            return True
+    return False
+
+
+_LINE_JOIN_RE = re.compile(r"`|\\[ \t]*\r?\n")
+_ACLI_LEAD = "$({@&`\"' "
+_ACLI_READ_SUBS = {"view", "search", "list-watchers"}
+# 需要第二層子指令的群組：只放行列出的讀取項
+_ACLI_READ_GROUPS = {"attachment": {"list"}, "link": {"list", "type"},
+                     "watcher": {"list"}}
+_ACLI_HELP = {"-h", "--help"}
+_ACLI_BOOL_FLAGS = {"--json", "--ignore-errors"}
+_ACLI_DENIED_LONG = {"--jql", "--filter", "--edit-last", "--editor", "--body"}
+_ACLI_COMMENT_HOW = (
+    "留言只能用 `acli jira workitem comment create --key <名單內的票號> "
+    "--body-file <草稿檔>`，草稿檔要放在這一輪的附件目錄"
+    "（`{downloads}`）底下，而且要先經人類同意。")
+
+
+def _is_acli_token(tok: str) -> bool:
+    name = _basename(tok.strip(_ACLI_LEAD + ")}")).lower()
+    return re.sub(r"\.(exe|cmd|bat|ps1)$", "", name) == "acli"
+
+
+def _acli_deny(rule: str, reason: str, ctx: GuardContext) -> Decision:
+    downloads = ctx.downloads_dir.as_posix() if ctx.downloads_dir else "（未設定）"
+    return _deny(rule, reason + _ACLI_COMMENT_HOW.format(downloads=downloads))
+
+
+def _check_acli_comment(rest: list[str], ctx: GuardContext,
+                        st: "_CmdState") -> Decision:
+    """`acli jira workitem comment ...` 之後的參數（不含 `comment`）。"""
+    sub = rest[0].lower() if rest else ""
+    if sub == "list":
+        return ALLOW
+    if sub != "create":
+        return _acli_deny(
+            "acli_comment_sub",
+            "調查只能用 `comment create` 發留言（`comment list` 可讀）；"
+            "`update`／`delete`／`visibility` 與省略子指令都不開放。", ctx)
+    if rest[1:] in (["--help"], ["-h"]):
+        return ALLOW  # 只印說明，不執行
+    if not ctx.jira_comment_keys:
+        return _acli_deny(
+            "acli_comment_no_keys",
+            "這筆調查的卡標題與簡述裡沒有票號，沒有可以留言的票。"
+            "把結論寫進回房報告即可。", ctx)
+    keys: list[str] = []
+    files: list[str] = []
+    args = rest[1:]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        low = arg.lower()
+        if arg == "--" or not arg.startswith("-"):
+            return _acli_deny(
+                "acli_comment_args",
+                f"「{arg}」不是認得的寫法。", ctx)
+        name = low.split("=", 1)[0]
+        if name in _ACLI_DENIED_LONG or low.startswith(("-e", "-b")):
+            return _acli_deny(
+                "acli_comment_flag",
+                f"「{arg}」不開放（`--jql`／`--filter` 會灑到名單外的票，"
+                "`--edit-last` 會改掉既有留言，`--body`／`--editor` 讓發出的"
+                "內容不是人看過的那份草稿檔）。", ctx)
+        if arg in _ACLI_BOOL_FLAGS:
+            i += 1
+            continue
+        value: str | None = None
+        kind = ""
+        if arg in ("-k", "--key", "-F", "--body-file"):
+            kind = "key" if arg in ("-k", "--key") else "file"
+            if i + 1 >= len(args):
+                return _acli_deny("acli_comment_args",
+                                  f"「{arg}」後面沒有值。", ctx)
+            value = args[i + 1]
+            i += 2
+        elif arg.startswith(("--key=", "--body-file=")):
+            kind = "key" if arg.startswith("--key=") else "file"
+            value = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith(("-k", "-F")) and not arg.startswith("--"):
+            kind = "key" if arg.startswith("-k") else "file"
+            value = arg[2:]
+            i += 1
+        else:
+            return _acli_deny("acli_comment_args",
+                              f"「{arg}」不是認得的寫法。", ctx)
+        if value is None or value == "" or value.startswith("="):
+            return _acli_deny("acli_comment_args",
+                              f"「{arg}」的值不明確。", ctx)
+        (keys if kind == "key" else files).append(value)
+    if any(_has_odd_chars(v) for v in keys + files):
+        return _acli_deny("acli_comment_args",
+                          "`--key` 或 `--body-file` 的值含不尋常的空白、控制"
+                          "字元或彎引號。", ctx)
+    if not keys:
+        return _acli_deny("acli_comment_key",
+                          "沒有 `--key`：一定要明確指定票號。", ctx)
+    allowed = set(ctx.jira_comment_keys)
+    for raw in keys:
+        for key in (k.strip() for k in _unquote(raw).split(",")):
+            if key not in allowed:
+                return _acli_deny(
+                    "acli_comment_key",
+                    f"票號「{key or raw}」不在這筆調查的名單內"
+                    f"（{'、'.join(ctx.jira_comment_keys)}）。", ctx)
+    if len(files) != 1:
+        return _acli_deny("acli_comment_file",
+                          "要恰好一個 `--body-file`。", ctx)
+    text = _normalize_token_path(files[0])
+    if text is None:
+        return _acli_deny(
+            "acli_comment_file",
+            f"草稿檔路徑「{files[0]}」含變數或 ~，無法確認位置。"
+            "請改用明確的絕對路徑。", ctx)
+    target = _resolve_from(text, st.base)
+    if target is None:
+        return _acli_deny(
+            "acli_comment_file",
+            f"草稿檔路徑「{files[0]}」無法解析（相對路徑需要已知的工作目錄）。"
+            "請改用絕對路徑。", ctx)
+    if (ctx.downloads_dir is None or not _in_downloads(target, ctx)
+            or target == ctx.downloads_dir.resolve()):
+        return _acli_deny(
+            "acli_comment_file",
+            f"草稿檔「{files[0]}」不在這一輪的附件目錄內"
+            "（含 `..` 或符號連結跳出去的也算在外面）。", ctx)
+    return ALLOW
+
+
+def _check_acli(tokens: list[str], ctx: GuardContext,
+                st: "_CmdState") -> Decision:
+    """investigate 專用的 acli 守衛。其他 kind（ctx.investigate 為 False）不查。"""
+    if not ctx.investigate:
+        return ALLOW
+    idx = next((i for i, t in enumerate(tokens) if _is_acli_token(t)), None)
+    if idx is None:
+        return ALLOW
+    if idx != 0 or _head_of(tokens) != "acli":
+        # 不是直接執行（前面有 env 前綴、`$(...)`、Start-Process 之類）：
+        # 看不準它到底跑什麼，只要後面有一個 token 以 `jira` 這個字開頭就擋
+        # （`docs/jira-notes.md` 這種路徑不算）
+        if any((_unquote(t).lower().split() or [""])[0] == "jira"
+               for t in tokens[idx + 1:]):
+            return _acli_deny(
+                "acli_indirect",
+                "`acli` 要單獨、直接執行，不能藏在別的指令或替換語法裡。",
+                ctx)
+        return ALLOW
+    args = [_unquote(t) for t in tokens[1:]]
+    if not args or args[0] in _ACLI_HELP or args[0] == "--version":
+        return ALLOW
+    if args[0].lower() != "jira":
+        return _acli_deny(
+            "acli_other_tree",
+            f"調查只能用 `acli jira workitem`（讀取與留言）；"
+            f"`acli {args[0]}` 不開放。", ctx)
+    if len(args) < 2 or args[1] in _ACLI_HELP:
+        return ALLOW  # 只印說明
+    if args[1].lower() == "auth":
+        if len(args) >= 3 and args[2].lower() == "status":
+            return ALLOW
+        return _acli_deny("acli_other_tree",
+                          "調查只能查 `acli jira auth status`，不能登入或登出。",
+                          ctx)
+    if args[1].lower() != "workitem":
+        return _acli_deny(
+            "acli_other_tree",
+            f"調查只能用 `acli jira workitem`（讀取與留言）；"
+            f"`acli jira {args[1]}` 不開放。", ctx)
+    if len(args) < 3:
+        return ALLOW
+    sub = args[2].lower()
+    if sub in _ACLI_HELP:
+        return ALLOW
+    if sub.startswith("-"):
+        return _acli_deny("acli_args",
+                          f"旗標「{args[2]}」放在子指令前面，守衛無法判斷。", ctx)
+    if sub in _ACLI_READ_SUBS:
+        return ALLOW
+    if sub in _ACLI_READ_GROUPS:
+        third = args[3].lower() if len(args) > 3 else ""
+        if third in _ACLI_READ_GROUPS[sub] or third in _ACLI_HELP:
+            return ALLOW
+        return _acli_deny(
+            "acli_write",
+            f"調查是唯讀的：`acli jira workitem {sub} {third}`"
+            "會寫入 Jira，不開放。", ctx)
+    if sub == "comment":
+        return _check_acli_comment(args[3:], ctx, st)
+    return _acli_deny(
+        "acli_write",
+        f"調查是唯讀的：`acli jira workitem {sub}`（轉狀態、編輯、建立、"
+        "刪除、指派⋯⋯）會寫入 Jira，不開放。要改票請把需求寫進卡，"
+        "另外派工。", ctx)
+
+
 def _check_segment(segment: str, ctx: GuardContext,
                    st: "_CmdState | None" = None,
                    tokens: list[str] | None = None) -> Decision:
@@ -1684,6 +1938,9 @@ def _check_segment(segment: str, ctx: GuardContext,
     wrapped = _check_wrapper(head, tokens, ctx, st)
     if not wrapped.allowed:
         return wrapped
+    acli = _check_acli(tokens, ctx, st)
+    if not acli.allowed:
+        return acli
     if head == "rm":
         flags = [t for t in tokens[1:] if t.startswith("-")]
         if any("r" in f.lower() or f.lower() == "--recursive" for f in flags):

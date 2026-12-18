@@ -152,6 +152,33 @@ WRITE_ALLOWED_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 ACLI_READ_RULES = ("acli jira workitem view:*", "acli jira auth status:*")
 ACLI_WRITE_RULES = ("acli jira workitem comment create:*",
                     "acli jira workitem transition:*")
+# investigate 在票號名單非空時多放這一條（只有留言，沒有 transition）。
+# 前綴規則本身擋不住 `--jql`／`--body` 這些旗標，真正的限制在
+# `guard._check_acli`（票號名單、草稿檔位置、旗標）。investigate **不是**
+# WRITE_KINDS：它不拿編輯工具、repo 鎖、附件上傳
+ACLI_COMMENT_RULES = ("acli jira workitem comment create:*",)
+
+# 票號：專案鍵（大寫字母開頭）-數字。前後不能黏著英數字，「fooBAR-1」
+# 與「ABC-1x」都不算；小寫的 `abc-12` 不收
+JIRA_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-[0-9]+(?![A-Za-z0-9])")
+# 名單上限：超過的只取前面 10 個
+JIRA_KEY_LIMIT = 10
+INVESTIGATE_KIND = "investigate"
+
+
+def extract_jira_keys(*texts: str) -> list[str]:
+    """從卡標題與簡述抽票號：去重、保序、最多 JIRA_KEY_LIMIT 個。
+
+    🚨 這是純字樣比對，`UTF-8`、`SHA-256`、`ISO-8601` 也會被收進來；不另做
+    排除表，prompt 會提醒 agent 只對確認是調查對象的票留言。
+    """
+    seen: list[str] = []
+    for text in texts:
+        for key in JIRA_KEY_RE.findall(text or ""):
+            if key not in seen:
+                seen.append(key)
+    return seen[:JIRA_KEY_LIMIT]
 
 
 ACLI_AUTH_TIMEOUT_SECONDS = 15.0
@@ -198,9 +225,15 @@ async def acli_auth_warning(env: dict[str, str] | None = None,
     return ""
 
 
-def acli_allow_rules(write: bool) -> list[str]:
-    """Bash 與 PowerShell 各一份（Windows 上模型常選 PowerShell）。"""
-    names = ACLI_READ_RULES + (ACLI_WRITE_RULES if write else ())
+def acli_allow_rules(write: bool, comment: bool = False) -> list[str]:
+    """Bash 與 PowerShell 各一份（Windows 上模型常選 PowerShell）。
+
+    ``comment``＝只開留言（investigate 有票號名單時）；``write`` 已含留言，
+    兩者同時給也不會重複。
+    """
+    names = ACLI_READ_RULES + (
+        ACLI_WRITE_RULES if write
+        else ACLI_COMMENT_RULES if comment else ())
     return [f"{tool}({rule})" for rule in names
             for tool in ("Bash", "PowerShell")]
 
@@ -235,10 +268,38 @@ def jira_attachment_rules(roots: list[Path] | None, write: bool) -> list[str]:
             for sub in subs for tool in ("Bash", "PowerShell")]
 
 
+def draft_write_rules(draft_dir: Path) -> list[str]:
+    """investigate 寫留言草稿用的窄檔案放行：只含這一筆 run 的 downloads 目錄。
+
+    語法對過文件、未對真 CLI 實跑：依 Claude Code 權限文件，Edit 規則吃
+    gitignore 風格路徑，`//` 開頭是檔案系統絕對路徑，Windows 的
+    `C:\\Users\\x` 正規化成 `/c/Users/x`（所以寫 `//c/Users/x/**`）。
+    Edit 規則涵蓋所有內建改檔工具；帶路徑的 Write 規則不會匹配，所以不列。放行只決定「不必問
+    分類器」；寫到 repo 或 run 目錄其他地方沒有任何放行，guard.check_path
+    也仍然會擋。
+    """
+    posix = Path(draft_dir).resolve().as_posix()
+    drive = re.match(r"^([A-Za-z]):/(.*)$", posix)
+    path = (f"/{drive.group(1).lower()}/{drive.group(2)}" if drive else posix)
+    scope = f"/{path}/**"
+    return [f"Edit({scope})"]
+
+
+# investigate 的 acli 寫入前綴：放進 deny 當第二道。前綴彼此不重疊——
+# `workitem create` 與 `workitem comment create` 不同前綴，deny 蓋不到
+# 留言的 allow 規則（有測試釘住）
+ACLI_INVESTIGATE_DENY_RULES = tuple(
+    f"acli jira workitem {sub}:*"
+    for sub in ("transition", "edit", "create", "delete", "assign",
+                "comment update", "comment delete"))
+
+
 def allowed_tools(kind: str, extra: list[str] | None = None,
                   skills: list[str] | None = None,
                   mcp_servers: list[str] | None = None,
-                  jira_roots: list[Path] | None = None) -> list[str]:
+                  jira_roots: list[Path] | None = None,
+                  jira_comment_keys: list[str] | None = None,
+                  jira_draft_dir: Path | None = None) -> list[str]:
     """這筆 run 要預先授權哪些工具。順序穩定，方便測試與 log 比對。
 
     ``skills`` 是這一輪要授權的 skill 名：工作區的 `primary_skill`（不分
@@ -257,8 +318,13 @@ def allowed_tools(kind: str, extra: list[str] | None = None,
     tools = list(BASE_ALLOWED_TOOLS)
     if kind in WRITE_KINDS or kind == RELEASE_CONFLICT_KIND:
         tools += list(WRITE_ALLOWED_TOOLS)
-    tools += acli_allow_rules(kind in WRITE_KINDS)
+    tools += acli_allow_rules(
+        kind in WRITE_KINDS,
+        comment=kind == INVESTIGATE_KIND and bool(jira_comment_keys))
     tools += jira_attachment_rules(jira_roots, kind in WRITE_KINDS)
+    if (kind == INVESTIGATE_KIND and jira_comment_keys
+            and jira_draft_dir is not None):
+        tools += draft_write_rules(jira_draft_dir)
     for name in skills or []:
         entry = f"Skill({name})"
         if name and entry not in tools:
@@ -481,6 +547,62 @@ def disallowed_tools(allowed: list[str] | None,
     """`--disallowedTools` 與 `permissions.deny` 共用的那份清單。"""
     return [f"mcp__{server_slug(name)}__*"
             for name, _ in blocked_mcp_servers(allowed, extra_tools)]
+
+
+# investigate 一律拒絕的 Atlassian／Rovo MCP 寫入工具（不論有沒有票號）。
+# MCP 工具不經 PreToolUse hook，只能靠 `--disallowedTools` 與 settings 的
+# `permissions.deny`。🚨 **覆蓋範圍有限**：這裡是逐一列出「已知的伺服器名 ×
+# 已知的寫入工具名」。上面 KNOWN_CLAUDE_AI_SERVERS 的註解查證過 deny 規則的
+# tool-name 位置吃 glob（`mcp__<server>__*`、`mcp__*`），但「server 段放萬用
+# 字元、tool 段指名」（`mcp__*__createJiraIssue`）這個形狀沒有實測，所以不用
+# 它，改逐一列出。因此：
+# 1. Atlassian 日後新增的寫入工具不在清單裡，要回來補；
+# 2. 顯示名不含 atlassian／rovo 的自訂伺服器不會被認出來；
+# 3. 這些伺服器本來就預設整台被擋（`blocked_mcp_servers`），這份清單是
+#    「操作者把它勾進允許清單或 `extra_allowed_tools`」之後的第二道。
+ATLASSIAN_MCP_WRITE_TOOLS: tuple[str, ...] = (
+    # Atlassian Rovo（claude.ai 連接器，/v1/mcp）
+    "addCommentToJiraIssue", "addWorklogToJiraIssue", "createJiraIssue",
+    "editJiraIssue", "transitionJiraIssue", "createIssueLink",
+    "createConfluencePage", "createConfluenceFooterComment",
+    "createConfluenceInlineComment", "updateConfluencePage",
+    "createCompassComponent", "createCompassComponentRelationship",
+    "createCompassCustomFieldDefinition", "addTeamworkGraphContext",
+    # Atlassian MCP（/v2/mcp）
+    "addOrEditJiraIssueComment", "createConfluenceContent",
+    "updateConfluenceContent", "addGraphContext",
+    # v2 的泛用閘道：`discover` 找到的寫入／破壞性操作都從這兩支進去
+    "executeWrite", "executeDestructive",
+)
+ATLASSIAN_BASE_SERVER_SLUGS: tuple[str, ...] = (
+    "claude_ai_Atlassian_Rovo", "claude_ai_Atlassian_MCP",
+    "plugin_atlassian_atlassian", "atlassian",
+)
+_ATLASSIAN_NAME_RE = re.compile(r"atlassian|rovo", re.IGNORECASE)
+
+
+def investigate_mcp_write_denies() -> list[str]:
+    """`mcp__<Atlassian 伺服器>__<寫入工具>` 的逐一清單（順序穩定）。"""
+    slugs = list(ATLASSIAN_BASE_SERVER_SLUGS)
+    for name, _ in known_mcp_servers():
+        if _ATLASSIAN_NAME_RE.search(name):
+            slug = server_slug(name)
+            if slug not in slugs:
+                slugs.append(slug)
+    return [f"mcp__{slug}__{tool}" for slug in slugs
+            for tool in ATLASSIAN_MCP_WRITE_TOOLS]
+
+
+def kind_disallowed_tools(kind: str, allowed: list[str] | None,
+                          extra_tools: list[str] | None = None) -> list[str]:
+    """`disallowed_tools` 加上這種 kind 專屬的拒絕項。"""
+    denied = disallowed_tools(allowed, extra_tools)
+    if kind == INVESTIGATE_KIND:
+        denied += [t for t in investigate_mcp_write_denies()
+                   if t not in denied]
+        denied += [f"{tool}({rule})" for rule in ACLI_INVESTIGATE_DENY_RULES
+                   for tool in ("Bash", "PowerShell")]
+    return denied
 
 
 def global_mcp_definitions(
@@ -2536,6 +2658,11 @@ class RunExecutor:
 
         before = {item.name: await gitops.snapshot(item.path)
                   for item in repos}
+        # investigate 才有留言權；票號名單由 Hub 領單回的卡標題與簡述決定，
+        # 這一筆 run 之後不會再變（guard.json 與 allowedTools 都用這一份）
+        jira_keys = (extract_jira_keys(run.get("card_title") or "",
+                                       run.get("brief") or "")
+                     if run.get("kind") == INVESTIGATE_KIND else [])
         fields = {
             "run_id": run_id, "room_id": run.get("room_id", ""),
             "kind": run["kind"], "project": project.key,
@@ -2558,11 +2685,16 @@ class RunExecutor:
             # 要問人時問誰（Hub 領單時算好，stage／ticket／investigate 才有）
             "ask_human_block": prompts.ask_human_block(
                 run.get("ask_human")),
+            "jira_comment_block": prompts.jira_comment_block(
+                jira_keys, run.get("jira_comments_posted") or [],
+                run_id=run_id, ref=run.get("ref", ""),
+                draft_dir=(run_dir / DOWNLOADS_DIR_NAME).as_posix()),
         }
         prompt = prompts.build(run["kind"], fields, run.get("brief", ""),
                                self.prompt_dir)
         contract = prompts.build_contract(fields, self.prompt_dir)
-        self._write_run_files(run_dir, run, repo, project)
+        self._write_run_files(run_dir, run, repo, project,
+                              jira_comment_keys=jira_keys)
         env = self._child_env(run, run_dir)
 
         # 等 repo 鎖時已經報過一次 running（`_on_wait`）：這裡再報 spawn
@@ -2605,7 +2737,7 @@ class RunExecutor:
                 on_init_mcp=lambda servers, ev=mcp_not_ready, rid=run_id:
                     self._check_init_mcp(servers, ev, rid))
             argv = self._argv(prompt, contract, project, run_dir,
-                              resume, run["kind"])
+                              resume, run["kind"], jira_keys)
             code, stop_reason = await self._spawn(argv, repo.path, env,
                                                   watcher, run_dir,
                                                   project.wall_clock_seconds,
@@ -2709,16 +2841,19 @@ class RunExecutor:
     # ---------- 子進程 ----------
 
     def _argv(self, prompt: str, contract: str, project: WorkspaceConfig,
-              run_dir: Path, resume: str, kind: str = "") -> list[str]:
+              run_dir: Path, resume: str, kind: str = "",
+              jira_comment_keys: list[str] | None = None) -> list[str]:
         # 優先載入的 skill 不分 kind 都要授權，否則契約叫它就卡權限提示
         # Jira 附件腳本可能在 skill 目錄，也可能在專案的 repo 裡
         jira_roots = [*project.skill_dirs,
                       *(p.path for p in project.projects.values())]
         tools = allowed_tools(kind, self.cfg.extra_allowed_tools,
                               project.all_skills_for(kind),
-                              self.cfg.allowed_mcp_servers, jira_roots)
-        denied = disallowed_tools(self.cfg.allowed_mcp_servers,
-                                  self.cfg.extra_allowed_tools)
+                              self.cfg.allowed_mcp_servers, jira_roots,
+                              jira_comment_keys,
+                              run_dir / DOWNLOADS_DIR_NAME)
+        denied = kind_disallowed_tools(kind, self.cfg.allowed_mcp_servers,
+                                       self.cfg.extra_allowed_tools)
         argv = list(self.cfg.claude_bin) + [
             "-p", prompt,
             # stream-json **必須配 --verbose**，否則 CLI 直接 exit 1
@@ -3227,14 +3362,16 @@ class RunExecutor:
     def _write_run_files(self, run_dir: Path, run: dict, repo,
                          project: WorkspaceConfig | None = None,
                          *, repo_roots: list[Path] | None = None,
-                         release_push: dict | None = None) -> None:
+                         release_push: dict | None = None,
+                         jira_comment_keys: list[str] | None = None) -> None:
         python = sys.executable
         hook = str(HOOKS_DIR / "pretooluse.py")
         precompact = str(HOOKS_DIR / "precompact.py")
         denied_servers = denied_mcp_servers(self.cfg.allowed_mcp_servers,
                                             self.cfg.extra_allowed_tools)
-        denied_tools = disallowed_tools(self.cfg.allowed_mcp_servers,
-                                        self.cfg.extra_allowed_tools)
+        denied_tools = kind_disallowed_tools(
+            str(run.get("kind") or ""), self.cfg.allowed_mcp_servers,
+            self.cfg.extra_allowed_tools)
         settings = {
             # 關掉 commit 的 `Co-Authored-By` 署名尾註：它與使用者「commit 不得
             # 提及 Claude」的規則不符。另外觀察到歷史上被 auto 模式分類器擋下
@@ -3331,6 +3468,10 @@ class RunExecutor:
             # 起 claude 時 `--add-dir` 的 skill 目錄：它們底下的
             # `.claude/skills/` 可讀、可執行（寫入與其餘 .claude 照擋）
             skill_dirs=list(project.skill_dirs) if project else [],
+            # investigate 的 acli 專用守衛（見 guard._check_acli）；
+            # 其他 kind 這兩欄是預設值，行為不變
+            investigate=run.get("kind") == INVESTIGATE_KIND,
+            jira_comment_keys=list(jira_comment_keys or []),
         )
         (run_dir / "guard.json").write_text(
             json.dumps(ctx.to_dict(), ensure_ascii=False, indent=2),
