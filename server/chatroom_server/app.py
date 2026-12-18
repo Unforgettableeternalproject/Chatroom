@@ -427,10 +427,48 @@ class ReleaseRequest(BaseModel):
     repos: list[ReleaseRepo] = Field(min_length=1)
     # 同 `ReleaseRepo.source_branch`：進 `git tag -a <tag>` 的 argv
     tag: str = Field(default="", max_length=128)
+    # 挑選上版（1.3.1 第 6 項）：要上的階段（checklist id）。**只有 id，沒有
+    # sha**——commit 清單由 Hub 依階段從 DB 組。挑選模式下必填且非空；舊模式
+    # （週期底下沒有 commit 紀錄）帶了就 422，由 `_release_plan` 判
+    stages: list[str] | None = Field(default=None, max_length=500)
+
     @field_validator("tag")
     @classmethod
     def _check_tag(cls, v: str) -> str:
         return v if v == "" else _git_ref_or_raise(v)
+
+    @field_validator("stages")
+    @classmethod
+    def _check_stages(cls, v):
+        if v is None:
+            return v
+        out: list[str] = []
+        for item in v:
+            item = (item or "").strip()
+            if not item or len(item) > 64:
+                raise ValueError("stages 的每一項都要是階段 id")
+            out.append(item)
+        return out
+
+
+class ReleaseSkip(BaseModel):
+    """把階段標成不上版的理由（必填、非空白）。"""
+
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _check_reason(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("理由不能是空白")
+        return v
+
+
+class ReleaseDefer(BaseModel):
+    """把階段整個延到同一塊板的另一個進行中週期。"""
+
+    objective_id: str = Field(min_length=1, max_length=64)
 
 
 class ObjectiveVerify(BaseModel):
@@ -509,7 +547,8 @@ class RunnerHeartbeat(BaseModel):
 
 # `RunGitRepo` 上只給 commit 追蹤用的欄位：不寫進 `git_repos_json`，讓那份
 # 既有欄位的內容與形狀跟新增這幾欄之前一模一樣
-_RUN_GIT_REPO_EXTRA = {"commits", "commits_truncated", "range_rewritten"}
+_RUN_GIT_REPO_EXTRA = {"commits", "commits_truncated", "range_rewritten",
+                       "picked"}
 
 # commit 追蹤的輸入上限（超過的截掉、不合格的略過，都不讓回報失敗）
 _RUN_COMMIT_MAX = 200
@@ -552,6 +591,11 @@ class RunGitRepo(BaseModel):
     commits: list[Any] | None = None
     commits_truncated: bool = False
     range_rewritten: bool = False
+    # 挑選上版（1.3.1 第 6 項）：release run 在**已成功推上穩定分支**的 repo
+    # 上回報「這次請求裡、現在已在穩定分支上的原始 commit」（含內容已存在而
+    # 跳過的）。None＝沒帶（舊執行器，或這個 repo 沒推成功）。元素不在這裡
+    # 驗，理由同 `commits`：壞的一顆不能讓終局回報整個 422
+    picked: list[Any] | None = None
 
 
 RunGit.model_rebuild()
@@ -6902,6 +6946,100 @@ def create_app(config: Config | None = None) -> FastAPI:
         return await _board_soft_delete("checklist", checklist_id,
                                         x_participant_id, x_session_key)
 
+    async def _move_checklist(row, me, target_raw: str, *,
+                              via_defer: bool = False) -> dict:
+        """階段搬到同一塊板的另一個週期的共同實作（`move_checklist`、
+        挑選上版的 `release-defer` 共用）。授權由呼叫端做。
+
+        `via_defer`：只繞過**來源**週期的凍結檢查；目標仍要是可寫的。
+        """
+        checklist_id = row["id"]
+        parent_kind = await (await app.state.db.execute(
+            "SELECT kind FROM board_objective WHERE id=?",
+            (row["objective_id"],))).fetchone()
+        if (row["title"] == UNCATEGORISED
+                or (parent_kind is not None and parent_kind["kind"] == "inbox")):
+            raise _err(409, "checklist_uncategorised_immovable",
+                       "「未分類」階段不能搬到別的週期")
+        target_id = (target_raw or "").strip()
+        if target_id == row["objective_id"]:
+            raise _err(400, "move_same_objective",
+                       "階段已經在這個週期底下")
+        target = await _board_item_or_404("objective", target_id)
+        src_board, dst_board = _row_board_id(row), _row_board_id(target)
+        if (src_board != dst_board
+                or (not src_board and row["room_id"] != target["room_id"])):
+            raise _err(409, "move_cross_board",
+                       "階段只能在同一塊板的週期之間搬動")
+        if not via_defer:
+            # 挑選上版的 defer 出口刻意繞過來源週期的凍結：來源已鎖定
+            # （verified），那正是階段要搬走的原因
+            await _assert_objective_writable(row, "checklist")
+        await _assert_objective_writable(target, "objective")
+        await _assert_container_open("objective", target_id)
+        # 🔒 已上過版的週期不收新階段（含搬進來）
+        await _assert_release_unlocked(target_id)
+        db = app.state.db
+        # 階段本身或旗下任務還有未結束的 run ⇒ 不能搬：run 的範圍是依階段
+        # 算的，搬走等於把它腳下的工作區換掉
+        ids = [checklist_id] + [t["id"] for t in await (await db.execute(
+            "SELECT id FROM board_task WHERE checklist_id=? AND deleted=0",
+            (checklist_id,))).fetchall()]
+        busy = None
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            marks = ",".join("?" for _ in chunk)
+            busy = await (await db.execute(
+                "SELECT id FROM agent_run WHERE status IN"
+                f" ('queued','claimed','running','limited') AND ref IN ({marks})"
+                " LIMIT 1", tuple(chunk))).fetchone()
+            if busy is not None:
+                break
+        if busy is not None:
+            raise _err(409, "checklist_has_active_run",
+                       "這個階段還有未結束的派工，結束後才能搬動",
+                       run_id=busy["id"])
+        if via_defer and (await (await db.execute(
+                "SELECT 1 FROM agent_run_commit WHERE checklist_id=?"
+                " AND released_run_id<>'' LIMIT 1",
+                (checklist_id,))).fetchone()) is not None:
+            # 階段狀態只算參與上版的 repo；已退出儀表板的 repo 若有已上版
+            # 的 commit，搬過去會讓進行中的目標週期變成「上過版」
+            raise _err(409, "release_stage_not_pending",
+                       "階段已經有 commit 上過版，不能延到別的週期。")
+        last = await (await db.execute(
+            "SELECT COALESCE(MAX(order_index), -1) AS m FROM board_checklist"
+            " WHERE objective_id=? AND deleted=0", (target_id,))).fetchone()
+        seq = await _item_seq(row)
+        await db.execute(
+            "UPDATE board_checklist SET objective_id=?, order_index=?,"
+            " board_seq=? WHERE id=?",
+            (target_id, last["m"] + 1, seq, checklist_id))
+        await _record_board_event(
+            src_board, seq, "checklist_moved",
+            actor=actor_key(me["session_key"]), actor_name=me["display_name"],
+            origin_room_id=row["room_id"], item_kind="checklist",
+            item_id=checklist_id,
+            payload={"from_objective_id": row["objective_id"],
+                     "to_objective_id": target_id,
+                     **({"via": "release_defer"} if via_defer else {})})
+        # 階段帶著 commit 紀錄時，兩邊週期的 `release_mode`／
+        # `release_remaining` 會跟著變：週期卡也要進這次的增量
+        if (await (await db.execute(
+                "SELECT 1 FROM agent_run_commit WHERE checklist_id=? LIMIT 1",
+                (checklist_id,))).fetchone()) is not None:
+            await db.execute(
+                "UPDATE board_objective SET board_seq=? WHERE id IN (?,?)",
+                (seq, row["objective_id"], target_id))
+        await _commit_with_retry(db)
+        await _item_notify(row)
+        moved = _board_row(await (await db.execute(
+            "SELECT * FROM board_checklist WHERE id=?",
+            (checklist_id,))).fetchone())
+        moved["files"] = (await _stage_files([checklist_id])).get(
+            checklist_id, [])
+        return moved
+
     @app.post("/api/board/checklists/{checklist_id}/move",
               dependencies=[Depends(require_auth)])
     async def move_checklist(
@@ -6924,69 +7062,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(403, "not_board_editor",
                        "只有這塊板的 owner、聊天室的 supervisor 或"
                        "建立者可以改它")
-        parent_kind = await (await app.state.db.execute(
-            "SELECT kind FROM board_objective WHERE id=?",
-            (row["objective_id"],))).fetchone()
-        if (row["title"] == UNCATEGORISED
-                or (parent_kind is not None and parent_kind["kind"] == "inbox")):
-            raise _err(409, "checklist_uncategorised_immovable",
-                       "「未分類」階段不能搬到別的週期")
-        target_id = body.objective_id.strip()
-        if target_id == row["objective_id"]:
-            raise _err(400, "move_same_objective",
-                       "階段已經在這個週期底下")
-        target = await _board_item_or_404("objective", target_id)
-        src_board, dst_board = _row_board_id(row), _row_board_id(target)
-        if (src_board != dst_board
-                or (not src_board and row["room_id"] != target["room_id"])):
-            raise _err(409, "move_cross_board",
-                       "階段只能在同一塊板的週期之間搬動")
-        await _assert_objective_writable(row, "checklist")
-        await _assert_objective_writable(target, "objective")
-        await _assert_container_open("objective", target_id)
-        db = app.state.db
-        # 階段本身或旗下任務還有未結束的 run ⇒ 不能搬：run 的範圍是依階段
-        # 算的，搬走等於把它腳下的工作區換掉
-        ids = [checklist_id] + [t["id"] for t in await (await db.execute(
-            "SELECT id FROM board_task WHERE checklist_id=? AND deleted=0",
-            (checklist_id,))).fetchall()]
-        busy = None
-        for i in range(0, len(ids), 400):
-            chunk = ids[i:i + 400]
-            marks = ",".join("?" for _ in chunk)
-            busy = await (await db.execute(
-                "SELECT id FROM agent_run WHERE status IN"
-                f" ('queued','claimed','running','limited') AND ref IN ({marks})"
-                " LIMIT 1", tuple(chunk))).fetchone()
-            if busy is not None:
-                break
-        if busy is not None:
-            raise _err(409, "checklist_has_active_run",
-                       "這個階段還有未結束的派工，結束後才能搬動",
-                       run_id=busy["id"])
-        last = await (await db.execute(
-            "SELECT COALESCE(MAX(order_index), -1) AS m FROM board_checklist"
-            " WHERE objective_id=? AND deleted=0", (target_id,))).fetchone()
-        seq = await _item_seq(row)
-        await db.execute(
-            "UPDATE board_checklist SET objective_id=?, order_index=?,"
-            " board_seq=? WHERE id=?",
-            (target_id, last["m"] + 1, seq, checklist_id))
-        await _record_board_event(
-            src_board, seq, "checklist_moved",
-            actor=actor_key(me["session_key"]), actor_name=me["display_name"],
-            origin_room_id=row["room_id"], item_kind="checklist",
-            item_id=checklist_id,
-            payload={"from_objective_id": row["objective_id"],
-                     "to_objective_id": target_id})
-        await _commit_with_retry(db)
-        await _item_notify(row)
-        moved = _board_row(await (await db.execute(
-            "SELECT * FROM board_checklist WHERE id=?",
-            (checklist_id,))).fetchone())
-        moved["files"] = (await _stage_files([checklist_id])).get(
-            checklist_id, [])
-        return moved
+        return await _move_checklist(row, me, body.objective_id)
 
     # Q2 定案：三層強制，但「隨手記一件事」不該逼人先蓋兩層。缺的那兩層由
     # Hub 自動備妥，名字固定是「未分類」——**固定名字才找得回同一個**，
@@ -7144,6 +7220,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             if row["o_status"] in ("done", "cancelled"):
                 await _assert_objective_writable(row["o_id"], "objective")
             if row["o_status"] != "active":
+                # 🔒 已上過版的頁不能被隨手記打回進行中，也不建卡
+                await _assert_release_unlocked(row["o_id"])
+            if row["o_status"] != "active":
                 await db.execute(
                     "UPDATE board_objective SET status='active',"
                     " completed_by=NULL, completed_at=NULL,"
@@ -7166,6 +7245,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             row = await _lookup()
             if row is not None:
                 if row["id"] is None:
+                    # 🔒 補階段也是「在這一頁底下新增」：非 active 又已上過版
+                    # 的頁一律不收（走 `_reopen_if_settled` 的那條有同樣一道）
+                    if row["o_status"] != "active":
+                        await _assert_release_unlocked(row["o_id"])
                     # 頁在、階段還沒有（對方剛建好頁，或階段被軟刪了）：補
                     # 一個。撞到 index 表示對方補好了，回去重讀
                     seq = await _next_board_seq(room_id, board_key)
@@ -8880,7 +8963,47 @@ def create_app(config: Config | None = None) -> FastAPI:
         return row, ""
 
     async def _release_candidates(obj_row, me=None, room=None) -> dict:
-        """候選清單的完整形狀。GET 端點與 POST 的閘共用這一份。
+        """候選清單：舊模式（整條合併）原樣；週期底下有 commit 紀錄時是
+        **挑選模式**，在既有欄位之外多帶：
+
+        - `mode`＝`"pick"`（舊模式**沒有**這個鍵，也沒有下面幾個）
+        - `stages`：每個階段 `{checklist_id, title, state, skip_reason,
+          repos: [{name, commits: [{sha, subject, is_merge, task_id,
+          released}]}], selectable}`，`state` ∈ released／partial／pending／
+          skipped／none；只列參與上版的 repo，merge commit 照列但不計入
+        - `merge_commits`：merge commit 的警示清單（不可選、不計入）
+        - `stage_deps`：`[{stage, needs, repo, files}]` 依賴提示
+        - `remaining`：還有幾個階段是 pending／partial
+        - `untracked_runs`：`{count, stages}`，換版前跑的、沒有 commit 紀錄
+          所以不會被帶上去的 run
+        - `possible` 在挑選模式下還要有階段可挑才為 true
+        """
+        used = room
+        if used is None:
+            used, _why = await _release_room_for(obj_row, me)
+        out = await _release_candidates_base(obj_row, me, room)
+        participating = await _release_participating(
+            (obj_row["board_id"] or "").strip(), used)
+        pick = await _release_pick_view(obj_row["id"], participating)
+        if pick is None:
+            return out
+        out["mode"] = "pick"
+        out["pick_supported"] = await _release_pick_supported(
+            (used["workspace_key"] or "") if used is not None
+            else await _release_attached_workspace(
+                (obj_row["board_id"] or "").strip()))
+        out["stages"] = pick["stages"]
+        out["merge_commits"] = pick["merge_commits"]
+        out["stage_deps"] = pick["stage_deps"]
+        out["remaining"] = pick["remaining"]
+        out["untracked_runs"] = await _release_untracked_runs(
+            obj_row, pick["stage_rows"])
+        out["possible"] = bool(
+            out["possible"] and any(s["selectable"] for s in pick["stages"]))
+        return out
+
+    async def _release_candidates_base(obj_row, me=None, room=None) -> dict:
+        """候選清單的完整形狀（整條合併的部分）。GET 端點與 POST 的閘共用。
 
         兩邊各算一次的話，畫面上勾得到的 repo 可以在送出時被判定不合格，
         而人看到的只是一個沒有理由的 409。
@@ -8949,16 +9072,375 @@ def create_app(config: Config | None = None) -> FastAPI:
                 heads[name] = head
         return heads
 
-    async def _release_plan(obj_row, me, request, host, rel,
-                            *, check_status: bool):
-        """把上板請求驗成一份可以直接寫進 `spec_json` 的計畫。
+    # ---------- 挑選上版（1.3.1 第 6 項）：階段挑選、已上版標記、鎖定 ----------
+    #
+    # 兩種模式由 DB 現有紀錄決定，不存旗標：週期底下（未刪除的階段）有任何
+    # `agent_run_commit` 列就是「挑選模式」，否則是「整條合併」（舊模式，行為
+    # 完全不變）。階段的上版狀態、週期是否已上過版（鎖定）也都從
+    # `agent_run_commit.released_run_id` 與 release run 的紀錄推導。
 
-        回 `(room, spec)`。`check_status` 只在 verify 那條路上是 False——
-        那時週期還在 `review`，而它**正要**變成 verified；在那裡檢查狀態
-        等於讓「確認並上板」永遠過不了第一關。
+    def _pick_stage_state(skip_reason: str, required: int,
+                          released: int) -> str:
+        """階段的上版狀態。`required` 是必要集合（參與上版的 repo 裡的
+        非 merge commit）的顆數，`released` 是其中已上版的顆數。
+
+        - `skipped`：人類標成不上版（只有「從沒有東西上去」的階段標得上）
+        - `none`：沒有必要集合
+        - `released`／`partial`／`pending`：全部／部分／都沒上
         """
-        # 只有人類。Supervisor 也不行：上板動的是穩定分支，而遠端沒有人
-        # 看著（艾斯維爾 2026-09-21）
+        if (skip_reason or "").strip():
+            return "skipped"
+        if required <= 0:
+            return "none"
+        if released >= required:
+            return "released"
+        return "pending" if released == 0 else "partial"
+
+    async def _release_attached_workspace(board_id: str) -> str:
+        """板現在掛著的 ops 房裡，第一間綁了工作區的那個 key；沒有回空字串。
+
+        板分頁、完成閘這些沒有「呼叫者所在的那一間房」的路徑靠它找工作區。
+        板掛多間綁不同工作區的房時取最早掛上的那一間——那種板本來就沒有唯一
+        答案，候選端點（有房內身分）仍以呼叫者那間房為準。
+        """
+        board_id = (board_id or "").strip()
+        if not board_id:
+            return ""
+        for rid in await _active_rooms_of_board(board_id):
+            r = await (await app.state.db.execute(
+                "SELECT workspace_key, kind FROM room WHERE id=?",
+                (rid,))).fetchone()
+            if (r is not None and (r["kind"] or "chat") == "ops"
+                    and (r["workspace_key"] or "").strip()):
+                return r["workspace_key"].strip()
+        return ""
+
+    async def _release_participating(board_id: str,
+                                     room=None) -> set[str] | None:
+        """參與上版的 repo 名（`stable_branch` 非空且存在）。
+
+        回 None＝**查不出來**（沒綁工作區、沒有執行器在線、儀表板沒有 repo）。
+        呼叫端要當成「所有 repo 都算」：把查不出來當成「沒有 repo 參與」會讓
+        執行器一離線，所有階段就從 pending 變成 none，完成閘跟著放行。
+        """
+        ws = ((room["workspace_key"] or "").strip() if room is not None
+              else await _release_attached_workspace(board_id))
+        if not ws:
+            return None
+        dash_repos, _settings = await _release_workspace_view(ws)
+        if not dash_repos:
+            return None
+        return {n for n, v in dash_repos.items()
+                if v.get("stable_branch") and v.get("stable_branch_exists")}
+
+    async def _release_pick_supported(workspace_key: str) -> bool:
+        """服務這個工作區、目前非 offline 的執行器，dashboard 有沒有宣告
+        `capabilities` 含 `release_pick`。查不到執行器＝False。
+
+        舊執行器拿到挑選 spec 會當成整條合併、全推上穩定分支，所以沒宣告
+        就不能開挑選的上版。判準與 `_release_workspace_view` 同一道。
+        """
+        if not workspace_key:
+            return False
+        rows = await (await app.state.db.execute(
+            "SELECT projects, private_projects, dashboard_json FROM runner"
+            " WHERE status != 'offline' ORDER BY last_seen_at DESC")).fetchall()
+        for r in rows:
+            keys = set(_loads_or(r["projects"], [])) | set(
+                _loads_or(r["private_projects"], []))
+            if workspace_key in keys and _runner_can_pick(r["dashboard_json"]):
+                return True
+        return False
+
+    def _runner_can_pick(dashboard_raw) -> bool:
+        caps = _loads_or(dashboard_raw, {}).get("capabilities")
+        return isinstance(caps, list) and "release_pick" in caps
+
+    def _pick_files(raw) -> list[str]:
+        files = _loads_or(raw or "", [])
+        return [f for f in files if isinstance(f, str)]
+
+    async def _release_pick_view(objective_id: str,
+                                 participating: set[str] | None):
+        """週期的挑選模式全貌；**不是挑選模式回 None**（舊模式照舊）。
+
+        回 `{stage_rows, commits, stages, merge_commits, stage_deps,
+        remaining}`。`commits` 是原始列（依所屬 run 的時間、`seq` 排序），
+        `stages` 是對外的階段清單（見 `_release_candidates`）。
+        """
+        db = app.state.db
+        stage_rows = await (await db.execute(
+            "SELECT id, title, status, release_skip_reason FROM board_checklist"
+            " WHERE objective_id=? AND deleted=0"
+            " ORDER BY order_index, created_at, rowid",
+            (objective_id,))).fetchall()
+        if not stage_rows:
+            return None
+        cids = [s["id"] for s in stage_rows]
+        marks = ",".join("?" for _ in cids)
+        commits = await (await db.execute(
+            "SELECT c.checklist_id, c.repo, c.sha, c.seq, c.subject,"
+            " c.files_json, c.files_truncated, c.is_merge, c.task_id,"
+            " c.released_run_id,"
+            " COALESCE(NULLIF(r.ended_at, ''), r.created_at, c.created_at)"
+            " AS run_time"
+            " FROM agent_run_commit c LEFT JOIN agent_run r"
+            "   ON r.id = c.run_id"
+            f" WHERE c.checklist_id IN ({marks})"
+            " ORDER BY run_time, c.seq, c.sha", cids)).fetchall()
+        if not commits:
+            return None
+
+        def counts(c) -> bool:
+            return (not c["is_merge"]
+                    and (participating is None or c["repo"] in participating))
+
+        by_stage: dict[str, list] = {}
+        for c in commits:
+            by_stage.setdefault(c["checklist_id"], []).append(c)
+        stages, merges = [], []
+        state_of: dict[str, str] = {}
+        for s in stage_rows:
+            cs = by_stage.get(s["id"], [])
+            required = [c for c in cs if counts(c)]
+            n_released = sum(1 for c in required if c["released_run_id"])
+            state = _pick_stage_state(
+                s["release_skip_reason"], len(required), n_released)
+            state_of[s["id"]] = state
+            repos: dict[str, list] = {}
+            for c in cs:
+                if participating is not None and c["repo"] not in participating:
+                    continue
+                repos.setdefault(c["repo"], []).append({
+                    "sha": c["sha"], "subject": c["subject"],
+                    "is_merge": bool(c["is_merge"]),
+                    "task_id": c["task_id"] or "",
+                    "released": bool(c["released_run_id"])})
+                if c["is_merge"]:
+                    merges.append({"checklist_id": s["id"], "repo": c["repo"],
+                                   "sha": c["sha"], "subject": c["subject"]})
+            stages.append({
+                "checklist_id": s["id"], "title": s["title"], "state": state,
+                "skip_reason": s["release_skip_reason"] or "",
+                # `skipped` 的階段可能是從 `partial` 標過來的：已上版的 commit
+                # 標記保留，靠這兩個數字分得出「不上版但其中有已上版的」
+                "released_count": n_released,
+                "required_count": len(required),
+                "repos": [{"name": n, "commits": repos[n]}
+                          for n in sorted(repos)],
+                "selectable": state in ("pending", "partial")})
+        return {
+            "stage_rows": stage_rows, "commits": commits, "stages": stages,
+            "merge_commits": merges,
+            "stage_deps": _pick_stage_deps(stage_rows, by_stage, state_of,
+                                           participating),
+            "remaining": sum(1 for v in state_of.values()
+                             if v in ("pending", "partial"))}
+
+    def _pick_stage_deps(stage_rows, by_stage: dict, state_of: dict,
+                         participating: set[str] | None) -> list[dict]:
+        """依賴提示的邊：`stage` 在同一 repo 裡有一顆**尚未上版**的 commit，
+        晚於 `needs`（另一個階段）某顆尚未上版的 commit，且兩者動到同一個檔。
+
+        只是提示：真正的順序由執行器當下從 git 取。先後以 commit 所屬 run 的
+        時間、再比該 run 內的 `seq`。任一方檔案清單被截斷就視為有重疊
+        （截掉的部分看不到，漏報比多報危險）。已上版的 commit 不產生邊；
+        `stage` 本身要還能被挑（pending／partial），否則提示沒有對象。
+        """
+        order = {s["id"]: i for i, s in enumerate(stage_rows)}
+        per_repo: dict[str, list] = {}
+        for s in stage_rows:
+            for c in by_stage.get(s["id"], []):
+                if c["is_merge"] or c["released_run_id"]:
+                    continue
+                if participating is not None and c["repo"] not in participating:
+                    continue
+                per_repo.setdefault(c["repo"], []).append(
+                    (c["run_time"] or "", c["seq"], c["sha"], s["id"],
+                     set(_pick_files(c["files_json"])),
+                     bool(c["files_truncated"])))
+        edges: dict[tuple, list] = {}
+        for repo, items in per_repo.items():
+            items.sort(key=lambda x: (x[0], x[1], x[2]))
+            for i, later in enumerate(items):
+                if state_of.get(later[3]) not in ("pending", "partial"):
+                    continue
+                for earlier in items[:i]:
+                    if earlier[3] == later[3]:
+                        continue
+                    shared = later[4] & earlier[4]
+                    if not shared and not (later[5] or earlier[5]):
+                        continue
+                    got = edges.setdefault((later[3], earlier[3], repo), [])
+                    for f in sorted(shared):
+                        if f not in got and len(got) < 5:
+                            got.append(f)
+        return [{"stage": st, "needs": nd, "repo": repo, "files": files}
+                for (st, nd, repo), files in sorted(
+                    edges.items(),
+                    key=lambda kv: (order.get(kv[0][0], 0),
+                                    order.get(kv[0][1], 0), kv[0][2]))]
+
+    async def _release_untracked_runs(obj_row, stage_rows) -> dict:
+        """混合情況：週期裡動過 repo、卻沒有任何 commit 紀錄的 run（換版前
+        跑的）。這些變更**不會被挑選上版帶上去**，畫面要講得出來。
+
+        回 `{count, stages: [{checklist_id, title, count}]}`。判準與
+        `_release_touched_repos` 同一道（逐 repo、兩個 head 都非空且不同）。
+        """
+        out = {"count": 0, "stages": []}
+        board_id = (obj_row["board_id"] or "").strip()
+        refs = await _release_objective_refs(obj_row["id"])
+        if not board_id or not refs:
+            return out
+        db = app.state.db
+        cids = [s["id"] for s in stage_rows]
+        marks = ",".join("?" for _ in refs)
+        tmarks = ",".join("?" for _ in cids)
+        task_stage = {r["id"]: r["checklist_id"] for r in await (
+            await db.execute(
+                f"SELECT id, checklist_id FROM board_task"
+                f" WHERE checklist_id IN ({tmarks}) AND deleted=0",
+                cids)).fetchall()}
+        rows = await (await db.execute(
+            "SELECT r.id, r.kind, r.ref, r.repo, r.branch, r.head_before,"
+            " r.head_after, r.git_repos_json FROM agent_run r"
+            " WHERE r.board_id=? AND r.kind IN ('ticket','stage')"
+            f" AND r.ref IN ({marks}) AND r.repo<>''"
+            " AND NOT EXISTS (SELECT 1 FROM agent_run_commit c"
+            "                 WHERE c.run_id = r.id)",
+            (board_id, *refs))).fetchall()
+        per_stage: dict[str, int] = {}
+        for r in rows:
+            entries = _loads_or(r["git_repos_json"] or "", [])
+            if not entries:
+                entries = [{"head_before": r["head_before"],
+                            "head_after": r["head_after"]}]
+            moved = any(
+                isinstance(e, dict) and e.get("head_before")
+                and e.get("head_after")
+                and e["head_before"] != e["head_after"] for e in entries)
+            if not moved:
+                continue
+            sid = r["ref"] if r["kind"] == "stage" else task_stage.get(
+                r["ref"], "")
+            per_stage[sid] = per_stage.get(sid, 0) + 1
+        titles = {s["id"]: s["title"] for s in stage_rows}
+        out["count"] = sum(per_stage.values())
+        out["stages"] = [{"checklist_id": sid, "title": titles.get(sid, ""),
+                          "count": n} for sid, n in per_stage.items()]
+        return out
+
+    async def _objective_released_once(objective_id: str) -> bool:
+        """這個週期是不是**已經有東西上去過**（鎖定的唯一判斷）。
+
+        **只看挑選模式的標記**：週期底下任何一顆 commit 被標成已上版
+        （`released_run_id`）。舊模式（沒有 commit 列）的週期永遠不鎖定，
+        行為與挑選上版出現之前完全相同。能力閘（`release_pick`）保證只有
+        會回報 `picked` 的執行器拿得到挑選 spec，所以標記不會漏。
+        """
+        hit = await (await app.state.db.execute(
+            "SELECT 1 FROM agent_run_commit c JOIN board_checklist k"
+            "  ON k.id = c.checklist_id"
+            " WHERE k.objective_id=? AND c.released_run_id<>'' LIMIT 1",
+            (objective_id,))).fetchone()
+        return hit is not None
+
+    async def _assert_release_unlocked(objective_id: str) -> None:
+        """已上過版的週期不能再回到進行中、也不能在它底下新增階段與任務。
+
+        所有「能讓週期離開 review／verified」或「在非 active 週期底下建東西」
+        的入口都要過這一道（見 `reopen_objective`、`_uncategorised_checklist`）。
+        """
+        if await _objective_released_once(objective_id):
+            raise _err(409, "objective_release_locked",
+                       "這個週期已經有內容上過版，不能再打回，也不能在它底下"
+                       "新增階段或任務。剩下的階段請上版、標成不上版，"
+                       "或延到其他進行中的週期。",
+                       objective_id=objective_id)
+
+    async def _mark_release_picked(row, git, new_status: str) -> dict | None:
+        """release run 終局回報 → 把已推上穩定分支的 commit 標成已上版。
+
+        只認**這筆 run 的 spec 裡有的** `(repo, sha)`（回報多出來的忽略），
+        且只標還沒上版的列（`released_run_id=''`）⇒ 重送同一份回報冪等、
+        後到的 run 不會改寫先前的標記。部分 repo 失敗時，成功的 repo 照標。
+        同一個交易（呼叫端統一 commit）。
+
+        回要放進 run 事件的 detail；非挑選模式的 run 回 None。**舊執行器**
+        不帶 `picked`：不標，`unreported_repos` 讓人從稽核串看得出來，成功
+        收場（done）時另寫 warning。
+        """
+        if row["kind"] not in ("release", "release_fix"):
+            return None
+        spec = _loads_or(row["spec_json"] or "", {})
+        if not isinstance(spec, dict) or spec.get("mode") != "pick":
+            return None
+        allowed: dict[str, set[str]] = {}
+        for e in spec.get("repos") or []:
+            if isinstance(e, dict) and (e.get("name") or "").strip():
+                allowed[e["name"].strip()] = {
+                    s for s in (e.get("commits") or []) if isinstance(s, str)}
+        entries = git.repos if git is not None and git.repos else []
+        db = app.state.db
+        marked = 0
+        touched: set[str] = set()
+        reported: list[str] = []
+        for e in entries:
+            if e.picked is None:
+                continue
+            repo = (e.repo or "").strip()
+            reported.append(repo)
+            sset = allowed.get(repo)
+            if not sset:
+                continue
+            shas = sorted({s for s in e.picked
+                           if isinstance(s, str) and s in sset})
+            for i in range(0, len(shas), 400):
+                chunk = shas[i:i + 400]
+                marks = ",".join("?" for _ in chunk)
+                cur = await db.execute(
+                    "UPDATE agent_run_commit SET released_run_id=?"
+                    f" WHERE repo=? AND sha IN ({marks})"
+                    " AND released_run_id='' RETURNING checklist_id",
+                    (row["id"], repo, *chunk))
+                for r in await cur.fetchall():
+                    marked += 1
+                    touched.add(r["checklist_id"])
+        unreported = sorted(n for n in allowed if n not in reported)
+        if new_status == "done" and unreported:
+            logger.warning(
+                "挑選上版的 release run %s 成功收場，但 repo %s 的回報沒有帶 "
+                "picked（舊執行器？）：這些 commit 沒有被標成已上版",
+                row["id"], "、".join(unreported))
+        bid = (row["board_id"] or "").strip()
+        if touched and bid:
+            seq = await _next_seq_for_board(bid)
+            marks = ",".join("?" for _ in touched)
+            await db.execute(
+                f"UPDATE board_checklist SET board_seq=? WHERE id IN ({marks})",
+                (seq, *sorted(touched)))
+            oid = str(spec.get("objective_id") or "")
+            if oid:
+                await db.execute(
+                    "UPDATE board_objective SET board_seq=? WHERE id=?",
+                    (seq, oid))
+            await _record_board_event(
+                bid, seq, "objective_release_picked",
+                origin_room_id=row["room_id"], item_kind="objective",
+                item_id=oid,
+                payload={"run_id": row["id"], "commits": marked,
+                         "checklists": sorted(touched)})
+        return {"release_pick": {"marked": marked, "picked_repos": reported,
+                                 "unreported_repos": unreported}}
+
+    async def _release_human_gate(obj_row, me, request, host):
+        """上板與挑選上版的兩個出口共用的人類限制，回工作房。
+
+        只有人類。Supervisor 也不行：上板動的是穩定分支，而遠端沒有人
+        看著（艾斯維爾 2026-09-21）。再來呼叫者要是掛著這塊板的工作房人類
+        成員（`_release_room_for`）。
+        """
         if not _is_human(me) or not _is_human_credential(request, host):
             raise _err(403, "release_requires_human",
                        "上板只有人類成員按得下去，"
@@ -8970,6 +9452,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(403, "release_requires_ops_room",
                        "上板只能由掛著這塊板的工作房人類成員觸發。",
                        reason=reason)
+        return room
+
+    async def _release_plan(obj_row, me, request, host, rel,
+                            *, check_status: bool):
+        """把上板請求驗成一份可以直接寫進 `spec_json` 的計畫。
+
+        回 `(room, spec)`。`check_status` 只在 verify 那條路上是 False——
+        那時週期還在 `review`，而它**正要**變成 verified；在那裡檢查狀態
+        等於讓「確認並上板」永遠過不了第一關。
+        """
+        room = await _release_human_gate(obj_row, me, request, host)
         if check_status and obj_row["status"] == "done":
             raise _err(409, "objective_already_done",
                        "這個週期已經完成，不能再上板。要繼續請開新的週期。",
@@ -9017,6 +9510,55 @@ def create_app(config: Config | None = None) -> FastAPI:
         cand = await _release_candidates(obj_row, me, room=room)
         by_name = {r["name"]: r for r in cand["repos"]}
         resume = await _release_resume_heads(obj_row["id"])
+        # 挑選模式（週期底下有 commit 紀錄）：commit 清單由 Hub 依階段 id 從
+        # DB 組，不收 client 給的 sha；舊模式不能帶 stages
+        participating = await _release_participating(
+            (obj_row["board_id"] or "").strip(), room)
+        pick = await _release_pick_view(obj_row["id"], participating)
+        picked_stages: list[dict] = []
+        picks_by_repo: dict[str, list[str]] = {}
+        if pick is not None and not await _release_pick_supported(
+                room["workspace_key"] or ""):
+            raise _err(409, "release_runner_unsupported",
+                       "這個工作區在線的執行器還不支援挑選上版，"
+                       "請先更新執行器。")
+        if pick is None:
+            if rel.stages is not None:
+                raise _err(422, "release_stages_not_applicable",
+                           "這個週期是整條合併上版，不能指定階段。")
+        else:
+            if not rel.stages:
+                raise _err(422, "release_stages_required",
+                           "這個週期是挑選上版，要指定這次上哪些階段（stages）。")
+            wanted = set(rel.stages)
+            known = {s["checklist_id"]: s for s in pick["stages"]}
+            for sid in dict.fromkeys(rel.stages):
+                st = known.get(sid)
+                if st is None:
+                    raise _err(409, "release_stage_not_in_objective",
+                               "指定的階段不屬於這個週期。", stage=sid)
+                if not st["selectable"]:
+                    raise _err(409, "release_stage_not_selectable",
+                               f"階段「{st['title']}」目前是"
+                               f"「{st['state']}」，沒有東西可以上。",
+                               stage=sid, release_state=st["state"])
+            picked_stages = [{"checklist_id": s["checklist_id"],
+                              "title": s["title"]}
+                             for s in pick["stages"]
+                             if s["checklist_id"] in wanted]
+            for c in pick["commits"]:
+                if (c["checklist_id"] in wanted and not c["is_merge"]
+                        and not c["released_run_id"]
+                        and (participating is None
+                             or c["repo"] in participating)):
+                    picks_by_repo.setdefault(c["repo"], []).append(c["sha"])
+            asked = {item.name for item in rel.repos}
+            missing = sorted(n for n in picks_by_repo if n not in asked)
+            if missing:
+                raise _err(409, "release_repo_missing",
+                           "勾選的階段在 " + "、".join(f"`{n}`" for n in missing)
+                           + " 有還沒上版的 commit，請求卻沒有帶這些 repo。"
+                             "不允許只上一半。", repos=missing)
         plan = []
         for item in rel.repos:
             c = by_name.get(item.name)
@@ -9024,6 +9566,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise _err(409, "release_repo_not_eligible",
                            f"`{item.name}` 不在這個週期的上板候選裡，"
                            "或它沒有設定穩定分支。", repo=item.name)
+            if (pick is not None and participating is not None
+                    and item.name not in participating):
+                raise _err(409, "release_repo_not_eligible",
+                           f"`{item.name}` 的穩定分支不存在，沒辦法上版。",
+                           repo=item.name)
             if item.source_branch == c["stable_branch"]:
                 raise _err(409, "release_source_is_stable",
                            f"`{item.name}` 的來源分支就是穩定分支"
@@ -9033,9 +9580,26 @@ def create_app(config: Config | None = None) -> FastAPI:
             planned = {"name": item.name,
                        "source_branch": item.source_branch,
                        "stable_branch": c["stable_branch"]}
-            if resume.get(item.name):
+            # 挑選模式一律從 origin/<stable> 起，不帶 resume_head：上次撿好但
+            # 這次沒勾的 commit 會跟著殘局一起被推上去
+            if pick is None and resume.get(item.name):
                 planned["resume_head"] = resume[item.name]
+            if pick is not None:
+                # 這個 repo 沒有任何要撿的 commit 就不放進 spec
+                shas = picks_by_repo.get(item.name)
+                if not shas:
+                    continue
+                planned["commits"] = shas
             plan.append(planned)
+        if pick is not None:
+            if not plan:
+                raise _err(409, "release_nothing_to_pick",
+                           "勾選的階段在請求的 repo 裡沒有還沒上版的 commit。")
+            return room, {"objective_id": obj_row["id"],
+                          "objective_title": obj_row["title"],
+                          "room_id": room["id"], "tag": rel.tag,
+                          "mode": "pick", "stages": picked_stages,
+                          "repos": plan}
         spec = {"objective_id": obj_row["id"],
                 "objective_title": obj_row["title"],
                 # 上板跑在**板現在掛著的那間工作房**，不是建卡那間
@@ -9076,6 +9640,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             "tag": spec["tag"],
             "release_run_id": release_run_id,
         }
+        if spec.get("mode") == "pick":
+            # 挑選上版：repos 裡已經帶著各自的 commits，fix 需要知道這是
+            # 挑選、以及這次挑了哪些階段（舊模式的 fix spec 不變）
+            fix_spec["mode"] = "pick"
+            fix_spec["stages"] = spec["stages"]
         try:
             return await _enqueue_run(
                 room, me, kind="release_fix", project=room["workspace_key"],
@@ -9156,6 +9725,209 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"run": _run_public(await _run_or_404(run_id)),
                 "fix_run": _run_public(await _run_or_404(fix_id))}
 
+    # ---------- 挑選上版：週期鎖定後的兩個出口（人類專用）----------
+    #
+    # 週期一旦有東西上去過（`_objective_released_once`）就不能打回，沒上完的
+    # 階段只剩兩條路：標成「不上版」（附理由），或整個延到同一塊板的另一個
+    # 進行中週期。兩者都**不放寬** `_assert_objective_writable`——它們是各自
+    # 專屬的端點，只動這一件事。
+
+    async def _release_exit_context(checklist_id: str, x_participant_id,
+                                    x_session_key, request, host):
+        """兩個出口共用的前置檢查，回 `(row, me, obj, stage)`。
+
+        順序：階段存在 → 人類＋工作房身分（403）→ 週期是 verified → 週期已
+        鎖定 → 沒有進行中的上板 → 是挑選模式 → 取得階段的上版狀態。
+        """
+        row = await _board_item_or_404("checklist", checklist_id)
+        me = await _board_item_writer(row, x_participant_id, x_session_key)
+        obj = await _board_item_or_404("objective", row["objective_id"])
+        room = await _release_human_gate(obj, me, request, host)
+        if obj["status"] in ("done", "cancelled"):
+            raise _err(409, "objective_closed",
+                       "這個週期已經結束，不能再處理它的階段",
+                       objective_id=obj["id"], objective_status=obj["status"])
+        if obj["status"] != "verified":
+            raise _err(409, "objective_not_verified",
+                       f"週期要是「確認無誤」才有這個操作，目前是"
+                       f"「{obj['status']}」",
+                       from_status=obj["status"])
+        if not await _objective_released_once(obj["id"]):
+            raise _err(409, "release_not_locked",
+                       "這個週期還沒上過版，不需要標成不上版或延期；"
+                       "沒上過版的週期可以直接打回。",
+                       objective_id=obj["id"])
+        marks = ",".join("?" for _ in _RUN_ACTIVE)
+        live = await (await app.state.db.execute(
+            "SELECT id FROM agent_run WHERE status IN (" + marks + ")"
+            " AND ((kind='release' AND ref=?)"
+            "      OR (kind='release_fix' AND ref=?)) LIMIT 1",
+            (*_RUN_ACTIVE, obj["id"], f"{obj['id']}:fix"))).fetchone()
+        if live is not None:
+            raise _err(409, "release_in_progress",
+                       "這個週期的上板還沒結束，結束後才能處理階段。",
+                       run_id=live["id"])
+        participating = await _release_participating(
+            (obj["board_id"] or "").strip(), room)
+        pick = await _release_pick_view(obj["id"], participating)
+        stage = None
+        if pick is not None:
+            stage = next((s for s in pick["stages"]
+                          if s["checklist_id"] == checklist_id), None)
+        if stage is None:
+            raise _err(409, "release_not_pick_mode",
+                       "這個階段沒有 commit 紀錄，沒有挑選上版的狀態可言。")
+        return row, me, obj, stage
+
+    async def _release_stage_touch(row, obj, me, seq: int, event: str,
+                                   payload: dict) -> None:
+        """出口的共同收尾：階段與週期卡一起進增量（週期的
+        `release_remaining` 變了），留一筆 event。**不 commit**。"""
+        await app.state.db.execute(
+            "UPDATE board_objective SET board_seq=? WHERE id=?",
+            (seq, obj["id"]))
+        await _record_board_event(
+            _row_board_id(row), seq, event,
+            actor=actor_key(me["session_key"]),
+            actor_name=me["display_name"], origin_room_id=row["room_id"],
+            item_kind="checklist", item_id=row["id"],
+            payload={"objective_id": obj["id"], **payload})
+
+    @app.post("/api/board/checklists/{checklist_id}/release-skip",
+              dependencies=[Depends(require_auth)])
+    async def release_skip_stage(
+        checklist_id: str,
+        body: ReleaseSkip,
+        request: Request,
+        x_participant_id: str | None = Header(default=None),
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        host: bool = Depends(host_view),
+    ):
+        """把階段標成**不上版**（週期已鎖定、階段 `pending` 或 `partial`）。
+
+        錯誤碼：403 `release_requires_human`／`release_requires_ops_room`
+        （同上板）；409 `objective_closed`／`objective_not_verified`／
+        `release_not_locked`／`release_in_progress`／`release_not_pick_mode`／
+        `release_stage_not_pending`（`release_state` 帶目前狀態）。`partial`
+        標下去是「剩下的不上」，已上版的標記保留，狀態變 `skipped`。理由必填、非空白、至多 500 字，否則 422。
+        """
+        row, me, obj, stage = await _release_exit_context(
+            checklist_id, x_participant_id, x_session_key, request, host)
+        if stage["state"] not in ("pending", "partial"):
+            raise _err(409, "release_stage_not_pending",
+                       f"階段目前是「{stage['state']}」，只有尚未上版或部分"
+                       "上版的階段可以標成不上版。",
+                       release_state=stage["state"])
+        db = app.state.db
+        now = _now()
+        # `partial` 標成不上版＝「剩下的不上」：已上版的 commit 標記保留，
+        # 階段之後視為已處理（state 是 skipped，`released_count` 說明有幾顆
+        # 已經上去）
+        cur = await db.execute(
+            "UPDATE board_checklist SET release_skip_reason=?,"
+            " release_skipped_at=?, release_skipped_by=?,"
+            " release_skipped_by_name=? WHERE id=?"
+            " AND release_skip_reason='' RETURNING id",
+            (body.reason, now, actor_key(me["session_key"]),
+             me["display_name"] or "", checklist_id))
+        if await cur.fetchone() is None:
+            raise _err(409, "release_stage_not_pending",
+                       "階段的上版狀態在你送出的同時變了，請重新整理。")
+        seq = await _item_seq(row)
+        await db.execute("UPDATE board_checklist SET board_seq=? WHERE id=?",
+                         (seq, checklist_id))
+        await _release_stage_touch(row, obj, me, seq,
+                                   "checklist_release_skipped",
+                                   {"reason": body.reason})
+        await _commit_with_retry(db)
+        await _item_notify(row)
+        return {"ok": True, "id": checklist_id, "board_seq": seq,
+                "release_state": "skipped",
+                "release_skip_reason": body.reason,
+                "released_count": stage["released_count"],
+                "required_count": stage["required_count"]}
+
+    @app.delete("/api/board/checklists/{checklist_id}/release-skip",
+                dependencies=[Depends(require_auth)])
+    async def release_unskip_stage(
+        checklist_id: str,
+        request: Request,
+        x_participant_id: str | None = Header(default=None),
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        host: bool = Depends(host_view),
+    ):
+        """取消「不上版」標記，階段回到 `pending`。前置條件同標記；階段
+        現在不是 `skipped` ⇒ 409 `release_stage_not_skipped`。"""
+        row, me, obj, stage = await _release_exit_context(
+            checklist_id, x_participant_id, x_session_key, request, host)
+        if stage["state"] != "skipped":
+            raise _err(409, "release_stage_not_skipped",
+                       f"階段目前是「{stage['state']}」，沒有不上版的標記可以取消。",
+                       release_state=stage["state"])
+        db = app.state.db
+        cur = await db.execute(
+            "UPDATE board_checklist SET release_skip_reason='',"
+            " release_skipped_at='', release_skipped_by='',"
+            " release_skipped_by_name='' WHERE id=?"
+            " AND release_skip_reason<>'' RETURNING id", (checklist_id,))
+        if await cur.fetchone() is None:
+            raise _err(409, "release_stage_not_skipped",
+                       "階段的標記在你送出的同時被取消了，請重新整理。")
+        seq = await _item_seq(row)
+        await db.execute("UPDATE board_checklist SET board_seq=? WHERE id=?",
+                         (seq, checklist_id))
+        await _release_stage_touch(row, obj, me, seq,
+                                   "checklist_release_unskipped",
+                                   {"reason": row["release_skip_reason"]})
+        await _commit_with_retry(db)
+        await _item_notify(row)
+        # 取消後回到 pending 或 partial（看有沒有已上版的 commit）
+        back = "partial" if stage["released_count"] else "pending"
+        return {"ok": True, "id": checklist_id, "board_seq": seq,
+                "release_state": back, "release_skip_reason": "",
+                "released_count": stage["released_count"],
+                "required_count": stage["required_count"]}
+
+    @app.post("/api/board/checklists/{checklist_id}/release-defer",
+              dependencies=[Depends(require_auth)])
+    async def release_defer_stage(
+        checklist_id: str,
+        body: ReleaseDefer,
+        request: Request,
+        x_participant_id: str | None = Header(default=None),
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        host: bool = Depends(host_view),
+    ):
+        """把階段整個延到同一塊板的另一個 `active` 週期（放到目標最後）。
+
+        搬移用的就是 `move_checklist` 那一份（`_move_checklist`），只是繞過
+        **來源**週期的凍結；階段底下的卡與 `agent_run_commit` 以階段 id
+        跟著走。錯誤碼同 `release-skip`（階段要是 `pending`），另加：
+        409 `release_defer_target_not_active`、`move_cross_board`、
+        `checklist_has_active_run`；400 `move_same_objective`。回搬移後的
+        階段（同 `move`）。
+        """
+        row, me, obj, stage = await _release_exit_context(
+            checklist_id, x_participant_id, x_session_key, request, host)
+        if stage["state"] != "pending":
+            raise _err(409, "release_stage_not_pending",
+                       f"階段目前是「{stage['state']}」，只有還完全沒上版的"
+                       "階段可以延到別的週期。",
+                       release_state=stage["state"])
+        target = await _board_item_or_404("objective", body.objective_id)
+        if target["id"] == obj["id"]:
+            raise _err(400, "move_same_objective", "階段已經在這個週期底下")
+        if _row_board_id(target) != _row_board_id(obj):
+            raise _err(409, "move_cross_board",
+                       "階段只能在同一塊板的週期之間搬動")
+        if target["status"] != "active":
+            raise _err(409, "release_defer_target_not_active",
+                       f"目標週期目前是「{target['status']}」，"
+                       "只能延到進行中的週期。",
+                       objective_id=target["id"],
+                       objective_status=target["status"])
+        return await _move_checklist(row, me, target["id"], via_defer=True)
+
     @app.post("/api/board/objectives/{objective_id}/complete",
               dependencies=[Depends(require_auth)])
     async def complete_objective(
@@ -9175,15 +9947,40 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 🔒 週期若上過板，最近一次必須成功才能完成（艾斯維爾 2026-11-11）。
         # 從沒上板過的週期不受影響。「成功」含重新上板時 release_fix 修好的
         state = await _release_state(objective_id)
-        if state is not None and state["status"] != "done":
+        # 🔒 挑選上版：已經有東西上去過的週期，每個有必要集合的階段都要是
+        # 已上版或不上版才能完成（沒上過版的週期不受這條限制）
+        gate = await _release_pick_gate(row)
+        if (gate is not None and gate["remaining"] > 0
+                and not (state is not None and state["active"])):
+            raise _err(409, "release_stages_pending",
+                       f"這個週期還有 {gate['remaining']} 個階段沒有上版"
+                       f"（尚未上版 {gate['pending']}、部分上版 "
+                       f"{gate['partial']}）。請上版、標成不上版，"
+                       "或延到其他進行中的週期。",
+                       remaining=gate["remaining"],
+                       pending=gate["pending"], partial=gate["partial"])
+        # 挑選模式且所有階段都已上版／不上版時，最近一次 release 即使失敗也
+        # 放行：`release_not_done` 防的是「完成一個其實沒上成的週期」，而這
+        # 時每個階段的 commit 都已被執行器確認推上穩定分支（或人類明確放棄）；
+        # 擋下來的話重新上板會因為沒有東西可撿而 409，週期就永遠完成不了。
+        # 還在進行中的 run 仍照舊擋
+        waived = (gate is not None and state is not None
+                  and not state["active"])
+        if state is not None and state["status"] != "done" and not waived:
             run = state["run"]
             if state["active"]:
                 msg = "這個週期的上板還在進行中，需要先上板成功才能完成。"
             else:
                 why = run["reason"] or run["status"]
-                msg = (f"這個週期最近一次上板沒有成功（{state['status']}／"
-                       f"{state['reason'] or why}），"
-                       "需要先打回再送審、確認時重新上板成功才能完成。")
+                if await _objective_released_once(objective_id):
+                    # 已上過版的週期不能打回，那條路不存在
+                    msg = (f"這個週期最近一次上板沒有成功（{state['status']}／"
+                           f"{state['reason'] or why}），"
+                           "需要重新上板成功才能完成。")
+                else:
+                    msg = (f"這個週期最近一次上板沒有成功（{state['status']}／"
+                           f"{state['reason'] or why}），"
+                           "需要先打回再送審、確認時重新上板成功才能完成。")
             raise _err(409, "release_not_done", msg,
                        release_status=state["status"],
                        release_run_id=state["run_id"])
@@ -9209,6 +10006,25 @@ def create_app(config: Config | None = None) -> FastAPI:
             "board_objective_done")
         return {"ok": True, "id": objective_id, "status": "done",
                 "board_seq": seq}
+
+    async def _release_pick_gate(obj_row) -> dict | None:
+        """完成閘用：挑選模式**且已上過版**才回東西，否則 None。
+
+        回 `{remaining, pending, partial}`。工作區要靠板現在掛著的工作房
+        找（完成沒有「呼叫者所在的房」），查不出參與的 repo 時所有 repo
+        都算，見 `_release_participating`。
+        """
+        if not await _objective_released_once(obj_row["id"]):
+            return None
+        participating = await _release_participating(
+            (obj_row["board_id"] or "").strip())
+        pick = await _release_pick_view(obj_row["id"], participating)
+        if pick is None:
+            return None
+        states = [s["state"] for s in pick["stages"]]
+        return {"remaining": pick["remaining"],
+                "pending": states.count("pending"),
+                "partial": states.count("partial")}
 
     async def _is_release_fix_of(obj_row, me) -> bool:
         """這個身分是不是「這個週期」進行中的上板修復（release_fix）run。
@@ -9262,6 +10078,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "invalid_transition",
                        f"「{row['status']}」的週期沒有東西可以打回",
                        from_status=row["status"])
+        # 🔒 上過版的週期不能打回：人類與 release_fix agent 一律 409。
+        # 上去的東西收不回來，打回之後在它底下加階段、重新送審只會讓
+        # 板上寫的與穩定分支上的不是同一件事
+        await _assert_release_unlocked(objective_id)
         seq = await _objective_set(row, {
             "status": "active", "reviewed_by": None, "reviewed_at": None,
             "verified_by": None, "verified_at": None,
@@ -10667,6 +11487,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                             is not None else "")
         await _annotate_release(objectives, scope_sql, scope_params,
                                 after_board_seq)
+        await _annotate_release_pick(
+            objectives, checklists,
+            attached["id"] if attached is not None else "")
         # 階段素材**兩軸都要有**：房裡的 agent 多半是拿 room_id 讀板的，
         # 只加在板軸的話，它讀得到階段卻永遠看不到掛在上面的素材——而那
         # 正是「這輪的附件」要問的東西
@@ -11470,6 +12293,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _dep_annotate(tasks, board_id)
         await _annotate_release(objectives, "board_id=?", [board_id],
                                 after_board_seq)
+        await _annotate_release_pick(objectives, checklists, board_id)
         # 階段素材跟著階段一起回，**不是只給一個數字**：agent 讀板就要看得到
         # 這個階段有哪些素材，否則它得為每一個階段再打一次 files 端點，而它
         # 多半不會——沒有人會為了一個計數去猜那裡面是什麼
@@ -14484,6 +15308,107 @@ def create_app(config: Config | None = None) -> FastAPI:
                 latest[oid] = entry
         for o in objectives:
             o["release"] = latest.get(o["id"])
+
+    async def _annotate_release_pick(objectives: list, checklists: list,
+                                     board_id: str) -> None:
+        """板讀取：週期補 `release_mode`／`release_locked`／`release_remaining`，
+        階段補 `release_state`（`release_skip_reason` 本來就是欄位）。
+
+        App 的上版鈕與完成鈕靠它們決定要不要顯示，而這份回應會被頻繁讀取，
+        所以全用聚合查詢（每塊板固定幾次，不隨週期數成長）：階段一次、
+        commit 依 `(階段, repo)` 聚合一次、已上版與成功的 run 各一次；
+        參與上版的 repo（要查執行器儀表板）只在真的有挑選模式的週期時才查。
+        標記已上版、標成不上版、搬走階段都會推進階段與週期的 `board_seq`
+        （見 `_mark_release_picked`、出口端點），這些欄位跟著那些列進增量。
+        ⚠️ 唯一的例外：**第一顆 commit 入庫**（`_record_run_commits`）刻意
+        不推 `board_seq`，所以週期從 `merge` 變 `pick` 的那一刻增量 client
+        可能還看著舊值——要做決定時以 `GET …/release/candidates` 為準。
+
+        舊模式的週期：`release_mode="merge"`、`release_remaining=0`，階段的
+        `release_state` 是 None。
+        """
+        for o in objectives:
+            o["release_mode"] = "merge"
+            o["release_locked"] = False
+            o["release_remaining"] = 0
+        for c in checklists:
+            c["release_state"] = None
+            c["release_released_count"] = None
+            c["release_required_count"] = None
+        oids = {o["id"] for o in objectives} | {
+            c["objective_id"] for c in checklists if c.get("objective_id")}
+        if not oids:
+            return
+        db = app.state.db
+        oid_list = sorted(oids)
+        stage_rows: list = []
+        for i in range(0, len(oid_list), 400):
+            chunk = oid_list[i:i + 400]
+            marks = ",".join("?" for _ in chunk)
+            stage_rows += await (await db.execute(
+                "SELECT id, objective_id, release_skip_reason"
+                f" FROM board_checklist WHERE objective_id IN ({marks})"
+                " AND deleted=0", chunk)).fetchall()
+        obj_of = {r["id"]: r["objective_id"] for r in stage_rows}
+        # (階段, repo) → [全部顆數, 非 merge 顆數, 非 merge 已上版顆數, 任何已上版顆數]
+        agg: dict[tuple, list] = {}
+        sids = sorted(obj_of)
+        for i in range(0, len(sids), 400):
+            chunk = sids[i:i + 400]
+            marks = ",".join("?" for _ in chunk)
+            for r in await (await db.execute(
+                    "SELECT checklist_id, repo, COUNT(*) AS n_all,"
+                    " SUM(CASE WHEN is_merge=0 THEN 1 ELSE 0 END) AS n_req,"
+                    " SUM(CASE WHEN is_merge=0 AND released_run_id<>''"
+                    "     THEN 1 ELSE 0 END) AS n_rel,"
+                    " SUM(CASE WHEN released_run_id<>'' THEN 1 ELSE 0 END)"
+                    " AS n_any FROM agent_run_commit"
+                    f" WHERE checklist_id IN ({marks})"
+                    " GROUP BY checklist_id, repo", chunk)).fetchall():
+                agg[(r["checklist_id"], r["repo"])] = [
+                    r["n_all"], r["n_req"] or 0, r["n_rel"] or 0,
+                    r["n_any"] or 0]
+        pick_objs: set[str] = set()
+        locked: set[str] = set()
+        agg_by_stage: dict[str, list] = {}
+        for (sid, repo), v in agg.items():
+            agg_by_stage.setdefault(sid, []).append((repo, v))
+            oid = obj_of.get(sid)
+            if oid is None:
+                continue
+            pick_objs.add(oid)
+            if v[3]:
+                locked.add(oid)
+        participating = (await _release_participating(board_id)
+                         if pick_objs else None)
+        state_of: dict[str, str] = {}
+        count_of: dict[str, tuple] = {}
+        remaining: dict[str, int] = {}
+        for r in stage_rows:
+            sid, oid = r["id"], r["objective_id"]
+            if oid not in pick_objs:
+                continue
+            req = rel = 0
+            for repo, v in agg_by_stage.get(sid, []):
+                if participating is None or repo in participating:
+                    req += v[1]
+                    rel += v[2]
+            st = _pick_stage_state(r["release_skip_reason"], req, rel)
+            state_of[sid] = st
+            count_of[sid] = (rel, req)
+            if st in ("pending", "partial"):
+                remaining[oid] = remaining.get(oid, 0) + 1
+        for o in objectives:
+            if o["id"] in pick_objs:
+                o["release_mode"] = "pick"
+                o["release_remaining"] = remaining.get(o["id"], 0)
+            o["release_locked"] = o["id"] in locked
+        for c in checklists:
+            if c.get("objective_id") in pick_objs:
+                c["release_state"] = state_of.get(c["id"], "none")
+                rel_n, req_n = count_of.get(c["id"], (0, 0))
+                c["release_released_count"] = rel_n
+                c["release_required_count"] = req_n
 
     async def _annotate_watches(board_id: str, actor: str,
                                 *groups: list) -> None:
@@ -18751,9 +19676,23 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         回傳 run_id。**不 commit、不 notify**：呼叫端可能還要在同一段裡做
         別的事（verify 順手上板），收尾由它決定。
+
+        🔒 ticket／stage 的 `ref` 所屬週期已上過版就擋（409
+        `objective_release_locked`）：鎖定後不該再有新 commit 進這個週期，
+        否則階段會從 released 變回 partial。investigate／release／
+        release_fix／push 不受影響；`ref` 查不到所屬週期的照舊放行。
         """
         db = app.state.db
         room_id = room["id"]
+        if kind in ("ticket", "stage") and (ref or "").strip():
+            owner = await (await db.execute(
+                "SELECT o.id FROM board_objective o"
+                " JOIN board_checklist c ON c.objective_id = o.id"
+                " WHERE c.id=? OR c.id = (SELECT checklist_id FROM"
+                "   board_task WHERE id=?) LIMIT 1",
+                (ref.strip(), ref.strip()))).fetchone()
+            if owner is not None:
+                await _assert_release_unlocked(owner["id"])
         # project 要有人服務。沒有任何非 offline 的執行器宣告過這個 key 的
         # 話，這筆 run 會安靜地排在佇列裡等一台永遠不會來的執行器——打錯一個
         # 字與「執行器還沒開機」在畫面上長得一模一樣
@@ -19430,7 +20369,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             "    SELECT 1 FROM agent_run p WHERE p.kind='release'"
             "    AND p.ref = substr(q.ref, 1, length(q.ref) - 4)"
             "    AND p.status IN ('queued','claimed','running','limited')))"
-            "  ORDER BY q.priority DESC, q.position ASC LIMIT 1"
+            # 🔒 挑選上版的 spec 只發給宣告了 release_pick 的執行器：舊執行器
+            # 會把它當整條合併全推上穩定分支。沒能力的領不到，run 留在佇列
+            + ("" if _runner_can_pick(row["dashboard_json"]) else
+               "  AND NOT (q.kind IN ('release','release_fix')"
+               "    AND instr(q.spec_json, '\"mode\": \"pick\"') > 0)")
+            + "  ORDER BY q.priority DESC, q.position ASC LIMIT 1"
             ") RETURNING *",
             (runner_id, now, now, *projects))
         got = await cur.fetchone()
@@ -19770,9 +20714,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         if body.git is not None:
             # 逐 repo 清單跟著同一組寫：沒帶＝空字串（舊執行器），不留上一次
             # 回報的清單配這一次的主 repo
+            # 帶 `picked` 的是「已成功推上穩定分支」的 repo（挑選上版），不是
+            # 失敗留下的殘局：不寫進 `git_repos_json`，否則下一次重試的
+            # `_release_resume_heads` 會把成功的 repo 也當成要補推的
             repos_json = ("" if body.git.repos is None else json.dumps(
                 [g.model_dump(exclude=_RUN_GIT_REPO_EXTRA)
-                 for g in body.git.repos],
+                 for g in body.git.repos if g.picked is None],
                 ensure_ascii=False))
             sets.extend(["repo=?", "branch=?", "head_before=?",
                          "head_after=?", "git_repos_json=?"])
@@ -19805,8 +20752,12 @@ def create_app(config: Config | None = None) -> FastAPI:
                        from_status=fresh["status"], to_status=new)
         if body.git is not None:
             await _record_run_commits(row, body.git, now)
+        pick_detail = None
+        if new in ("done", "failed", "cancelled"):
+            pick_detail = await _mark_release_picked(row, body.git, new)
         await _record_run_event(run_id, row["room_id"], old, new,
-                                row["runner_id"], "", body.reason or "report")
+                                row["runner_id"], "", body.reason or "report",
+                                pick_detail)
         # 還沒收場的回報＝這一輪仍在進行。收場的那幾個不用續：
         # `_depart_run_participants` 會把人帶走
         if new not in _RUN_TERMINAL:

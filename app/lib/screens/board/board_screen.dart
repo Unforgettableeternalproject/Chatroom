@@ -160,6 +160,17 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     return room?.canDispatchRuns ?? false;
   }
 
+  /// 挑選上板的兩個出口（標成不上板／移到其他週期）能不能用。
+  ///
+  /// Hub 只讓「掛著這塊板、綁了工作區的工作房」裡的人類做：板軸（沒有房）
+  /// 與一般聊天房按了必拿 403 `release_requires_ops_room`，所以不畫。
+  bool get _canReleaseExit {
+    final roomId = widget.roomId;
+    if (roomId == null || _readOnly) return false;
+    final room = ref.watch(roomDetailProvider(roomId)).value?.room;
+    return (room?.isOps ?? false) && (room?.workspaceKey ?? '').isNotEmpty;
+  }
+
   String? _selectedObjectiveId;
 
   /// 只看孤兒。**不持久化**——它是「我現在要處理這批」，不是一個偏好。
@@ -753,6 +764,8 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     final l10n = AppLocalizations.of(context);
     return switch (o.status) {
       'review' => l10n.boardObjectiveFrozenHint(l10n.boardObjectiveStateReview),
+      // 上過板的週期打不回：不能叫人去按那顆不存在的按鈕
+      'verified' when o.releaseLocked => l10n.boardObjectiveFrozenLocked,
       'verified' =>
         l10n.boardObjectiveFrozenHint(l10n.boardObjectiveStateVerified),
       'done' => l10n.boardObjectiveFrozenDone,
@@ -1853,13 +1866,18 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
             // 🔴 **`done` 與 `cancelled` 沒有這一格**：Hub 只讓 review／
             // verified 走 reopen，完成的週期是永久唯讀。畫了就是一顆必然
             // 失敗的按鈕，所以那兩個狀態的提示也不提「打回」
-            _BarButton(
-                label: AppLocalizations.of(context).boardObjectiveReopen,
-                onTap: () => runBoardAction(
-                    context, () => actions.reopenObjective(o.id),
-                    hostReasonTitle: AppLocalizations.of(context)
-                        .hostReasonReopenObjectiveTitle)),
-            const SizedBox(width: 8),
+            //
+            // 🔴 **上過板的週期也沒有這一格**：Hub 回 409
+            // `objective_release_locked`，沒上完的階段改走標成不上板／移走
+            if (!o.releaseLocked) ...[
+              _BarButton(
+                  label: AppLocalizations.of(context).boardObjectiveReopen,
+                  onTap: () => runBoardAction(
+                      context, () => actions.reopenObjective(o.id),
+                      hostReasonTitle: AppLocalizations.of(context)
+                          .hostReasonReopenObjectiveTitle)),
+              const SizedBox(width: 8),
+            ],
             // 上板失敗後週期已是 verified，這是唯一能再來一次的入口
             ..._releaseEntry(context, o, actions),
             _BarButton(
@@ -1867,7 +1885,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
               accent: true,
               // 有上板記錄而最近一筆沒成功：Hub 回 409 `release_not_done`，
               // 按鈕先停用，原因寫在底下的提示
-              onTap: o.completeBlockedByRelease
+              onTap: (o.completeBlockedByRelease || o.completeBlockedByStages)
                   ? null
                   : () => runBoardAction(
                       context, () => actions.completeObjective(o.id),
@@ -1891,26 +1909,28 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     );
   }
 
-  /// 「上板」入口：只在 verified 且從沒上板過（補上板）時出現。上板失敗
-  /// 不給入口，只提示打回重新送審；成功、還在跑、done 的週期都不畫。
+  /// 「上板」入口：條件在 [BoardObjective.canOfferRelease]。
+  ///
+  /// 整條合併：只在 verified 且從沒上板過（補上板）時出現，上板失敗不給入口、
+  /// 只提示打回重新送審。挑選上板：只要還有階段待上板就在（上過板也一樣），
+  /// 全部上完才收起來。打回路徑沒了（已鎖定）時不講「打回後重新送審」。
   List<Widget> _releaseEntry(
       BuildContext context, BoardObjective o, BoardActions actions) {
     final l10n = AppLocalizations.of(context);
-    if (o.lastReleaseFailed) {
-      return [
+    return [
+      if (o.lastReleaseFailed && !o.releaseLocked) ...[
         Text(l10n.boardReleaseLastFailed,
             style: UepText.mono(size: 10, color: UepColors.error)),
         const SizedBox(width: 8),
-      ];
-    }
-    if (!o.canOfferRelease) return const [];
-    return [
-      _BarButton(
-        label: l10n.opsRelease,
-        onTap: () => showObjectiveReleaseDialog(context,
-            actions: actions, objectiveId: o.id),
-      ),
-      const SizedBox(width: 8),
+      ],
+      if (o.canOfferRelease) ...[
+        _BarButton(
+          label: l10n.opsRelease,
+          onTap: () => showObjectiveReleaseDialog(context,
+              actions: actions, objectiveId: o.id),
+        ),
+        const SizedBox(width: 8),
+      ],
     ];
   }
 
@@ -1933,6 +1953,9 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
       'active' when stats.stagesDone == 0 => l10n.boardCloseoutAllCancelled,
       'active' => l10n.boardCloseoutReadyForReview,
       'review' => l10n.boardCloseoutInReview,
+      // 已上過板、還有階段沒處理：講還剩幾個
+      'verified' when o.completeBlockedByStages =>
+        l10n.boardCompleteStagesPending(o.releaseRemaining),
       'verified' when o.completeBlockedByRelease =>
         l10n.boardCompleteNeedsRelease,
       'verified' => l10n.boardCloseoutVerified,
@@ -2111,6 +2134,107 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
         ],
       ),
     ));
+  }
+
+  /// 挑選上板：階段的上板狀態，以及已鎖定週期的兩個出口。
+  ///
+  /// 狀態標籤只在挑選模式（Hub 給了 `release_state`）出現，`none`（沒有東西
+  /// 可上）不標。兩個出口只給 `pending` 的階段；`skipped` 的給「取消不上板」。
+  /// 週期凍結時階段那一排動作都收掉，所以這一行是凍結後唯一還能動的地方。
+  Widget _releaseStageLine(BuildContext context, BoardSnapshot snap,
+      BoardChecklist c, BoardObjective? owner) {
+    final state = c.releaseState;
+    if (!const {'released', 'partial', 'pending', 'skipped'}.contains(state)) {
+      return const SizedBox.shrink();
+    }
+    final s = context.uep;
+    final l10n = AppLocalizations.of(context);
+    final canExit =
+        owner != null && owner.canOfferReleaseExits && _canReleaseExit;
+    final targets = (canExit && state == 'pending')
+        ? (snap.objectives.values
+            .where((x) => canMoveChecklistInto(c, x))
+            .toList()
+          ..sort((a, b) => a.orderIndex.compareTo(b.orderIndex)))
+        : const <BoardObjective>[];
+    final done = c.releaseReleasedCount ?? 0;
+    final need = c.releaseRequiredCount ?? 0;
+    final label = switch (state) {
+      'released' => l10n.boardReleaseStateReleased,
+      'partial' when need > 0 =>
+        l10n.boardReleaseStatePartialCount(done, need),
+      'partial' => l10n.boardReleaseStatePartial,
+      'skipped' when done > 0 => l10n.boardReleaseStateSkippedReleased(done),
+      'skipped' => l10n.boardReleaseStateSkipped,
+      _ => l10n.boardReleaseStatePending,
+    };
+    final tone = switch (state) {
+      'partial' || 'pending' => UepColors.gold,
+      _ => s.inkMute,
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(label,
+              key: ValueKey('stage-release-state-${c.id}'),
+              style: UepText.mono(size: 10, color: tone, letterSpacing: 1.4)),
+          if (state == 'skipped' && c.releaseSkipReason.isNotEmpty)
+            Text(l10n.boardReleaseSkipReasonLine(c.releaseSkipReason),
+                style: UepText.serif(size: 12.5, color: s.inkMute, height: 1.5)),
+          if (canExit && state == 'pending') ...[
+            targets.isEmpty
+                ? Tooltip(
+                    message: l10n.boardReleaseNoDeferTarget,
+                    child: _BarButton(label: l10n.boardReleaseStageDefer),
+                  )
+                : _BarButton(
+                    label: l10n.boardReleaseStageDefer,
+                    onTap: () => _deferStage(c, targets)),
+          ],
+          // 部分已上版的階段也能標：意思是剩下的不上；只有移動限 pending
+          if (canExit && (state == 'pending' || state == 'partial'))
+            _BarButton(
+                label: l10n.boardReleaseStageSkip,
+                onTap: () => _skipStage(c)),
+          if (canExit && state == 'skipped')
+            _BarButton(
+                label: l10n.boardReleaseStageUnskip,
+                onTap: () => runBoardAction(
+                    context, () => _actions!.unskipReleaseStage(c.id))),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _skipStage(BoardChecklist c) async {
+    final actions = _actions;
+    if (actions == null) return;
+    final reason = await showReleaseSkipDialog(context, stageTitle: c.title);
+    if (reason == null || !mounted) return;
+    await runBoardAction(
+        context, () => actions.skipReleaseStage(c.id, reason: reason));
+  }
+
+  Future<void> _deferStage(
+      BoardChecklist c, List<BoardObjective> targets) async {
+    final actions = _actions;
+    if (actions == null) return;
+    final id = await showReleaseDeferDialog(context,
+        stageTitle: c.title,
+        targets: [for (final t in targets) (id: t.id, title: t.title)]);
+    if (id == null || !mounted) return;
+    final done = await runBoardAction<bool>(context, () async {
+      await actions.deferReleaseStage(c.id, objectiveId: id);
+      return true;
+    });
+    if (!mounted || done != true) return;
+    final title = targets.firstWhere((t) => t.id == id).title;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(AppLocalizations.of(context).boardChecklistMoved(title))));
   }
 
   Widget _checklistSection(BuildContext context, BoardSnapshot snap,
@@ -2310,6 +2434,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
             ]),
             ],
           ),
+          _releaseStageLine(context, snap, c, owner),
           if (collapsed) const SizedBox(height: 4),
           if (!collapsed) ...[
           if (_boardIdOrNull != null) ...[

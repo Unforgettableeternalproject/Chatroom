@@ -338,3 +338,56 @@ def test_hook_stays_silent_for_other_kinds_and_with_trailer(tmp_path):
         tmp_path, 'git commit -m "x" -m "Chatroom-Card: a1b2c3d4"',
         stage=True)
     assert marked.returncode == 0 and marked.stdout == b""
+
+
+# ── 拓樸序（有分岔的歷史）──────────────────────────────────────
+
+def _dated_commit(repo: Path, filename: str, message: str, when: int) -> str:
+    """指定 commit 時間的 commit（date 排序與拓樸排序才會分得出來）。"""
+    import os
+    (repo / filename).write_text(filename, encoding="utf-8")
+    git(repo, "add", filename)
+    stamp = f"{when} +0000"
+    subprocess.run(
+        ["git", "-c", "user.email=runner@test", "-c", "user.name=runner",
+         "-c", "commit.gpgsign=false", "commit", "-m", message],
+        cwd=str(repo), check=True, capture_output=True,
+        env={**os.environ, "GIT_AUTHOR_DATE": stamp,
+             "GIT_COMMITTER_DATE": stamp})
+    return git(repo, "rev-parse", "HEAD")
+
+
+async def test_commits_between_is_topological_with_a_merge(tmp_path):
+    """主線與旁支的 commit 時間交錯、再合併：回報給 Hub 的順序要是拓樸序
+    （旁支不被主線穿插、父先於子），而不是預設的時間序。"""
+    repo = _repo(tmp_path)
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-b", "side")
+    s1 = _dated_commit(repo, "s1.txt", "旁一", 2_000_000_100)
+    s2 = _dated_commit(repo, "s2.txt", "旁二", 2_000_000_300)
+    git(repo, "checkout", "main")
+    m2 = _dated_commit(repo, "m2.txt", "主二", 2_000_000_200)
+    m3 = _dated_commit(repo, "m3.txt", "主三", 2_000_000_400)
+    git(repo, "merge", "--no-ff", "side", "-m", "合併旁支")
+    head = git(repo, "rev-parse", "HEAD")
+    # 前提：預設時間序真的會把旁支穿插進主線，否則這條測試測不到東西
+    default = git(repo, "log", "--reverse", "--format=%H",
+                  f"{base}..{head}").split()
+    assert default.index(m2) < default.index(s2) < default.index(m3), \
+        "前提不成立：時間序沒有穿插"
+
+    got = await gitops.commits_between(repo, base, head)
+
+    order = [c["sha"] for c in got["commits"]]
+    assert sorted(order) == sorted([s1, s2, m2, m3, head])
+    assert order[-1] == head, "merge 在最後"
+    # 父先於子
+    assert order.index(s1) < order.index(s2)
+    assert order.index(m2) < order.index(m3)
+    # 旁支（s1、s2）不被主線的 m2 穿插：兩顆相鄰
+    assert abs(order.index(s2) - order.index(s1)) == 1
+    assert got["commits"][-1]["is_merge"] is True
+    # 同一份歷史每次取到的順序一樣
+    again = await gitops.commits_between(repo, base, head)
+    assert [c["sha"] for c in again["commits"]] == order
+

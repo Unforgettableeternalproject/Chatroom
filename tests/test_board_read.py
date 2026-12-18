@@ -217,6 +217,8 @@ async def test_response_shape_is_pinned(tmp_path):
             "verified_by_actor_key", "completed_by_actor_key",
             # 最近一次上板 run 的摘要 {run_id,status,reason}；沒上板過是 null
             "release",
+            # 挑選上版（1.3.1）：上版鈕與完成鈕靠這三個決定要不要顯示
+            "release_mode", "release_locked", "release_remaining",
         }
         assert set(body["checklists"][0]) == {
             "id", "room_id", "objective_id", "title", "description", "status",
@@ -226,6 +228,11 @@ async def test_response_shape_is_pinned(tmp_path):
             # 創建者種類（2026-09-24）：派工的 agent 要問人時問階段創建者，
             # 而他得是人類——這一欄是分辨的依據
             "created_by_kind",
+            # 挑選上版（1.3.1）：階段被標成不上版的理由／時間／操作者，與
+            # 階段的上版狀態（挑選模式才有值，舊模式是 null）
+            "release_skip_reason", "release_skipped_at",
+            "release_skipped_by", "release_skipped_by_name", "release_state",
+            "release_released_count", "release_required_count",
             # 階段素材（2026-09-17 契約）：附件掛在階段上，該階段的每一張卡
             # 與每一輪派工共用。**跟著階段一起回而不是只給計數**——agent
             # 不會為了一個數字再打一次 API 去猜那裡面是什麼

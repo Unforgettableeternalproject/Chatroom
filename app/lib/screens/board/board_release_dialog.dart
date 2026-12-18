@@ -9,6 +9,8 @@ import '../../state/board_providers.dart';
 import '../../core/host_reason.dart';
 import '../../widgets/host_reason.dart';
 import '../../widgets/uep_button.dart';
+import '../../widgets/uep_tap.dart';
+import 'board_action_feedback.dart' show releaseCodeMessage;
 
 /// 確認週期，順便上板（C6）。
 ///
@@ -56,6 +58,16 @@ Future<void> showObjectiveReleaseDialog(
           releaseOnly: true),
     );
 
+/// ## 挑選上板（候選回 `mode: "pick"`）
+///
+/// 候選多帶一份階段清單，畫面在既有 repo 表單**之上**加一段「要上板的階段」：
+/// 可上的（pending／partial）預設全勾，已上板與不上板的列出來但不可勾。
+/// 要送的 repo 由勾選決定——**勾選階段有待上板 commit 的 repo 自動納入、
+/// 不給取消**（少帶一個 repo 就是 Hub 的 409 `release_repo_missing`）；
+/// 沒有待上板 commit 的 repo 不列。舊模式（候選沒有 `mode`）完全維持原樣。
+///
+/// 勾選與展開都放在這個 State 裡，候選只在開啟時載一次：板重拉不會重建
+/// 對話框，使用者勾到一半的東西不會被吃掉。
 class _VerifyDialog extends StatefulWidget {
   const _VerifyDialog({
     required this.actions,
@@ -94,6 +106,12 @@ class _VerifyDialogState extends State<_VerifyDialog> {
 
   final _tag = TextEditingController();
 
+  /// 挑選模式：被勾的階段 id。載入時預設全勾可上的那些。
+  final _stagePicked = <String>{};
+
+  /// 挑選模式：展開看 commit 的階段。
+  final _stageOpen = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -121,6 +139,9 @@ class _VerifyDialogState extends State<_VerifyDialog> {
           _picked[repo.name] = repo.eligible;
           _sources[repo.name] =
               TextEditingController(text: repo.defaultSource);
+        }
+        for (final st in got?.stages ?? const <ReleaseStage>[]) {
+          if (st.selectable) _stagePicked.add(st.checklistId);
         }
       });
     } on ApiException catch (e) {
@@ -160,8 +181,79 @@ class _VerifyDialogState extends State<_VerifyDialog> {
     return c.reason == 'board_axis' || c.reason == 'not_ops_room_member';
   }
 
+  bool get _pick => _candidates?.isPick ?? false;
+
+  /// 列在清單裡的階段。`none`（沒有東西可上）不列：講「無變更」沒有下一步。
+  List<ReleaseStage> get _listedStages => [
+        for (final st in _candidates?.stages ?? const <ReleaseStage>[])
+          if (st.state != 'none') st,
+      ];
+
+  /// 現在勾著、而且真的還能上的階段（依階段順序）。
+  List<ReleaseStage> get _pickedStages => [
+        for (final st in _candidates?.stages ?? const <ReleaseStage>[])
+          if (st.selectable && _stagePicked.contains(st.checklistId)) st,
+      ];
+
+  /// 勾選階段裡有待上板 commit 的 repo → 顆數。這些 repo 一定要送。
+  Map<String, int> get _neededRepos {
+    final out = <String, int>{};
+    for (final st in _pickedStages) {
+      for (final r in st.repos) {
+        final n = r.pendingCount;
+        if (n > 0) out[r.name] = (out[r.name] ?? 0) + n;
+      }
+    }
+    return out;
+  }
+
+  /// 要畫的 repo 列：舊模式是全部候選；挑選模式只有勾選階段需要的。
+  /// 候選裡找不到的 repo 補一列不可勾的，讓人看得到缺了誰。
+  List<ReleaseRepoCandidate> get _shownRepos {
+    if (!_pick) return _repos;
+    final need = _neededRepos;
+    final known = {for (final r in _repos) r.name};
+    return [
+      for (final r in _repos)
+        if (need.containsKey(r.name)) r,
+      for (final n in need.keys)
+        if (!known.contains(n)) ReleaseRepoCandidate(name: n),
+    ];
+  }
+
+  /// 挑選模式但執行器太舊：不讓送。
+  bool get _runnerUnsupported =>
+      _pick && !(_candidates?.pickSupported ?? true);
+
+  /// 挑選模式送不出去的原因；null＝可以送。
+  String? _pickProblem(AppLocalizations l10n) {
+    if (_runnerUnsupported) return l10n.boardReleaseRunnerUnsupported;
+    if (_pickedStages.isEmpty) return l10n.boardReleaseNoStage;
+    for (final r in _shownRepos) {
+      if (!r.eligible) return l10n.boardReleaseRepoNotEligible;
+      if ((_sources[r.name]?.text.trim() ?? '').isEmpty) {
+        return l10n.boardReleaseSourceRequired;
+      }
+    }
+    return null;
+  }
+
   ReleaseRequest? _request() {
     if (!_release || !_releasable) return null;
+    if (_pick) {
+      if (_pickedStages.isEmpty) return null;
+      return ReleaseRequest(
+        repos: [
+          for (final r in _shownRepos)
+            if (r.eligible &&
+                (_sources[r.name]?.text.trim() ?? '').isNotEmpty)
+              ReleaseRepoSelection(
+                  name: r.name, sourceBranch: _sources[r.name]!.text.trim()),
+        ],
+        tag: _tag.text.trim(),
+        stages: [for (final st in _pickedStages) st.checklistId],
+      );
+    }
     final picked = <ReleaseRepoSelection>[];
     for (final repo in _repos) {
       if (!repo.eligible || _picked[repo.name] != true) continue;
@@ -176,6 +268,11 @@ class _VerifyDialogState extends State<_VerifyDialog> {
   Future<void> _submit() async {
     if (_busy) return;
     final l10n = AppLocalizations.of(context);
+    final problem = (_release && _releasable && _pick) ? _pickProblem(l10n) : null;
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
     final release = _request();
     // 開了上板卻一個都沒勾（或分支空著）＝這一步的意思講不出來，先問清楚
     if (_release && _releasable && release == null) {
@@ -231,7 +328,7 @@ class _VerifyDialogState extends State<_VerifyDialog> {
       'release_in_progress' => l10n.boardReleaseInProgress,
       'release_repo_not_eligible' => l10n.boardReleaseRepoNotEligible,
       'release_requires_ops_room' => l10n.boardReleaseOpsRoomOnly,
-      _ => e.message,
+      _ => releaseCodeMessage(l10n, e) ?? e.message,
     };
   }
 
@@ -319,8 +416,16 @@ class _VerifyDialogState extends State<_VerifyDialog> {
           label: only ? l10n.opsRelease : l10n.boardObjectiveVerify,
           small: true,
           // 只上板時沒有候選就沒東西可送
-          onPressed:
-              (_busy || _loading || (only && !_releasable)) ? null : _submit,
+          onPressed: (_busy ||
+                  _loading ||
+                  (only && !_releasable) ||
+                  // 挑選模式：要上板卻沒勾任何階段，或執行器太舊
+                  (_pick &&
+                      _release &&
+                      _releasable &&
+                      (_pickedStages.isEmpty || _runnerUnsupported)))
+              ? null
+              : _submit,
         ),
       ],
     );
@@ -330,12 +435,20 @@ class _VerifyDialogState extends State<_VerifyDialog> {
     final settings = _candidates?.settings ?? const ReleaseSettings();
     return [
       const SizedBox(height: 4),
+      if (_runnerUnsupported)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(l10n.boardReleaseRunnerUnsupported,
+              style: UepText.serif(
+                  size: 12.5, color: UepColors.error, height: 1.5)),
+        ),
+      if (_pick) ..._stageSection(s, l10n),
       Text(
           l10n.boardReleaseMergeMethod(
               _mergeMethodLabel(l10n, settings.mergeMethod)),
           style: UepText.serif(size: 12.5, color: s.inkMute)),
       const SizedBox(height: 8),
-      for (final repo in _repos) _repoRow(s, l10n, repo),
+      for (final repo in _shownRepos) _repoRow(s, l10n, repo),
       const SizedBox(height: 8),
       TextField(
         controller: _tag,
@@ -352,6 +465,207 @@ class _VerifyDialogState extends State<_VerifyDialog> {
     ];
   }
 
+  /// 階段清單、依賴提示與兩行警示。
+  List<Widget> _stageSection(UepSurface s, AppLocalizations l10n) {
+    final c = _candidates!;
+    final warn = UepText.serif(size: 12, color: UepColors.gold, height: 1.5);
+    return [
+      Text(l10n.boardReleaseStagesTitle,
+          style: UepText.sans(
+              size: 13, weight: FontWeight.w600, color: s.inkTitle)),
+      const SizedBox(height: 6),
+      for (final st in _listedStages) _stageRow(s, l10n, st),
+      if (c.untracked.count > 0)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(l10n.boardReleaseWarnUntracked(c.untracked.count),
+              style: warn),
+        ),
+      if (c.mergeCommits.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(l10n.boardReleaseWarnMerges(c.mergeCommits.length),
+              style: warn),
+        ),
+      const SizedBox(height: 6),
+    ];
+  }
+
+  /// 狀態短標籤。不上板的階段若已有 commit 上過板（標記的是「剩下的不上」），
+  /// 帶出 Hub 給的 `released_count`：「不上板（已上 2 顆）」。
+  String _stateLabel(AppLocalizations l10n, String state, ReleaseStage st) {
+    if (state == 'skipped' && st.releasedCount > 0) {
+      return l10n.boardReleaseStateSkippedReleased(st.releasedCount);
+    }
+    return switch (state) {
+      'released' => l10n.boardReleaseStateReleased,
+      'partial' => l10n.boardReleaseStatePartial,
+      'pending' => l10n.boardReleaseStatePending,
+      'skipped' => l10n.boardReleaseStateSkipped,
+      _ => state,
+    };
+  }
+
+  /// 被勾的 [st] 依賴、可勾卻沒勾的階段。
+  List<ReleaseStage> _missingDeps(ReleaseStage st) {
+    if (!_stagePicked.contains(st.checklistId)) return const [];
+    final all = _candidates?.stages ?? const <ReleaseStage>[];
+    final seen = <String>{};
+    final out = <ReleaseStage>[];
+    for (final d in _candidates?.stageDeps ?? const <ReleaseStageDep>[]) {
+      if (d.stage != st.checklistId || !seen.add(d.needs)) continue;
+      for (final n in all) {
+        if (n.checklistId == d.needs &&
+            n.selectable &&
+            !_stagePicked.contains(n.checklistId)) {
+          out.add(n);
+        }
+      }
+    }
+    return out;
+  }
+
+  Widget _stageRow(UepSurface s, AppLocalizations l10n, ReleaseStage st) {
+    final id = st.checklistId;
+    final on = st.selectable && _stagePicked.contains(id);
+    final open = _stageOpen.contains(id);
+    final pending = [for (final r in st.repos) r.pendingCount]
+        .fold<int>(0, (a, b) => a + b);
+    final tone = switch (st.state) {
+      'partial' => UepColors.gold,
+      'pending' => s.ink,
+      _ => s.inkMute,
+    };
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+      decoration:
+          BoxDecoration(color: s.bgSoft, border: Border.all(color: s.hairline)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Checkbox(
+                key: ValueKey('release-stage-$id'),
+                value: on,
+                activeColor: UepColors.gold,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: (_busy || !st.selectable)
+                    ? null
+                    : (v) => setState(() {
+                          if (v ?? false) {
+                            _stagePicked.add(id);
+                          } else {
+                            _stagePicked.remove(id);
+                          }
+                        }),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(st.title,
+                          style: UepText.sans(
+                              size: 13.5,
+                              weight: FontWeight.w600,
+                              color: s.ink)),
+                      const SizedBox(height: 2),
+                      Text(
+                          [
+                            _stateLabel(l10n, st.state, st),
+                            if (st.selectable && pending > 0)
+                              l10n.boardReleaseCommits(pending),
+                          ].join(' · '),
+                          style: UepText.mono(size: 11, color: tone)),
+                      if (st.state == 'skipped' && st.skipReason.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                              l10n.boardReleaseSkipReasonLine(st.skipReason),
+                              style: UepText.serif(
+                                  size: 12, color: s.inkMute, height: 1.5)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              if (st.repos.isNotEmpty)
+                UepTap(
+                  key: ValueKey('release-stage-open-$id'),
+                  onTap: () => setState(() {
+                    if (open) {
+                      _stageOpen.remove(id);
+                    } else {
+                      _stageOpen.add(id);
+                    }
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                        open ? Icons.expand_less : Icons.expand_more,
+                        size: 20,
+                        color: s.inkMute),
+                  ),
+                ),
+            ],
+          ),
+          if (open)
+            for (final r in st.repos) ...[
+              const SizedBox(height: 6),
+              Text(r.name,
+                  style: UepText.mono(
+                      size: 11, weight: FontWeight.w600, color: s.inkMute)),
+              for (final cm in r.commits)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text.rich(TextSpan(children: [
+                    TextSpan(
+                        text: '${cm.shortSha} ',
+                        style: UepText.mono(size: 11, color: s.inkMute)),
+                    TextSpan(
+                        text: cm.subject,
+                        style: UepText.serif(
+                            size: 12.5,
+                            color: cm.pending ? s.ink : s.inkMute)),
+                    if (cm.isMerge || cm.released)
+                      TextSpan(
+                          text: ' · ${cm.isMerge ? l10n.boardReleaseMergeNotCarried : l10n.boardReleaseStateReleased}',
+                          style: UepText.mono(size: 11, color: s.inkMute)),
+                  ])),
+                ),
+            ],
+          for (final need in _missingDeps(st))
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(l10n.boardReleaseDependsOn(need.title),
+                      style: UepText.serif(
+                          size: 12, color: UepColors.gold, height: 1.5)),
+                  UepTap(
+                    key: ValueKey('release-stage-dep-$id-${need.checklistId}'),
+                    onTap: _busy
+                        ? null
+                        : () => setState(
+                            () => _stagePicked.add(need.checklistId)),
+                    child: Text(l10n.boardReleaseAlsoPick,
+                        style: UepText.mono(size: 11, color: UepColors.gold)),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   /// 一個候選 repo：勾選、穩定分支、commit 數、來源分支。
   ///
   /// 沒設穩定分支的**留在清單裡但不可勾**：把它整個藏起來的話，人會以為
@@ -360,7 +674,9 @@ class _VerifyDialogState extends State<_VerifyDialog> {
   Widget _repoRow(
       UepSurface s, AppLocalizations l10n, ReleaseRepoCandidate repo) {
     final source = _sources[repo.name];
-    final on = repo.eligible && _picked[repo.name] == true;
+    // 挑選模式：列出來的都是勾選階段需要的，一律納入、不給取消
+    final on = repo.eligible && (_pick || _picked[repo.name] == true);
+    final commits = _pick ? (_neededRepos[repo.name] ?? 0) : repo.commits;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
@@ -375,7 +691,7 @@ class _VerifyDialogState extends State<_VerifyDialog> {
                 value: on,
                 activeColor: UepColors.gold,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                onChanged: (_busy || !repo.eligible)
+                onChanged: (_busy || !repo.eligible || _pick)
                     ? null
                     : (v) => setState(() => _picked[repo.name] = v ?? false),
               ),
@@ -387,7 +703,7 @@ class _VerifyDialogState extends State<_VerifyDialog> {
                     style: UepText.sans(
                         size: 13.5, weight: FontWeight.w600, color: s.ink)),
               ),
-              Text(l10n.boardReleaseCommits(repo.commits),
+              Text(l10n.boardReleaseCommits(commits),
                   style: UepText.mono(size: 11, color: s.inkMute)),
             ],
           ),
@@ -459,4 +775,181 @@ class _VerifyDialogState extends State<_VerifyDialog> {
         'ff_only' => l10n.hostRunnerMergeFfOnly,
         _ => method,
       };
+}
+
+/// 「標成不上板」要填理由。
+///
+/// 理由欄的控制器放在這個 State 裡：打到一半的字不能只存在會被重建的
+/// 畫面上（板重拉時階段列整列重建，對話框本身不會）。回 null＝取消。
+Future<String?> showReleaseSkipDialog(BuildContext context,
+        {required String stageTitle}) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _SkipDialog(stageTitle: stageTitle),
+    );
+
+class _SkipDialog extends StatefulWidget {
+  const _SkipDialog({required this.stageTitle});
+
+  final String stageTitle;
+
+  @override
+  State<_SkipDialog> createState() => _SkipDialogState();
+}
+
+class _SkipDialogState extends State<_SkipDialog> {
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.uep;
+    final l10n = AppLocalizations.of(context);
+    return AlertDialog(
+      backgroundColor: s.bgCard,
+      title: Text(l10n.boardReleaseStageSkip,
+          style: UepText.sectionTitle(color: s.inkTitle)),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.stageTitle,
+                  style: UepText.sans(
+                      size: 13.5, weight: FontWeight.w600, color: s.ink)),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('release-skip-reason'),
+                controller: _reason,
+                autofocus: true,
+                maxLength: 500,
+                maxLines: 3,
+                minLines: 1,
+                onChanged: (_) => setState(() {}),
+                style: UepText.sans(size: 14, color: s.ink),
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                  labelText: l10n.boardReleaseSkipReasonLabel,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        UepButton(
+          label: l10n.commonCancel,
+          variant: UepButtonVariant.outline,
+          small: true,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        UepButton(
+          label: l10n.boardReleaseStageSkip,
+          small: true,
+          onPressed: _reason.text.trim().isEmpty
+              ? null
+              : () => Navigator.of(context).pop(_reason.text.trim()),
+        ),
+      ],
+    );
+  }
+}
+
+/// 「移到其他週期」：挑同一塊板進行中的週期。回選到的週期 id；null＝取消。
+Future<String?> showReleaseDeferDialog(BuildContext context,
+        {required String stageTitle,
+        required List<({String id, String title})> targets}) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _DeferDialog(stageTitle: stageTitle, targets: targets),
+    );
+
+class _DeferDialog extends StatefulWidget {
+  const _DeferDialog({required this.stageTitle, required this.targets});
+
+  final String stageTitle;
+  final List<({String id, String title})> targets;
+
+  @override
+  State<_DeferDialog> createState() => _DeferDialogState();
+}
+
+class _DeferDialogState extends State<_DeferDialog> {
+  String? _picked;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.uep;
+    final l10n = AppLocalizations.of(context);
+    return AlertDialog(
+      backgroundColor: s.bgCard,
+      title: Text(l10n.boardReleaseStageDefer,
+          style: UepText.sectionTitle(color: s.inkTitle)),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.stageTitle,
+                  style: UepText.sans(
+                      size: 13.5, weight: FontWeight.w600, color: s.ink)),
+              const SizedBox(height: 10),
+              for (final t in widget.targets)
+                UepTap(
+                  key: ValueKey('release-defer-${t.id}'),
+                  onTap: () => setState(() => _picked = t.id),
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: s.bgSoft,
+                      border: Border.all(
+                          color: _picked == t.id
+                              ? UepColors.gold
+                              : s.hairline),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(t.title,
+                              style: UepText.sans(size: 13.5, color: s.ink)),
+                        ),
+                        if (_picked == t.id)
+                          const Icon(Icons.check,
+                              size: 16, color: UepColors.gold),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        UepButton(
+          label: l10n.commonCancel,
+          variant: UepButtonVariant.outline,
+          small: true,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        UepButton(
+          label: l10n.boardReleaseStageDefer,
+          small: true,
+          onPressed:
+              _picked == null ? null : () => Navigator.of(context).pop(_picked),
+        ),
+      ],
+    );
+  }
 }

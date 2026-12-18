@@ -354,7 +354,13 @@ CREATE TABLE IF NOT EXISTS board_checklist (
     completed_at TEXT,
     deleted      INTEGER NOT NULL DEFAULT 0,
     board_seq    INTEGER NOT NULL DEFAULT 0,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    -- 挑選上版（1.3.1）：標成不上版的理由／時間／操作者。⚠️ 同時列在
+    -- MIGRATIONS 與 `board_checklist__v2`，三處一致
+    release_skip_reason TEXT NOT NULL DEFAULT '',
+    release_skipped_at TEXT NOT NULL DEFAULT '',
+    release_skipped_by TEXT NOT NULL DEFAULT '',
+    release_skipped_by_name TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_bchecklist_room
     ON board_checklist(room_id, board_seq);
@@ -972,7 +978,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_run_event_run
 -- 變動**：不發通知、不寫 board_event、不推進 board_seq。
 -- 主鍵 (repo, sha)：同一顆 sha 被兩筆 run 回報時先到的贏（INSERT OR IGNORE）。
 -- repo 與 `agent_run.git_repos_json` 用同一種 repo 名。
--- released_run_id 這一版不寫入，留給之後的挑選上版
+-- released_run_id：挑選上版（1.3.1 第 6 項）。release run 終局回報帶 `picked`
+-- 時，Hub 把已推上穩定分支的那幾顆標成這筆 run 的 id（空字串＝尚未上版）
 -- ⚠️ 只加表、沒有資料遷移，所以不升 DATA_VERSION：舊庫開啟時 IF NOT EXISTS 就建好
 CREATE TABLE IF NOT EXISTS agent_run_commit (
     run_id          TEXT NOT NULL,
@@ -1383,6 +1390,17 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # `_migrate_data` 版次 10 回填
     ("board_objective", "kind", "kind TEXT NOT NULL DEFAULT ''"),
     ("board_objective", "page_no", "page_no INTEGER NOT NULL DEFAULT 0"),
+    # 挑選上版（1.3.1 第 6 項）：階段被標成「不上版」的理由、時間與操作者。
+    # 空字串＝沒有標。⚠️ 同時列在重建用的 `board_checklist__v2`。
+    # 只補欄、不改資料，所以 DATA_VERSION 不動
+    ("board_checklist", "release_skip_reason",
+     "release_skip_reason TEXT NOT NULL DEFAULT ''"),
+    ("board_checklist", "release_skipped_at",
+     "release_skipped_at TEXT NOT NULL DEFAULT ''"),
+    ("board_checklist", "release_skipped_by",
+     "release_skipped_by TEXT NOT NULL DEFAULT ''"),
+    ("board_checklist", "release_skipped_by_name",
+     "release_skipped_by_name TEXT NOT NULL DEFAULT ''"),
 ]
 
 # 依賴「欄位補齊之後」才能建立的索引。
@@ -1495,7 +1513,11 @@ REBUILT_TABLES: dict[str, str] = {
             completed_at TEXT,
             deleted      INTEGER NOT NULL DEFAULT 0,
             board_seq    INTEGER NOT NULL DEFAULT 0,
-            created_at   TEXT NOT NULL
+            created_at   TEXT NOT NULL,
+            release_skip_reason TEXT NOT NULL DEFAULT '',
+            release_skipped_at TEXT NOT NULL DEFAULT '',
+            release_skipped_by TEXT NOT NULL DEFAULT '',
+            release_skipped_by_name TEXT NOT NULL DEFAULT ''
         )
     """,
     "board_task": """

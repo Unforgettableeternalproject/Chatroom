@@ -26,6 +26,7 @@
 | `conflict_markers` | 衝突標記原樣 `git add` 後 commit | 0 |
 | `conflict_nocommit` | 解掉衝突、`git add`，但不 commit | 0 |
 | `conflict_orig` | 只留下一個未追蹤的 `.orig` 檔，不 commit |
+| `conflict_dirty` | 解掉衝突、`git add`，另外改了追蹤檔 README.md 但不 add、不 commit | 0 |
 | `conflict_unsigned` | 解掉衝突、`git commit --no-gpg-sign` | 0 |
 | `release_fix_push` | 上板修復 agent：記下 cwd 與推送憑證設定，在 cwd（暫存 worktree）把 `FAKE_FIX_SOURCE` 合併進去並 `git push origin HEAD:$FAKE_FIX_STABLE`，有 `FAKE_FIX_TAG` 時打 tag 並推 | 0 |
 | `release_fix_report_only` | 上板修復 agent：只記下 cwd，不動 git（上板已成功時的行為） | 0 |
@@ -151,6 +152,10 @@ def conflict_scenario(scenario: str) -> int:
         _git("add", name)
     if scenario == "conflict_nocommit":
         pass
+    elif scenario == "conflict_dirty":
+        # 解完並 add，但另外改了一個追蹤檔而沒 add（未暫存的修改）
+        with open("README.md", "a", encoding="utf-8") as fh:
+            fh.write("agent 順手改的" + chr(10))
     elif scenario == "conflict_unsigned":
         _git("commit", "--no-edit", "--no-gpg-sign")
     else:

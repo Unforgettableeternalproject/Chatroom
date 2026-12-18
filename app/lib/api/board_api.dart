@@ -425,6 +425,44 @@ class BoardApi {
         );
       });
 
+  /// 挑選上板的出口一：把階段標成「不上板」（`POST .../release-skip`）。
+  /// 週期要已上過板、階段要是 `pending`；[reason] 必填（至多 500 字）。
+  Future<void> skipReleaseStage(String checklistId,
+          {String? participantId,
+          String? sessionKey,
+          required String reason}) =>
+      unwrap(() async {
+        await _dio.post<Map<String, dynamic>>(
+          '/api/board/checklists/$checklistId/release-skip',
+          data: {'reason': reason},
+          options: _auth(participantId, sessionKey),
+        );
+      });
+
+  /// 取消「不上板」標記，階段回到 `pending`。
+  Future<void> unskipReleaseStage(String checklistId,
+          {String? participantId, String? sessionKey}) =>
+      unwrap(() async {
+        await _dio.delete<Map<String, dynamic>>(
+          '/api/board/checklists/$checklistId/release-skip',
+          options: _auth(participantId, sessionKey),
+        );
+      });
+
+  /// 挑選上板的出口二：把階段整個延到同一塊板另一個進行中的週期
+  /// （`POST .../release-defer`）。
+  Future<void> deferReleaseStage(String checklistId,
+          {String? participantId,
+          String? sessionKey,
+          required String objectiveId}) =>
+      unwrap(() async {
+        await _dio.post<Map<String, dynamic>>(
+          '/api/board/checklists/$checklistId/release-defer',
+          data: {'objective_id': objectiveId},
+          options: _auth(participantId, sessionKey),
+        );
+      });
+
   Future<void> completeObjective(String objectiveId,
           {String? participantId, String? sessionKey}) =>
       _objectiveAction(objectiveId, 'complete', participantId, sessionKey);

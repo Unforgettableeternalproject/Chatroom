@@ -101,6 +101,20 @@ RELEASE_CONFLICT_CONTRACT = (
     "簽章 commit、跑便宜的檢查。不 push、不切換或建立分支、不 reset、不用 "
     "--no-verify 或 --no-gpg-sign；被 PreToolUse 擋下時不要找替代指令繞過，"
     "把卡住的地方寫在最後的輸出裡然後結束。")
+# 挑選上版（spec.mode == "pick"）撞 cherry-pick 衝突時的解衝突 agent。與上面
+# 同一個 kind（工具白名單、守衛都看這個），只是 prompt 與系統提示不同：
+# **agent 只解檔與 `git add`**，`cherry-pick --continue` 由執行器自己下
+RELEASE_PICK_CONFLICT_TEMPLATE = "release_conflict_pick"
+RELEASE_PICK_CONFLICT_CONTRACT = (
+    "你是一次性的上板解衝突執行者，現在停在一次 cherry-pick 的衝突裡。只做 "
+    "prompt 裡寫的兩件事：解衝突並逐檔 `git add`、跑便宜的檢查。不 commit、"
+    "不 `cherry-pick --continue`／`--abort`／`--skip`、不 push、不切換或建立"
+    "分支、不 reset、不用 --no-verify 或 --no-gpg-sign；被 PreToolUse 擋下時"
+    "不要找替代指令繞過，把卡住的地方寫在最後的輸出裡然後結束。")
+# 挑選模式的 spec.mode 值；缺鍵／空字串是舊的整支合併模式
+RELEASE_MODE_PICK = "pick"
+# 完整 sha（sha1 或 sha256）。進 git argv 之前一律先過這條
+_PICK_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 # push 被拒（origin 前進了）時最多推幾次：每次被拒就 fetch、合併 origin 再推
 PUSH_ATTEMPTS = 3
 # run 物件的 `single_writer`：房間要不要守「同一個 repo 同時只有一個寫入型
@@ -794,15 +808,25 @@ class RepoReleaseResult:
     # 執行器自主做的動作（重建本機穩定分支、自動合併、agent 解衝突、push
     # 重試…）。看結果的人靠這一欄知道無人值守時它替他動了什麼
     actions: list[str] = field(default_factory=list)
+    # 挑選模式：這次請求裡、現在確定已在穩定分支上的**原始** commit（含因為
+    # 內容已存在而略過的）。只在「已成功推上穩定分支」時才有值；舊模式恆空
+    picked: list[str] = field(default_factory=list)
+    # 內部旗標，不進 to_dict：挑選模式（收尾對齊本機穩定分支要更保守）、
+    # 以及 tag 是沿用較早的既有 tag 而不是這次打的
+    pick_mode: bool = False
+    tag_reused: bool = False
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "stable": self.stable,
+        data = {"name": self.name, "stable": self.stable,
                 "source": self.source, "status": self.status,
                 "reason": self.reason, "detail": self.detail,
                 "head_before": self.head_before,
                 "head_after": self.head_after, "tag": self.tag,
                 "commits": list(self.commits),
                 "actions": list(self.actions)}
+        if self.picked:
+            data["picked"] = list(self.picked)
+        return data
 
 
 @dataclass
@@ -1378,6 +1402,21 @@ class RunExecutor:
                 "failed", reason="release_spec_missing",
                 result="這筆上板沒有帶 repo 清單（spec.repos 是空的），"
                        "什麼都沒有做。")
+        # 🚨 模式只認兩種：缺鍵（舊的整支合併）與 pick。不認得的值一律整筆
+        # 不動——把挑選誤當成整支合併會把沒勾選的 commit 一起推上穩定分支
+        mode = str(spec.get("mode") or "").strip()
+        if mode not in ("", RELEASE_MODE_PICK):
+            return RunOutcome(
+                "failed", reason="release_mode_unsupported",
+                result=f"這筆上板的 mode「{mode}」執行器不認得，什麼都沒有做。")
+        pick_mode = mode == RELEASE_MODE_PICK
+        if not pick_mode and any(e.get("commits") for e in entries):
+            # 🚨 fail closed：清單帶了要挑的 commit，模式卻不是 pick——當成
+            # 整支合併會把沒勾選的 commit 一起推上穩定分支
+            return RunOutcome(
+                "failed", reason="release_mode_mismatch",
+                result="這筆上板的 repo 帶了要挑選的 commits，但 spec 的 mode "
+                       "不是 pick，什麼都沒有做。")
         results: list[RepoReleaseResult] = []
         skipped_by_cancel: list[str] = []
         for index, entry in enumerate(entries):
@@ -1397,8 +1436,11 @@ class RunExecutor:
                     reason="release_repo_unknown",
                     detail=f"{name} 不在工作區 {project.key} 的專案清單裡。"))
                 continue
+            commits = entry.get("commits")
             results.append(await self._release_repo(
-                repo, entry, project, tag, objective, run, cancel))
+                repo, entry, project, tag, objective, run, cancel,
+                pick=((list(commits) if isinstance(commits, list) else [])
+                      if pick_mode else None)))
 
         failed = [r for r in results if r.status == "failed"]
         lines = [self._release_line(r) for r in results]
@@ -1416,8 +1458,17 @@ class RunExecutor:
                        for r in results
                        if r.reason == "release_push_failed"
                        and r.head_after]
-        if push_failed:
-            git_fields["repos"] = push_failed
+        repos_report = list(push_failed)
+        if pick_mode:
+            # 挑選模式：推上穩定分支的 repo 也逐個回報，帶原始 sha 的
+            # `picked`（Hub 靠它標記哪些 commit 已上版）。推送沒成功的不帶
+            repos_report += [
+                {"repo": r.name, "branch": r.stable,
+                 "head_before": r.head_before, "head_after": r.head_after,
+                 "picked": list(r.picked)}
+                for r in results if r.picked]
+        if repos_report:
+            git_fields["repos"] = repos_report
         if skipped_by_cancel:
             # 已經推上 origin 的**不回滾**：推送不可逆，替人反推比停在這裡
             # 危險得多。如實寫「動到哪裡為止」
@@ -1488,6 +1539,18 @@ class RunExecutor:
                 "failed", reason="release_spec_missing",
                 result="這筆上板修復沒有帶 repo 清單（spec.repos 是空的），"
                        "什麼都沒有做。")
+        mode = str(spec.get("mode") or "").strip()
+        if mode not in ("", RELEASE_MODE_PICK):
+            return RunOutcome(
+                "failed", reason="release_mode_unsupported",
+                result=f"這筆上板修復的 mode「{mode}」執行器不認得，"
+                       "什麼都沒有做。")
+        pick_mode = mode == RELEASE_MODE_PICK
+        if not pick_mode and any(e.get("commits") for e in entries):
+            return RunOutcome(
+                "failed", reason="release_mode_mismatch",
+                result="這筆上板修復的 repo 帶了要挑選的 commits，但 spec 的 "
+                       "mode 不是 pick，什麼都沒有做。")
         cred = self._push_credential_args()
         items: list[dict] = []
         problems: list[str] = []
@@ -1532,9 +1595,14 @@ class RunExecutor:
                       "objective": objective,
                       "date": datetime.now().strftime("%m/%d"),
                       "tag": tag, "repo": name}
+            commits = entry.get("commits")
             items.append({
                 "name": name, "worktree": str(wt), "stable": stable,
                 "source": source, "tag": tag,
+                # 挑選模式才有：這個 repo 這次要上版的原始 sha
+                "commits": ([str(c).strip().lower() for c in commits]
+                            if pick_mode and isinstance(commits, list)
+                            else []),
                 "origin_stable": await gitops.rev_parse(
                     repo.path, f"origin/{stable}"),
                 "source_local": await gitops.rev_parse(
@@ -1565,8 +1633,12 @@ class RunExecutor:
         ok_all = True
         for item in items:
             repo = project.projects[item["name"]]
-            good, why = await self._verify_release_landed(
-                repo, item, tag, cred)
+            if pick_mode:
+                good, why = await self._verify_pick_landed(
+                    repo, item, tag, cred)
+            else:
+                good, why = await self._verify_release_landed(
+                    repo, item, tag, cred)
             ok_all = ok_all and good
             lines.append(f"- {item['name']}：{'已上板' if good else '未上板'}"
                          f"（{why}）")
@@ -1606,6 +1678,54 @@ class RunExecutor:
         return True, f"origin/{stable} 已含 {source}" + (
             f"，tag {tag} 在 origin" if tag else "")
 
+    async def _verify_pick_landed(self, repo: ProjectConfig, item: dict,
+                                  tag: str, cred: list[str]
+                                  ) -> tuple[bool, str]:
+        """挑選模式的驗證：這次要上版的每一顆原始 commit 都已在 origin 的穩定
+        分支（祖先、出處行指到它、或內容已在）、tag 在 origin。
+
+        🚨 不能用整支合併那條的「來源分支整個進了穩定分支」——挑選模式下沒
+        勾選的 commit 本來就留在來源分支，那條在這裡永遠不會過。清單缺漏或
+        格式不對一律當作沒上板。
+        """
+        stable = item["stable"]
+        wanted = [c for c in dict.fromkeys(item.get("commits") or [])]
+        if not wanted or any(not _PICK_SHA_RE.match(c) for c in wanted):
+            return False, "spec 沒有帶挑選清單（或不是完整 sha），無法驗證"
+        fetched = await gitops.fetch_origin(repo.path, cred)
+        if not fetched.ok:
+            return False, f"驗證前 fetch 失敗：{fetched.err or fetched.out}"
+        target = f"origin/{stable}"
+        if not await gitops.ref_exists(repo.path, target):
+            return False, f"origin 沒有 {stable}"
+        missing: list[str] = []
+        for sha in wanted:
+            state = await self._already_picked(repo.path, target, sha)
+            if state is None:
+                return False, f"讀不出 origin/{stable} 上 {sha[:8]} 的狀態"
+            if not state:
+                missing.append(sha[:8])
+        if missing:
+            return False, (f"挑選的 commit 還沒進 origin/{stable}："
+                           + "、".join(missing[:10]))
+        if tag:
+            exists = await gitops.remote_tag_exists(repo.path, tag, cred)
+            if exists is None:
+                return False, f"查不到 origin 的 tag {tag}（網路？）"
+            if not exists:
+                return False, (f"挑選的 commit 已在 origin/{stable}，但 tag "
+                               f"{tag} 不在 origin")
+            # 🚨 tag 只能指到 origin/<stable> 可達的 commit：挑選模式的修復
+            # agent 若把它指到別處（例如來源分支）推上去，不算上板成功
+            pointed = await gitops.remote_tag_target(repo.path, tag, cred)
+            if not pointed or not await gitops.is_ancestor(
+                    repo.path, pointed, target):
+                return False, (f"tag {tag} 指到的 commit（"
+                               f"{(pointed or '?')[:8]}）不在 origin/"
+                               f"{stable} 的歷史裡")
+        return True, (f"origin/{stable} 已含挑選的 {len(wanted)} 顆"
+                      + (f"，tag {tag} 在 origin" if tag else ""))
+
     async def _release_fix_agent(self, run: dict, project: WorkspaceConfig,
                                  items: list[dict], roots: list[Path],
                                  primary: ProjectConfig, spec: dict,
@@ -1618,11 +1738,19 @@ class RunExecutor:
         run_dir.mkdir(parents=True, exist_ok=True)
         first = Path(items[0]["worktree"])
         work = replace(primary, path=first)
-        stables = sorted({i["stable"] for i in items})
+        pick_mode = str(spec.get("mode") or "").strip() == RELEASE_MODE_PICK
+        # 🚨 挑選模式的修復 agent **不准推穩定分支**：整支合併的修復做法是
+        # 把來源分支併進去，在這裡會把沒勾選的 commit 一起推上線。守衛的
+        # 分支白名單給空，只留 tag
+        stables = [] if pick_mode else sorted({i["stable"] for i in items})
         self._write_run_files(
             run_dir, run, work, project, repo_roots=roots,
             release_push={"branches": stables,
-                          "tags": [tag] if tag else []})
+                          "tags": [tag] if tag else [],
+                          # 挑選模式：守衛另外拒絕 merge／commit／checkout／
+                          # switch，agent 沒辦法把來源分支或別的東西弄進
+                          # worktree 再打 tag 推出去
+                          **({"pick": True} if pick_mode else {})})
         env = self._child_env(run, run_dir)
         room_id = str(spec.get("room_id") or run.get("room_id", ""))
         release_result = run.get("release_result") or {}
@@ -1646,6 +1774,8 @@ class RunExecutor:
                                or "（執行器沒有留下結果文字。）"),
             "release_tag": tag or "無",
             "release_fix_repos": prompts.release_fix_repos_block(items),
+            "pick_mode_block": (prompts.pick_mode_block(spec, items)
+                                if pick_mode else ""),
             "skills_block": "",
             "primary_skill_block": prompts.primary_skill_block(
                 project.primary_skill),
@@ -1684,6 +1814,8 @@ class RunExecutor:
                  f"{(r.head_before or '?')[:8]} → {(r.head_after or '?')[:8]}")
         if r.tag:
             head += f"，tag {r.tag}"
+        if r.picked:
+            head += f"，已上版 {len(r.picked)} 顆挑選的 commit"
         for action in r.actions:
             head += f"\n    - 自主動作：{action}"
         if r.detail:
@@ -1693,9 +1825,11 @@ class RunExecutor:
     async def _release_repo(self, repo: ProjectConfig, entry: dict,
                             project: WorkspaceConfig, tag: str,
                             objective: str, run: dict | None = None,
-                            cancel: asyncio.Event | None = None
+                            cancel: asyncio.Event | None = None,
+                            pick: list | None = None
                             ) -> RepoReleaseResult:
-        """一個 repo 的上板。**切回原分支放在 finally**：中途失敗時工作樹
+        """一個 repo 的上板。``pick`` 不是 None ＝ 挑選模式（要撿的完整 sha
+        清單，順序不具意義）。**切回原分支放在 finally**：中途失敗時工作樹
         留在穩定分支上，下一輪 run 會在一條沒有人打算工作的分支上動工。"""
         stable = str(entry.get("stable_branch")
                      or repo.stable_branch or "").strip()
@@ -1742,10 +1876,21 @@ class RunExecutor:
         # 分支不能同時在兩個 worktree 裡。起點是本機穩定分支（沒有就用
         # origin 的）——與過去「checkout 穩定分支」的起點相同，後面的對齊
         # （`_reconcile_stable`、resume_head、備份 ref）因此原樣沿用
-        base = await self._release_base(repo, stable, resume_head)
+        if pick is not None:
+            # 🚨 挑選模式：起點一律是 fetch 之後的 origin/<stable>。不採用
+            # resume_head（那是上次撿好但沒推的結果，這次沒勾的會被一起推出
+            # 去），也不採用本機穩定分支（可能領先使用者沒推的 commit）。
+            # 重按的冪等靠「已在起點」的判斷，不靠 resume
+            res.pick_mode = True
+            resume_head = ""
+            base = await gitops.rev_parse(repo.path, f"origin/{stable}")
+        else:
+            base = await self._release_base(repo, stable, resume_head)
         if not base:
             res.reason = "release_stable_missing"
-            res.detail = f"本機與 origin 都沒有分支 {stable}，沒有上板。"
+            res.detail = (f"origin 沒有分支 {stable}，沒有上板。"
+                          if pick is not None else
+                          f"本機與 origin 都沒有分支 {stable}，沒有上板。")
             return res
         local_before = await gitops.rev_parse(repo.path,
                                               f"refs/heads/{stable}")
@@ -1764,9 +1909,9 @@ class RunExecutor:
             try:
                 await self._release_on_stable(work, project, res, tag,
                                               objective, cred, resume_head,
-                                              run, cancel)
+                                              run, cancel, pick)
             finally:
-                # 每一條離開路徑都要確保沒有 MERGE_HEAD
+                # 每一條離開路徑都要確保沒有 MERGE_HEAD／CHERRY_PICK_HEAD
                 await self._clear_merge_state(work, res)
                 await self._align_local_stable(repo, work, res, local_before)
         finally:
@@ -1818,6 +1963,21 @@ class RunExecutor:
         if current == target:
             return
         push_failed = res.reason == "release_push_failed"
+        if res.pick_mode and current:
+            # 挑選模式的結果是從 origin 起算的，本機穩定分支可能領先使用者
+            # 還沒推的 commit：搬過去會把它們丟掉。只在「本機是結果的祖先」
+            # （純快轉）且這次推成功時才搬，其餘一律不動、在 actions 註明
+            ahead = not await gitops.is_ancestor(repo.path, current, target)
+            if push_failed or ahead:
+                why = ("本機有未推送的 commit，原樣保留、沒有被推出去"
+                       if ahead else "推送失敗，結果只存在備份 ref")
+                note = (f"挑選模式沒有移動本機 {stable}（{why}）；"
+                        f"上板結果在 {target[:8]}")
+                if push_failed:
+                    backup = await gitops.backup_ref(repo.path, stable, target)
+                    note += f"，備份 ref {backup or '（建立失敗）'}"
+                res.actions.append(note)
+                return
         if current and await gitops.branch_checked_out_elsewhere(repo.path,
                                                                  stable):
             note = (f"本機 {stable} 正被工作樹檢出，沒有移動它"
@@ -1913,8 +2073,13 @@ class RunExecutor:
                                  objective: str, cred: list[str],
                                  resume_head: str = "",
                                  run: dict | None = None,
-                                 cancel: asyncio.Event | None = None) -> None:
+                                 cancel: asyncio.Event | None = None,
+                                 pick: list | None = None) -> None:
         """已經站在穩定分支上之後的步驟。結果寫回 ``res``。
+
+        ``pick`` 不是 None ＝ 挑選模式：不整支合併，只把清單裡的 commit 一顆
+        一顆 cherry-pick 上來（`_release_pick`）。``merge_method`` 與
+        ``merge_message`` 在這個模式**不適用**；tag 照舊。
 
         ``resume_head``：上一次 push 失敗時本機穩定分支的 HEAD（Hub 從同一
         週期最近一筆 failed 的上板帶來）。本機只領先、HEAD 又等於它時照舊
@@ -1945,6 +2110,22 @@ class RunExecutor:
         if not source_ref:
             res.reason = "release_source_missing"
             res.detail = f"本機與 origin 都沒有分支 {source}，沒有上板。"
+            return
+        # 挑選模式：事前驗證在**任何會動到 repo 的步驟之前**（對齊穩定分支也
+        # 算）——清單有一顆不對，這個 repo 就什麼都不做
+        plan: list[str] | None = None
+        if pick is not None:
+            plan = await self._pick_plan(repo, res, source_ref, pick)
+            if plan is None:
+                return
+
+        if plan is not None:
+            # 挑選模式的起點就是 origin/<stable>（見 `_release_repo`），沒有
+            # 本機領先或 resume 要對齊，所以不走 `_reconcile_stable`
+            res.head_before = await gitops.head_sha(repo.path)
+            await self._release_pick(repo, project, res, tag, objective,
+                                     cred, run, cancel, sign, values,
+                                     source_ref, plan)
             return
 
         # 2. 本機穩定分支與 origin 對齊
@@ -2062,6 +2243,351 @@ class RunExecutor:
                                    cred, f"已併進 {stable} 並推送"):
             res.status = "ok"
 
+    # ---------- 挑選上版（spec.mode == "pick"）----------
+
+    async def _pick_plan(self, repo: ProjectConfig, res: RepoReleaseResult,
+                         source_ref: str, commits: list) -> list[str] | None:
+        """事前驗證要撿的清單，回**依來源分支拓樸序**排好的完整 sha 清單。
+
+        🚨 任何一條不過就回 ``None``、原因寫進 ``res``，這個 repo 什麼都不動：
+        清單為空；格式不是完整 sha 或 repo 裡沒有這顆；不是來源分支的祖先；
+        是 merge commit（撿 merge 要指定 parent，這裡不替人猜）。
+        順序**在當下從 git 取**（`rev-list --topo-order --reverse`），不信
+        spec 給的順序——它不具意義。
+        """
+        path = repo.path
+        wanted: list[str] = []
+        bad: list[str] = []
+        for raw in commits:
+            sha = str(raw or "").strip().lower()
+            if not _PICK_SHA_RE.match(sha):
+                bad.append(str(raw)[:40])
+            elif sha not in wanted:
+                wanted.append(sha)
+        if bad:
+            res.reason = "release_pick_commit_invalid"
+            res.detail = ("挑選清單裡有不是完整 sha 的項目，沒有上板："
+                          + "、".join(bad[:10]))
+            return None
+        if not wanted:
+            res.reason = "release_pick_empty"
+            res.detail = "挑選清單是空的，沒有上板。"
+            return None
+        missing: list[str] = []
+        outside: list[str] = []
+        merges: list[str] = []
+        for sha in wanted:
+            if await gitops.rev_parse(path, sha) != sha:
+                missing.append(sha[:8])
+            elif not await gitops.is_ancestor(path, sha, source_ref):
+                outside.append(sha[:8])
+            elif len(await gitops.commit_parents(path, sha)) > 1:
+                merges.append(sha[:8])
+        for reason, items, text in (
+                ("release_pick_commit_missing", missing,
+                 "repo 裡找不到這幾顆 commit"),
+                ("release_pick_not_in_source", outside,
+                 f"這幾顆不是來源分支 {res.source} 的祖先"),
+                ("release_pick_merge_commit", merges,
+                 "這幾顆是 merge commit，不能挑選")):
+            if items:
+                res.reason = reason
+                res.detail = f"{text}，沒有上板：{'、'.join(items[:10])}"
+                return None
+        listed = await gitops.rev_list(path, "--topo-order", "--reverse",
+                                       source_ref)
+        if listed is None:
+            res.reason = "release_pick_order_failed"
+            res.detail = (f"算不出 {res.source} 的 commit 順序"
+                          "（git rev-list 失敗），沒有上板。")
+            return None
+        want = set(wanted)
+        ordered = [s.lower() for s in listed if s.lower() in want]
+        if len(ordered) != len(wanted):
+            res.reason = "release_pick_order_failed"
+            res.detail = "來源分支的歷史裡排不齊要撿的 commit，沒有上板。"
+            return None
+        return ordered
+
+    async def _restore_pick(self, path, before: str) -> bool:
+        """cherry-pick 的任何失敗路徑：收掉 cherry-pick 狀態並把 HEAD 硬退回
+        ``before``（**所有**已撿的都退掉，這個 repo 什麼都不推），回有沒有
+        確實乾淨地回去。"""
+        await gitops.cherry_pick_abort(path)
+        restored = await gitops.restore_head(path, before)
+        return restored and not await gitops.cherry_pick_in_progress(path)
+
+    async def _verify_resolved_pick(self, path, pre: str,
+                                    sha: str) -> list[str]:
+        """agent 收工後、``--continue`` 之前的機械驗證，回不過的項目。
+
+        agent 只該解檔與 `git add`：還停在這次 cherry-pick 裡、HEAD 沒動、
+        沒有未解的衝突、工作樹沒有未暫存或未追蹤的東西、索引裡沒有新帶進來
+        的衝突標記。
+        """
+        problems: list[str] = []
+        if not await gitops.cherry_pick_in_progress(path):
+            problems.append("cherry-pick 已經不在進行中（agent 自己 commit、"
+                            "abort 或 skip 了）")
+        if await gitops.head_sha(path) != pre:
+            problems.append("HEAD 被動過")
+        left = await gitops.conflicted_files(path)
+        if left:
+            problems.append("還有未解的衝突：" + "、".join(left[:10]))
+        loose = await gitops.unstaged_entries(path)
+        if loose:
+            problems.append(f"有未暫存或未追蹤的變更（{len(loose)} 項："
+                            + "、".join(loose[:5]) + "）")
+        marked = await gitops.introduced_staged_conflict_markers(
+            path, [pre, sha])
+        if marked:
+            problems.append("追蹤檔內有衝突標記：" + "、".join(marked[:10]))
+        return problems
+
+    async def _verify_picked_commit(self, path, pre: str,
+                                    sha: str) -> list[str]:
+        """撿完一顆之後：HEAD 是新的一顆、單一 parent 是撿之前的 HEAD、訊息
+        帶 ``-x`` 的出處行、repo 開了簽章時有簽章。"""
+        problems: list[str] = []
+        head = await gitops.head_sha(path)
+        if head == pre:
+            problems.append("HEAD 沒動（沒有產生 commit）")
+            return problems
+        if await gitops.commit_parents(path) != [pre]:
+            problems.append("新 commit 的 parent 不是撿之前的 HEAD")
+        message = await gitops.git(path, "log", "-1", "--format=%B", "HEAD")
+        if f"(cherry picked from commit {sha})" not in message.out:
+            problems.append("commit 訊息沒有 cherry-pick 出處行（-x）")
+        if (await gitops.signing_enabled(path)
+                and not await gitops.commit_is_signed(path)):
+            problems.append("commit 沒有簽章")
+        return problems
+
+    async def _release_pick(self, repo: ProjectConfig,
+                            project: WorkspaceConfig, res: RepoReleaseResult,
+                            tag: str, objective: str, cred: list[str],
+                            run: dict, cancel: asyncio.Event,
+                            sign: list[str], values: dict, source_ref: str,
+                            ordered: list[str]) -> None:
+        """挑選上版：把 ``ordered``（已驗證、拓樸序）一顆顆 `cherry-pick -x`
+        到暫存 worktree 的 HEAD，全部撿完才推、才打 tag。
+
+        🚨 任何一顆失敗（衝突 agent 沒解完、驗證不過、簽章失敗…）整個 repo
+        退回撿之前的 HEAD、什麼都不推。
+
+        已經在起點上的不再撿但算進 ``picked``：起點是祖先的、或起點到
+        merge-base 之後的歷史裡有 ``(cherry picked from commit <sha>)`` 指到
+        它的——「撿完但 push 失敗，之後重按」時 resume_head 上已經有它們，
+        再撿會變空 commit 或重複。內容已經在穩定分支上的空 cherry-pick 以
+        `--skip` 收掉，不產生空 commit，同樣算已撿。
+        """
+        stable, source = res.stable, res.source
+        path = repo.path
+        head0 = res.head_before
+        want = set(ordered)
+
+        async def fail(reason: str, detail: str,
+                       conflicts: list[str] | None = None) -> None:
+            restored = await self._restore_pick(path, head0)
+            res.reason = reason
+            res.detail = f"挑選失敗，已還原 {stable}、沒有推送：{detail}"
+            if conflicts:
+                res.detail += ("\n    - 衝突檔案："
+                               + "、".join(conflicts[:20]))
+            if not restored:
+                res.detail += self._restore_warning(head0)
+            res.head_after = ""
+
+        # 起點是 origin/<stable>：已在起點上的（祖先、出處行對得上而且內容
+        # 對得上、或內容已經在）不再撿但算進 picked
+        present: list[str] = []
+        todo: list[str] = []
+        for sha in ordered:
+            state = await self._already_picked(path, "HEAD", sha)
+            if state is None:
+                res.reason = "release_pick_scan_failed"
+                res.detail = (f"讀不出 {stable} 上 {sha[:8]} 是不是已經撿過"
+                              "（git 失敗），沒有上板。")
+                return
+            (present if state else todo).append(sha)
+
+        emptied: list[str] = []
+        for sha in todo:
+            pre = await gitops.head_sha(path)
+            step = await gitops.cherry_pick(path, sha, sign)
+            if step.ok:
+                problems = await self._verify_picked_commit(path, pre, sha)
+                if problems:
+                    return await fail(
+                        "release_pick_failed",
+                        f"cherry-pick {sha[:8]} 後驗證不過：" + "；".join(problems))
+                continue
+            if not await gitops.cherry_pick_in_progress(path):
+                return await fail(
+                    "release_pick_failed",
+                    f"cherry-pick {sha[:8]} 失敗：{step.err or step.out}")
+            conflicts = await gitops.conflicted_files(path)
+            if not conflicts:
+                # 沒有衝突卻停下來：內容已經在穩定分支（空的結果）才收，
+                # 其他原因（簽章、hook）一律當失敗
+                if await gitops.index_matches_head(path):
+                    if await self._skip_empty_pick(path, pre, sign):
+                        emptied.append(sha)
+                        continue
+                return await fail(
+                    "release_pick_failed",
+                    f"cherry-pick {sha[:8]} 失敗：{step.err or step.out}")
+            agent_ok, why = await self._run_conflict_agent(
+                repo, project, run, cancel, theirs=sha, message="",
+                squash=False,
+                purpose=(f"把來源分支 {source} 的 commit {sha[:8]} "
+                         f"cherry-pick 進穩定分支 {stable}"),
+                pre=pre, conflicts=conflicts, pick=True)
+            if not agent_ok:
+                return await fail("release_pick_conflict",
+                                  f"{sha[:8]} 撞衝突，解衝突 agent 沒有完成："
+                                  f"{why}", conflicts)
+            problems = await self._verify_resolved_pick(path, pre, sha)
+            if problems:
+                return await fail(
+                    "release_pick_conflict",
+                    f"{sha[:8]} 撞衝突，agent 解完但機械驗證不過："
+                    + "；".join(problems), conflicts)
+            if await gitops.index_matches_head(path):
+                # 解完之後整顆變成空的（內容其實已經在了）
+                if not await self._skip_empty_pick(path, pre, sign):
+                    return await fail(
+                        "release_pick_failed",
+                        f"{sha[:8]} 解衝突後是空的，但 --skip 失敗")
+                emptied.append(sha)
+                res.actions.append(
+                    f"agent 解 {sha[:8]} 的衝突後內容已在 {stable}，略過")
+                continue
+            cont = await gitops.cherry_pick_continue(path, sign)
+            if not cont.ok:
+                return await fail(
+                    "release_pick_failed",
+                    f"{sha[:8]} 解完衝突後 cherry-pick --continue 失敗："
+                    f"{cont.err or cont.out}", conflicts)
+            problems = await self._verify_picked_commit(path, pre, sha)
+            if problems:
+                return await fail(
+                    "release_pick_failed",
+                    f"{sha[:8]} 解完衝突後驗證不過：" + "；".join(problems),
+                    conflicts)
+            res.actions.append(
+                f"agent 解衝突（cherry-pick {sha[:8]}）：commit "
+                f"{(await gitops.head_sha(path))[:8]}，衝突檔案 "
+                + "、".join(conflicts[:20]))
+        for sha in emptied:
+            res.actions.append(
+                f"cherry-pick {sha[:8]} 的內容已在 {stable}（空的結果），"
+                "沒有產生 commit，視為已撿")
+
+        head = await gitops.head_sha(path)
+        moved = head != head0
+        if moved:
+            # 🚨 推送前再驗一次：origin/<stable>..HEAD 之間的每一顆都必須是
+            # 這次清單某顆的 cherry-pick（出處行對得上），否則不推
+            rng = await gitops.range_commits(path, f"origin/{stable}", "HEAD")
+            foreign = (None if rng is None
+                       else gitops.foreign_in_range(rng, want))
+            if foreign is None or foreign:
+                return await fail(
+                    "release_pick_foreign_commits",
+                    "推送範圍裡有不是這次挑選的 commit："
+                    + ("讀不出範圍（git 失敗）" if foreign is None
+                       else "、".join(foreign[:10])))
+        notes: list[str] = []
+        done_new = len(todo) - len(emptied)
+        if done_new:
+            notes.append(f"撿了 {done_new} 顆")
+        if present:
+            notes.append(f"{len(present)} 顆已在 {stable} 上而略過")
+        if emptied:
+            notes.append(f"{len(emptied)} 顆內容已在而略過")
+        summary = "、".join(notes) or "沒有要撿的"
+        if not moved:
+            # 🚨 不是失敗：要撿的全都已經在穩定分支上（與整支合併的
+            # release_nothing_to_merge 同一個語意，tag 照打）
+            res.status = "skipped"
+            res.reason = "release_nothing_to_merge"
+            res.head_after = head0
+            res.picked = list(ordered)
+            landed = f"挑選的 {len(ordered)} 顆都已在 {stable}（{summary}）"
+            res.detail = landed + "。"
+            if not tag:
+                return
+            if await self._release_tag(repo, project, res, tag, values,
+                                       objective, cred, landed,
+                                       allow_older=True):
+                res.detail = f"{landed}，{self._pick_tag_text(res, tag)}。"
+            else:
+                res.status = "failed"
+            return
+        res.head_after = head
+        if moved:
+            res.commits = await gitops.log_oneline(path, head0, "HEAD")
+        err = await self._push_stable(repo, project, run, cancel, res, cred,
+                                      sign)
+        if err:
+            res.reason = "release_push_failed"
+            res.detail = (f"已在本機撿進 {stable}（{summary}），但 git push "
+                          f"失敗：{err}")
+            return
+        # 推上穩定分支了：picked 從這裡起算數（之後 tag 的失敗不改變它）
+        res.picked = list(ordered)
+        landed = f"已撿進 {stable} 並推送（{summary}）"
+        res.detail = landed + "。"
+        if not tag:
+            res.status = "ok"
+            return
+        if await self._release_tag(repo, project, res, tag, values, objective,
+                                   cred, landed, allow_older=True):
+            res.status = "ok"
+            res.detail = f"{landed}，{self._pick_tag_text(res, tag)}。"
+
+    @staticmethod
+    def _pick_tag_text(res: RepoReleaseResult, tag: str) -> str:
+        return (f"沿用既有 tag {tag}，未指向本次結果" if res.tag_reused
+                else f"已打 tag {tag}")
+
+    async def _already_picked(self, path, target: str,
+                              sha: str) -> bool | None:
+        """``sha`` 這顆的內容是不是已經在 ``target`` 上。git 答不出來回 ``None``
+        （呼叫端當失敗）。
+
+        三種算數：它本身是 ``target`` 的祖先；``target`` 的歷史裡有一顆
+        **最後一行出處**指到它、而且 patch-id 與它相同（出處行可以被訊息
+        內文偽造，所以光有出處行不算）；或把它撿到 ``target`` 上不會改任何
+        東西（內容已經在）。
+        """
+        if await gitops.is_ancestor(path, sha, target):
+            return True
+        pickers = await gitops.pickers_of(path, target, sha)
+        if pickers is None:
+            return None
+        if pickers:
+            mine = await gitops.patch_id(path, sha)
+            if mine:
+                for other in pickers:
+                    if await gitops.patch_id(path, other) == mine:
+                        return True
+        return await gitops.pick_is_noop(path, target, sha)
+
+    async def _skip_empty_pick(self, path, pre: str,
+                               sign: list[str]) -> bool:
+        """停在空結果的 cherry-pick：`--skip` 收掉。成功＝狀態乾淨、HEAD 沒動。
+
+        不用 `--empty=drop`：那要 git 2.45，舊版會整條指令報錯。`--skip`
+        從 2.23 就有，而「空」由呼叫端先驗（無衝突、索引與工作樹等於 HEAD）。
+        """
+        skipped = await gitops.cherry_pick_skip(path, sign)
+        return (skipped.ok
+                and not await gitops.cherry_pick_in_progress(path)
+                and await gitops.head_sha(path) == pre
+                and not await gitops.status_porcelain(path))
+
     @staticmethod
     def _restore_warning(expected: str) -> str:
         return (f"\n    - ⚠️ 還原失敗：HEAD 沒有確實回到 {expected[:8] or '?'}"
@@ -2069,14 +2595,20 @@ class RunExecutor:
 
     async def _clear_merge_state(self, repo: ProjectConfig,
                                  res: RepoReleaseResult) -> None:
-        """離開 repo 之前保證沒有 MERGE_HEAD（每一條離開路徑都走這裡）。"""
-        if not await gitops.merge_in_progress(repo.path):
-            return
-        await gitops.merge_abort(repo.path)
+        """離開 repo 之前保證沒有 MERGE_HEAD／CHERRY_PICK_HEAD（每一條離開
+        路徑都走這裡）。"""
         if await gitops.merge_in_progress(repo.path):
-            res.detail = (res.detail + "\n" if res.detail else "") + (
-                "⚠️ 離開時 repo 仍停在合併狀態（merge --abort 沒收掉），"
-                "請人工處理。")
+            await gitops.merge_abort(repo.path)
+            if await gitops.merge_in_progress(repo.path):
+                res.detail = (res.detail + "\n" if res.detail else "") + (
+                    "⚠️ 離開時 repo 仍停在合併狀態（merge --abort 沒收掉），"
+                    "請人工處理。")
+        if await gitops.cherry_pick_in_progress(repo.path):
+            await gitops.cherry_pick_abort(repo.path)
+            if await gitops.cherry_pick_in_progress(repo.path):
+                res.detail = (res.detail + "\n" if res.detail else "") + (
+                    "⚠️ 離開時 repo 仍停在 cherry-pick 狀態（cherry-pick "
+                    "--abort 沒收掉），請人工處理。")
 
     async def _heal_diverged_source(self, repo: ProjectConfig,
                                     project: WorkspaceConfig, run: dict,
@@ -2401,9 +2933,12 @@ class RunExecutor:
                                   project: WorkspaceConfig, run: dict,
                                   cancel: asyncio.Event, *, theirs: str,
                                   message: str, squash: bool, purpose: str,
-                                  pre: str,
-                                  conflicts: list[str]) -> tuple[bool, str]:
+                                  pre: str, conflicts: list[str],
+                                  pick: bool = False) -> tuple[bool, str]:
         """起解衝突 agent（cwd 是該 repo）。回 ``(正常收工, 沒收工的原因)``。
+
+        ``pick``：撞的是 cherry-pick（``theirs`` 是那一顆的 sha）。用另一份
+        prompt 與系統提示，agent 只解檔與 `git add`，`--continue` 是執行器的事。
 
         同一份工具白名單、wall clock、預算與
         `_child_env`（簽章環境）。取消與逾時都由 `_spawn` 殺進程，這裡只把
@@ -2429,14 +2964,23 @@ class RunExecutor:
             "theirs": theirs, "pre_head": pre, "message": message,
             "conflicts": "\n".join(f"- `{name}`" for name in conflicts),
         }
+        if pick:
+            subject = await gitops.git(repo.path, "log", "-1", "--format=%s",
+                                       theirs)
+            fields["mode"] = "cherry-pick"
+            fields["pick_subject"] = subject.out if subject.ok else ""
+            fields["branch"] = "分離 HEAD（暫時的 cherry-pick，不要切換分支）"
         try:
-            prompt = prompts.build(RELEASE_CONFLICT_KIND, fields, "",
-                                   self.prompt_dir)
+            prompt = prompts.build(
+                RELEASE_PICK_CONFLICT_TEMPLATE if pick
+                else RELEASE_CONFLICT_KIND, fields, "", self.prompt_dir)
         except FileNotFoundError as exc:
             log.error("run %s 的解衝突模板讀不到：%s", run_id, exc)
             return False, f"模板讀不到（{exc}）"
-        argv = self._argv(prompt, RELEASE_CONFLICT_CONTRACT, project, run_dir,
-                          "", RELEASE_CONFLICT_KIND)
+        argv = self._argv(
+            prompt,
+            RELEASE_PICK_CONFLICT_CONTRACT if pick else RELEASE_CONFLICT_CONTRACT,
+            project, run_dir, "", RELEASE_CONFLICT_KIND)
         watcher = StreamWatcher(
             project.context_soft_limit_tokens,
             rate_limit_threshold=self.cfg.rate_limit_retry_threshold,
@@ -2515,8 +3059,14 @@ class RunExecutor:
     async def _release_tag(self, repo: ProjectConfig,
                            project: WorkspaceConfig, res: RepoReleaseResult,
                            tag: str, values: dict, objective: str,
-                           cred: list[str], landed: str) -> bool:
+                           cred: list[str], landed: str,
+                           allow_older: bool = False) -> bool:
         """打 tag 並推 tag。成功回 ``True``，失敗把原因寫進 ``res`` 回 False。
+
+        ``allow_older``（只有挑選模式給）：同一個週期會上版好幾次、tag 名不變，
+        第二次起 tag 已經存在而且指在**較早**的一顆（HEAD 的祖先）——這是正常
+        的，不重打、不移動（那會變成改寫 tag），只補推既有的那個並在 actions
+        註明。指到的不是 HEAD 的祖先（來歷不明）照舊算撞名。
 
         ``landed`` 是「git 這邊已經做完什麼」的一句話：tag 的失敗要**如實**
         寫出穩定分支被動過了沒，只報「失敗」的話，看報告的人會以為什麼都
@@ -2527,10 +3077,17 @@ class RunExecutor:
             # 不重打、只補推（對 origin 已有的同一顆是 no-op）。指到別處才
             # 是真的撞名
             head = await gitops.rev_parse(repo.path, "HEAD")
-            if not head or await gitops.rev_parse(repo.path, tag) != head:
-                res.reason = "release_tag_exists"
-                res.detail = f"{landed}，但 tag {tag} 早就存在，沒有重打。"
-                return False
+            at = await gitops.rev_parse(repo.path, tag)
+            if not head or at != head:
+                if not (allow_older and head and at
+                        and await gitops.is_ancestor(repo.path, at, head)):
+                    res.reason = "release_tag_exists"
+                    res.detail = f"{landed}，但 tag {tag} 早就存在，沒有重打。"
+                    return False
+                res.tag_reused = True
+                res.actions.append(
+                    f"沿用既有 tag {tag}，未指向本次結果（它指在較早的 "
+                    f"{at[:8]}，是本次結果的祖先；挑選模式不移動也不重打）")
         else:
             tag_message = render_template(
                 project.release.tag_message, values) or objective

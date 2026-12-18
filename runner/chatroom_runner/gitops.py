@@ -267,7 +267,7 @@ async def _commit_files(repo: Path, sha: str, is_merge: bool) -> list[str] | Non
 
 
 async def commits_between(repo: Path, base: str, head: str) -> dict | None:
-    """``git rev-list --reverse base..head`` 的每一顆（由舊到新）。
+    """``git log --topo-order base..head`` 的每一顆（由舊到新，父先於子）。
 
     回 ``{"commits": [...], "commits_truncated": bool, "range_rewritten":
     bool}``；git 任何一步失敗回 ``None``（與「沒有 commit」分得開）。每顆
@@ -275,7 +275,11 @@ async def commits_between(repo: Path, base: str, head: str) -> dict | None:
     照列並標 ``is_merge``。``base`` 不是 ``head`` 的祖先（歷史被改寫）時仍
     用 ``base..head`` 取到的集合，標 ``range_rewritten``。
     """
+    # --topo-order：預設的時間序在有 merge 的歷史上會因 commit 時間而互相
+    # 穿插，回報給 Hub 的 `seq` 因此不穩定；拓樸序保證父先於子，且同一份
+    # 歷史每次取到的順序一樣
     res = await git(repo, "log", f"-n{COMMIT_LIMIT + 1}", "--no-color",
+                    "--topo-order",
                     f"--format=%H{_FIELD_SEP}%P{_FIELD_SEP}%B{_COMMIT_SEP}",
                     f"{base}..{head}")
     if not res.ok:
@@ -551,6 +555,221 @@ async def backup_ref(repo: Path, branch: str, sha: str) -> str:
 async def merge_in_progress(repo: Path) -> bool:
     res = await git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD")
     return res.ok and bool(res.out)
+
+
+# ---------- 挑選上版（cherry-pick）用的薄包裝 ----------
+#
+# 一樣不做判斷：哪一顆要撿、空的怎麼算、衝突誰解，由 `run` 決定。
+
+# `cherry-pick -x` 附加在訊息**最後一行**的出處。只認最後一行：訊息裡其他地方
+# （包括被撿的原始 commit 自己的訊息）出現同樣格式的字串不算
+_PROV_LINE_RE = re.compile(
+    r"^\(cherry picked from commit ([0-9a-f]{40}|[0-9a-f]{64})\)$")
+
+
+async def cherry_pick_in_progress(repo: Path) -> bool:
+    res = await git(repo, "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD")
+    return res.ok and bool(res.out)
+
+
+async def cherry_pick(repo: Path, sha: str,
+                      extra: list[str] | None = None) -> GitResult:
+    """``cherry-pick -x``：訊息結尾留下 ``(cherry picked from commit <sha>)``。
+
+    ``sha`` 由呼叫端先驗成完整的十六進位（不會被當成參數）。簽章參數
+    ``extra`` 與 merge／commit 同一套。
+    """
+    return await git(repo, *(extra or []), "-c", "core.editor=true",
+                     "cherry-pick", "-x", sha)
+
+
+async def cherry_pick_continue(repo: Path,
+                               extra: list[str] | None = None) -> GitResult:
+    """解完衝突之後完成這一顆（不開編輯器）。"""
+    return await git(repo, *(extra or []), "-c", "core.editor=true",
+                     "cherry-pick", "--continue")
+
+
+async def cherry_pick_skip(repo: Path,
+                           extra: list[str] | None = None) -> GitResult:
+    """放掉停在空結果的這一顆（``--skip``，git 2.23 起就有）。"""
+    return await git(repo, *(extra or []), "cherry-pick", "--skip")
+
+
+async def cherry_pick_abort(repo: Path) -> GitResult:
+    """沒有在 cherry-pick 中時 git 會失敗，呼叫端不必在意。"""
+    return await git(repo, "cherry-pick", "--abort")
+
+
+def provenance(message: str) -> str:
+    """訊息最後一行若是 ``(cherry picked from commit <sha>)`` 回那個 sha，
+    否則空字串。"""
+    lines = [ln.strip() for ln in (message or "").strip().splitlines()]
+    if not lines:
+        return ""
+    m = _PROV_LINE_RE.match(lines[-1])
+    return m.group(1).lower() if m else ""
+
+
+def foreign_in_range(commits: list[tuple[str, list[str], str]],
+                     want: set[str]) -> list[str]:
+    """``(sha, parents, message)`` 清單裡**不是**「這次清單某顆的 cherry-pick」
+    的那幾顆（回短 sha）：merge commit、或最後一行出處不在 ``want`` 裡。"""
+    return [sha[:8] for sha, parents, message in commits
+            if len(parents) > 1 or provenance(message) not in want]
+
+
+async def range_commits(repo: Path, base: str, head: str
+                        ) -> list[tuple[str, list[str], str]] | None:
+    """``base..head`` 的 ``(sha, parents, message)``。git 失敗回 ``None``。"""
+    res = await git(repo, "log", "--no-color",
+                    "--format=%H%x1f%P%x1f%B%x00", f"{base}..{head}",
+                    timeout=120.0)
+    if not res.ok:
+        return None
+    out: list[tuple[str, list[str], str]] = []
+    for rec in res.out.split("\x00"):
+        rec = rec.strip("\n")
+        if not rec.strip():
+            continue
+        parts = rec.split("\x1f", 2)
+        if len(parts) != 3:
+            return None
+        out.append((parts[0].strip(), parts[1].split(), parts[2]))
+    return out
+
+
+async def pickers_of(repo: Path, ref: str, sha: str) -> list[str] | None:
+    """``ref`` 的整段歷史裡，最後一行出處指到 ``sha`` 的 commit。不受
+    merge-base 影響（穩定分支曾經 merge 回來源也掃得到）。git 失敗回 ``None``。
+    ``sha`` 由呼叫端驗成完整十六進位。"""
+    res = await git(repo, "log", "--no-color", "-F",
+                    f"--grep=(cherry picked from commit {sha})",
+                    "--format=%H%x1f%B%x00", ref, timeout=120.0)
+    if not res.ok:
+        return None
+    found: list[str] = []
+    for rec in res.out.split("\x00"):
+        rec = rec.strip("\n")
+        if "\x1f" not in rec:
+            continue
+        head, message = rec.split("\x1f", 1)
+        if provenance(message) == sha:
+            found.append(head.strip())
+    return found
+
+
+async def patch_id(repo: Path, sha: str) -> str:
+    """``git patch-id --stable`` 對這顆 commit 的 diff。算不出來回空字串。"""
+    diff = await git(repo, "diff-tree", "-p", "--root", "--no-color",
+                     "--no-ext-diff", sha)
+    if not diff.ok or not diff.out:
+        return ""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "patch-id", "--stable", cwd=str(repo),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, **no_window_kwargs())
+        out, _err = await asyncio.wait_for(
+            proc.communicate(diff.out.encode("utf-8") + b"\n"), timeout=60.0)
+    except (OSError, asyncio.TimeoutError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    parts = out.decode("utf-8", "replace").split()
+    return parts[0] if parts else ""
+
+
+async def unstaged_entries(repo: Path) -> list[str]:
+    """有未暫存修改、未追蹤或未解衝突的路徑（含它們的狀態碼）。
+
+    用 ``--porcelain=v2``：v1 的第一行可能以空白開頭（`` M a.txt``），而
+    `git()` 會把整段輸出 ``strip()``，第一個檔的 XY 就被吃掉一格。v2 的行都以
+    ``1``／``2``／``u``／``?`` 開頭，不受影響。
+    """
+    res = await git(repo, "status", "--porcelain=v2", "--untracked-files=all")
+    found: list[str] = []
+    for line in res.out.splitlines():
+        if line.startswith("? "):
+            found.append(f"?? {line[2:]}")
+        elif line.startswith("u "):
+            found.append(f"UU {line.split(' ', 10)[-1]}")
+        elif line.startswith(("1 ", "2 ")):
+            fields = line.split(" ", 8 if line[0] == "1" else 9)
+            if fields[1][1] != ".":
+                found.append(f"{fields[1].replace('.', ' ')} {fields[-1]}")
+    return found
+
+
+async def remote_tag_target(repo: Path, tag: str,
+                            extra: list[str] | None = None) -> str | None:
+    """origin 上這個 tag 最終指到的 commit（annotated 取剝掉之後的那顆）。
+    沒有或查不到回 ``None``。"""
+    res = await git(repo, *(extra or []), "ls-remote", "origin",
+                    f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    if not res.ok:
+        return None
+    plain = peeled = ""
+    for line in res.out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        if parts[1].endswith("^{}"):
+            peeled = parts[0]
+        else:
+            plain = parts[0]
+    return peeled or plain or None
+
+
+async def pick_is_noop(repo: Path, target: str, sha: str) -> bool:
+    """把 ``sha`` 這顆 cherry-pick 到 ``target`` 會不會什麼都不改（內容已在）。
+
+    用 ``merge-tree --write-tree --merge-base=<sha 的 parent>``（git 2.40+，
+    不碰工作樹與索引）；沒有 parent 的根 commit 以空樹為基底。衝突、git 太舊
+    或任何失敗都回 False——驗證用的，答不出來就當作還沒上去。
+    """
+    parents = await commit_parents(repo, sha)
+    if len(parents) > 1:
+        return False
+    base = parents[0] if parents else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    res = await git(repo, "merge-tree", "--write-tree",
+                    f"--merge-base={base}", target, sha)
+    if not res.ok:
+        return False
+    tree = res.out.splitlines()[0].strip() if res.out else ""
+    cur = await git(repo, "rev-parse", f"{target}^{{tree}}")
+    return bool(tree) and cur.ok and tree == cur.out.strip()
+
+
+async def index_matches_head(repo: Path) -> bool:
+    """索引與工作樹都和 HEAD 一樣（空的 cherry-pick 就是這個狀態）。"""
+    cached = await git(repo, "diff", "--cached", "--quiet")
+    work = await git(repo, "diff", "--quiet")
+    return cached.code == 0 and work.code == 0
+
+
+async def introduced_staged_conflict_markers(repo: Path, bases: list[str]
+                                             ) -> list[str]:
+    """索引裡**新帶進來**的衝突標記，回 ``路徑``。
+
+    與 `introduced_conflict_markers` 同一個判準（相對每一個來源都是新增才
+    算），差別只在比的是索引而不是 HEAD：cherry-pick 在 Runner 下
+    ``--continue`` 之前還沒有 commit。
+    """
+    common: set[tuple[str, str]] | None = None
+    for base in bases:
+        res = await git(repo, "diff", "--cached", "-U0", "--no-color",
+                        "--no-ext-diff", base)
+        found: set[tuple[str, str]] = set()
+        path = ""
+        for line in res.out.splitlines():
+            if line.startswith("+++ "):
+                path = line[4:].removeprefix("b/")
+            elif line.startswith("+") and not line.startswith("+++"):
+                if _MARKER_RE.match(line[1:]):
+                    found.add((path, line[1:]))
+        common = found if common is None else common & found
+    return sorted({path for path, _ in (common or set())})
 
 
 async def restore_head(repo: Path, before: str) -> bool:

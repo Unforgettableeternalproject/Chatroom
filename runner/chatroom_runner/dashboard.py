@@ -16,6 +16,10 @@ from pathlib import Path
 from . import gitops
 from .config import RunnerConfig, branch_allowed
 
+# 執行器宣告的能力（heartbeat dashboard 頂層的 `capabilities`）。
+# release_pick：看得懂 spec.mode == "pick"，逐顆 cherry-pick 而不是整支合併
+CAPABILITIES = ("release_pick",)
+
 
 @dataclass
 class RunView:
@@ -109,6 +113,9 @@ async def build(cfg: RunnerConfig, usage_window: dict, status: str,
                 project.path, project.push_branches, project.stable_branch)
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        # 這個執行器會的上板能力。Hub 靠它分辨「收到挑選上版的 spec 會不會
+        # 當成整條合併推上去」的舊執行器
+        "capabilities": list(CAPABILITIES),
         "repos": repos,
         # 工作區層級的設定（目前只有上板）。**`repos` 的形狀不動**：那是
         # 既有的契約，多一格工作區設定掛在這裡，Hub 照樣原樣存

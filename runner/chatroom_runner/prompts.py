@@ -234,13 +234,47 @@ def release_fix_repos_block(items: list[dict]) -> str:
         if resume:
             lines.append(f"    - 上次沒推上去的結果 `{resume}`（若該 commit "
                          "還在可以參考，不要直接當基礎）")
+        picks = [str(c) for c in (item.get("commits") or [])]
+        if picks:
+            lines.append("    - 這次挑選的 commit（原始 sha，"
+                         f"{len(picks)} 顆）：" + "、".join(
+                             f"`{c[:8]}`" for c in picks))
         message = (item.get("merge_message") or "").strip()
-        if message:
+        if message and not picks:
             lines.append(f"    - 合併訊息：`{message}`")
         tag_message = (item.get("tag_message") or "").strip()
         if tag_message:
             lines.append(f"    - tag 訊息：`{tag_message}`")
     return "\n".join(lines)
+
+
+def pick_mode_block(spec: dict, items: list[dict]) -> str:
+    """release_fix 在「挑選上版」時多出的一段：整支合併那套做法不適用，
+    以及報告要多寫的東西。"""
+    stages = [s for s in (spec.get("stages") or []) if isinstance(s, dict)]
+    stage_text = ("、".join(f"「{s.get('title') or s.get('checklist_id') or '?'}」"
+                           for s in stages) or "（spec 沒有帶階段）")
+    return "\n".join([
+        "## 這是「挑選上版」（不是整支合併）",
+        "",
+        "這次上板只把勾選的 commit 一顆顆 `cherry-pick -x` 到穩定分支；來源"
+        "分支上沒勾選的 commit **本來就不會**進穩定分支。所以下面「你要做的」"
+        "裡**第 2～4 步全部不適用**：",
+        "",
+        "- **不要**把來源分支 merge 進來、不要自己 cherry-pick、不要 push 穩定"
+        "分支（守衛也會擋）——那會把沒勾選的 commit 一起推上線。",
+        "- 確認現況只看：每個 repo 挑選的 commit 是否已在 `origin/<穩定分支>`"
+        "（commit 訊息有 `(cherry picked from commit <原始 sha>)` 就是已撿；"
+        "或它本來就是穩定分支的祖先）、tag 在不在 origin。以上面執行器的結果"
+        "文字為準，不要編。",
+        "- 失敗的 repo **不在這裡修復**：把失敗原因、卡在哪一顆寫進報告。"
+        "tag 只在上面有列、而且還沒推上去時才補打、補推。",
+        "",
+        f"這次上版的階段：{stage_text}",
+        "",
+        "報告（第 6 步）除了原本的項目，還要寫：上了哪些階段（上一行）、每個 "
+        "repo 撿了幾顆、哪些因為已經存在而跳過。",
+    ])
 
 
 def load_template(kind: str, prompt_dir: Path | None = None) -> str:
@@ -288,6 +322,7 @@ def build(kind: str, fields: dict[str, str], brief: str,
     merged["brief_block"] = frame_brief(brief)
     merged.setdefault("livetest_block", "")
     merged.setdefault("jira_comment_block", "")
+    merged.setdefault("pick_mode_block", "")
     _fill_repo_defaults(merged)
     return render(load_template(kind, prompt_dir), merged)
 

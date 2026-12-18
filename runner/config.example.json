@@ -47,7 +47,7 @@
       "context_window_tokens": 1000000,
       "context_soft_limit_ratio": 0.7,
       "default_project": "JSAI-Web",
-      "_release說明": "上板（把週期成果併進穩定分支）怎麼合、commit 與 tag 的訊息長什麼樣。merge_method 只吃 merge（--no-ff）／squash／ff_only，不認得的值會退回 merge。訊息模板的佔位符：{source} {stable} {objective} {date}（MM/DD）{tag} {repo}，不認得的佔位符會變成空字串。tag_message 留空時用週期標題。",
+      "_release說明": "上板（把週期成果併進穩定分支）怎麼合、commit 與 tag 的訊息長什麼樣。merge_method 只吃 merge（--no-ff）／squash／ff_only，不認得的值會退回 merge。訊息模板的佔位符：{source} {stable} {objective} {date}（MM/DD）{tag} {repo}，不認得的佔位符會變成空字串。tag_message 留空時用週期標題。挑選上版（mode=pick，逐顆 cherry-pick）不適用 merge_method 與 merge_message，只有 tag_message 照舊。",
       "release": {
         "merge_method": "merge",
         "merge_message": "release: 併入 {source}（週期：{objective}）. {date}",

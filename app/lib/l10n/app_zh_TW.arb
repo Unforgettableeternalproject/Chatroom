@@ -9904,5 +9904,179 @@
   "boardFilesErrorRoomMismatch": "這份檔不屬於這塊板",
   "@boardFilesErrorRoomMismatch": {
     "description": "Hub 回 400 stage_file_room_mismatch"
+  },
+  "boardReleaseStagesTitle": "要上板的階段",
+  "@boardReleaseStagesTitle": {
+    "description": "挑選上板：階段清單的標題"
+  },
+  "boardReleaseStateReleased": "已上板",
+  "@boardReleaseStateReleased": {
+    "description": "階段／commit 的上板狀態：已上板"
+  },
+  "boardReleaseStatePartial": "部分上板",
+  "@boardReleaseStatePartial": {
+    "description": "階段的上板狀態：部分上板"
+  },
+  "boardReleaseStatePending": "待上板",
+  "@boardReleaseStatePending": {
+    "description": "階段的上板狀態：待上板"
+  },
+  "boardReleaseStateSkipped": "不上板",
+  "@boardReleaseStateSkipped": {
+    "description": "階段的上板狀態：人類標成不上板"
+  },
+  "boardReleaseSkipReasonLine": "不上板：{reason}",
+  "@boardReleaseSkipReasonLine": {
+    "description": "不上板階段的理由",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "boardReleaseDependsOn": "可能依賴「{title}」",
+  "@boardReleaseDependsOn": {
+    "description": "階段依賴提示：被勾的階段可能依賴另一個沒勾的階段",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "boardReleaseAlsoPick": "一併勾選",
+  "@boardReleaseAlsoPick": {
+    "description": "依賴提示旁的一鍵補勾"
+  },
+  "boardReleaseMergeNotCarried": "merge，不會帶上",
+  "@boardReleaseMergeNotCarried": {
+    "description": "commit 列：merge commit 不會被帶上去"
+  },
+  "boardReleaseWarnUntracked": "{count} 筆派工沒有 commit 紀錄，不會帶上",
+  "@boardReleaseWarnUntracked": {
+    "description": "沒有 commit 紀錄的派工數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseWarnMerges": "{count} 個 merge commit 不會帶上",
+  "@boardReleaseWarnMerges": {
+    "description": "merge commit 數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseSourceRequired": "來源分支不能空白",
+  "@boardReleaseSourceRequired": {
+    "description": "挑選上板：勾選階段涉及的 repo 沒填來源分支"
+  },
+  "boardReleaseNoStage": "至少要選一個階段",
+  "@boardReleaseNoStage": {
+    "description": "409/422 release_stages_required"
+  },
+  "boardReleaseStageDefer": "移到其他週期",
+  "@boardReleaseStageDefer": {
+    "description": "已上板週期的階段出口：延到別的週期"
+  },
+  "boardReleaseStageSkip": "標成不上板",
+  "@boardReleaseStageSkip": {
+    "description": "已上板週期的階段出口：標成不上板"
+  },
+  "boardReleaseStageUnskip": "取消不上板",
+  "@boardReleaseStageUnskip": {
+    "description": "取消不上板標記"
+  },
+  "boardReleaseNoDeferTarget": "沒有其他進行中的週期",
+  "@boardReleaseNoDeferTarget": {
+    "description": "移到其他週期按鈕停用時的說明"
+  },
+  "boardReleaseSkipReasonLabel": "理由（必填）",
+  "@boardReleaseSkipReasonLabel": {
+    "description": "標成不上板對話框的理由欄"
+  },
+  "boardCompleteStagesPending": "還有 {count} 個階段待上板",
+  "@boardCompleteStagesPending": {
+    "description": "已上板週期仍有階段待處理時，結束週期的說明；也是 409 release_stages_pending 的轉述",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardObjectiveFrozenLocked": "週期已上板，無法打回",
+  "@boardObjectiveFrozenLocked": {
+    "description": "已上過板的週期打不回"
+  },
+  "boardErrorObjectiveReleaseLocked": "週期已上板，不能再改動",
+  "@boardErrorObjectiveReleaseLocked": {
+    "description": "409 objective_release_locked"
+  },
+  "boardErrorReleaseNotLocked": "週期還沒上過板",
+  "@boardErrorReleaseNotLocked": {
+    "description": "409 release_not_locked"
+  },
+  "boardErrorReleaseNotPickMode": "這個階段沒有 commit 紀錄",
+  "@boardErrorReleaseNotPickMode": {
+    "description": "409 release_not_pick_mode"
+  },
+  "boardErrorReleaseStageNotPending": "階段已經不是待上板",
+  "@boardErrorReleaseStageNotPending": {
+    "description": "409 release_stage_not_pending"
+  },
+  "boardErrorReleaseStageNotSkipped": "階段沒有不上板的標記",
+  "@boardErrorReleaseStageNotSkipped": {
+    "description": "409 release_stage_not_skipped"
+  },
+  "boardErrorReleaseDeferTarget": "只能移到進行中的週期",
+  "@boardErrorReleaseDeferTarget": {
+    "description": "409 release_defer_target_not_active"
+  },
+  "boardErrorReleaseStageNotInObjective": "階段不屬於這個週期",
+  "@boardErrorReleaseStageNotInObjective": {
+    "description": "409 release_stage_not_in_objective"
+  },
+  "boardErrorReleaseStageNotSelectable": "有階段已經沒有東西可上",
+  "@boardErrorReleaseStageNotSelectable": {
+    "description": "409 release_stage_not_selectable"
+  },
+  "boardErrorReleaseRepoMissing": "勾選的階段還有 repo 沒帶到，重開對話框",
+  "@boardErrorReleaseRepoMissing": {
+    "description": "409 release_repo_missing"
+  },
+  "boardErrorReleaseNothingToPick": "沒有東西可以上板",
+  "@boardErrorReleaseNothingToPick": {
+    "description": "409 release_nothing_to_pick"
+  },
+  "boardErrorReleaseStagesNotApplicable": "這個週期不能指定階段",
+  "@boardErrorReleaseStagesNotApplicable": {
+    "description": "422 release_stages_not_applicable"
+  },
+  "boardReleaseRunnerUnsupported": "執行器需要更新才能上板",
+  "@boardReleaseRunnerUnsupported": {
+    "description": "挑選上板：執行器太舊（pick_supported 為 false／409 release_runner_unsupported）"
+  },
+  "boardReleaseStateSkippedReleased": "不上板（已上 {count} 顆）",
+  "@boardReleaseStateSkippedReleased": {
+    "description": "不上板的階段已有 commit 上過板",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseStatePartialCount": "部分上板（{released}/{required}）",
+  "@boardReleaseStatePartialCount": {
+    "description": "階段部分上板：已上／必要顆數",
+    "placeholders": {
+      "released": {
+        "type": "int"
+      },
+      "required": {
+        "type": "int"
+      }
+    }
   }
 }

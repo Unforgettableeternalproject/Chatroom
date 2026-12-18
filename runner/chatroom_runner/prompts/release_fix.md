@@ -13,6 +13,8 @@
 建的分離 HEAD worktree，不需要也不要切換分支。契約其餘規則（進房失敗就什麼都
 不做、不繞過 hooks 與簽章、被擋下不要找替代指令）照舊。
 
+{{pick_mode_block}}
+
 ## 執行器的上板結果
 
 - run：`{{release_run_id}}`，狀態 `{{release_status}}`，reason `{{release_reason}}`
@@ -63,7 +65,12 @@
    - 把週期打回：`chatroom_board_update(kind="objective", item_id="{{ref}}",
      status="reopen")`（`verified` → `active`，比照人類送審後打回；這個例外只
      對你這一批的週期有效）。
-   - 在該週期下新增**一個階段**記錄阻擋項：
+   - **打回被拒時**（Hub 回 409 `objective_release_locked`：週期已經上過版，
+     不能再打回）：**不要重試、不要換別的方式去改週期狀態、也不要建下面的
+     阻擋階段**（它是跟著打回走的）。直接做第 6 步：在報告裡寫清楚「打回被拒
+     （objective_release_locked）」、卡在哪個 repo、錯誤原文、需要人類決定
+     什麼，並用 `mentions` mention 人類，然後收工。
+   - 打回成功才做：在該週期下新增**一個階段**記錄阻擋項：
      `chatroom_board_add(kind="checklist", parent_id="{{ref}}",
      title="上板阻擋：{{objective_title}}", description=...)`，描述寫清楚卡在
      哪個 repo、做了什麼嘗試、錯誤訊息原文、需要人類決定什麼。**不要另開
@@ -79,7 +86,7 @@
    - 本週期完成了什麼
    - 未完成或被排除的
    - tag（沒有就寫「無」）
-   - 有打回週期時：說明打回與阻擋階段的標題
+   - 有打回週期時：說明打回與阻擋階段的標題；打回被拒時：說明被拒與原因
 
    查不到的就寫「查不到」，不要編。發完 `chatroom_leave`。
 
@@ -95,6 +102,6 @@
 
 執行器會在你收工後**機械驗證**：來源分支已在 origin 的穩定分支、tag 已在
 origin。驗證不過這筆 run 就是失敗（打回週期時也是——週期會留在 `active`，
-上板狀態標成被打回）——所以不要只在報告裡寫「已推送」，要真的推上去。
+上板狀態標成被打回；打回被拒時週期維持原狀，同樣是失敗）——所以不要只在報告裡寫「已推送」，要真的推上去。
 
 {{brief_block}}

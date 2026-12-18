@@ -566,6 +566,33 @@ class BoardActions {
     return _api.releaseCandidates(id, participantId: pid, sessionKey: _sk);
   }
 
+  /// 挑選上板的出口：標成不上板／取消標記／延到別的週期。閘都在 Hub。
+  Future<void> skipReleaseStage(String checklistId,
+      {required String reason}) async {
+    final pid = await _pid();
+    if (pid == null && _sk == null) return;
+    await _api.skipReleaseStage(checklistId,
+        participantId: pid, sessionKey: _sk, reason: reason);
+    _reload();
+  }
+
+  Future<void> unskipReleaseStage(String checklistId) async {
+    final pid = await _pid();
+    if (pid == null && _sk == null) return;
+    await _api.unskipReleaseStage(checklistId,
+        participantId: pid, sessionKey: _sk);
+    _reload();
+  }
+
+  Future<void> deferReleaseStage(String checklistId,
+      {required String objectiveId}) async {
+    final pid = await _pid();
+    if (pid == null && _sk == null) return;
+    await _api.deferReleaseStage(checklistId,
+        participantId: pid, sessionKey: _sk, objectiveId: objectiveId);
+    _reload();
+  }
+
   Future<void> completeObjective(String id) async => _objective(
       id, (api, pid) => api.completeObjective(id, participantId: pid, sessionKey: _sk));
 

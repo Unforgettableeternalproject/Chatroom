@@ -955,6 +955,14 @@ def _check_git(tokens: list[str], ctx: GuardContext) -> Decision:
     if decision is not None:
         return decision
     if ctx.release_push:
+        if ctx.release_push.get("pick") and sub in (
+                "merge", "commit", "checkout", "switch"):
+            # 挑選上版的 release_fix 只報告：merge／commit／換分支都可能把
+            # 沒勾選的內容帶進 worktree，再靠 tag 推出去
+            return _deny(
+                "git_pick_mode",
+                f"挑選上版的 release_fix 不能 git {sub}：這次只上勾選的 "
+                "commit，來源分支不能併進來。把狀況寫進報告就好。")
         if sub == "push":
             return _check_release_push(rest, ctx)
         if sub == "tag":

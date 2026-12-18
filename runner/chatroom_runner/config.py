@@ -232,7 +232,12 @@ def render_template(template: str, values: dict) -> str:
 
 @dataclass(frozen=True)
 class ReleaseConfig:
-    """一個工作區的上板設定（config.json 的 ``release``）。"""
+    """一個工作區的上板設定（config.json 的 ``release``）。
+
+    ``merge_method`` 與 ``merge_message`` 只用在整支合併；挑選上版
+    （spec ``mode == "pick"``，逐顆 ``cherry-pick -x``）不適用，只有
+    ``tag_message`` 照舊。
+    """
 
     merge_method: str = DEFAULT_MERGE_METHOD
     merge_message: str = DEFAULT_MERGE_MESSAGE
