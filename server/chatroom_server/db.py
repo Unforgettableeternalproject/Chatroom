@@ -940,6 +940,34 @@ CREATE TABLE IF NOT EXISTS agent_run_event (
 CREATE INDEX IF NOT EXISTS idx_agent_run_event_run
     ON agent_run_event(run_id, created_at);
 
+-- 每顆 commit 的追蹤（1.3.1 規格 5a）：執行器終局回報帶上來的 commit 清單，
+-- 歸到卡（task_id）與階段（checklist_id）。**這是 run 的附帶資料，不是板的
+-- 變動**：不發通知、不寫 board_event、不推進 board_seq。
+-- 主鍵 (repo, sha)：同一顆 sha 被兩筆 run 回報時先到的贏（INSERT OR IGNORE）。
+-- repo 與 `agent_run.git_repos_json` 用同一種 repo 名。
+-- released_run_id 這一版不寫入，留給之後的挑選上版
+-- ⚠️ 只加表、沒有資料遷移，所以不升 DATA_VERSION：舊庫開啟時 IF NOT EXISTS 就建好
+CREATE TABLE IF NOT EXISTS agent_run_commit (
+    run_id          TEXT NOT NULL,
+    repo            TEXT NOT NULL,
+    sha             TEXT NOT NULL,
+    seq             INTEGER NOT NULL DEFAULT 0,  -- 該 run 該 repo 內的順序（舊到新）
+    subject         TEXT NOT NULL DEFAULT '',
+    files_json      TEXT NOT NULL DEFAULT '[]',
+    files_truncated INTEGER NOT NULL DEFAULT 0,
+    is_merge        INTEGER NOT NULL DEFAULT 0,
+    board_id        TEXT NOT NULL DEFAULT '',
+    checklist_id    TEXT NOT NULL DEFAULT '',
+    task_id         TEXT NOT NULL DEFAULT '',
+    released_run_id TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    PRIMARY KEY (repo, sha)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_run_commit_checklist
+    ON agent_run_commit(checklist_id);
+CREATE INDEX IF NOT EXISTS idx_agent_run_commit_run
+    ON agent_run_commit(run_id);
+
 CREATE TABLE IF NOT EXISTS runner (
     id            TEXT PRIMARY KEY,
     host          TEXT NOT NULL,

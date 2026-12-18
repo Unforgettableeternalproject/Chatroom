@@ -136,6 +136,9 @@ class GuardContext:
     # 這一筆 investigate 可以留言的票號（Runner 領單後從卡標題與簡述抽出）。
     # 空＝不能留言：`comment create` 一律被擋
     jira_comment_keys: list[str] = field(default_factory=list)
+    # 只有 stage run 會帶：`git commit -m` 缺 `Chatroom-Card` trailer 時放行
+    # 但提醒一句（見 `commit_card_hint`）。False＝完全不提醒
+    stage_run: bool = False
     # hook 事件帶來的 cwd：官方文件定義為「呼叫當下」的工作目錄，會隨 Claude
     # 執行的 `cd` 移動。**只用來解析 `.claude/skills` 例外裡的相對路徑**；
     # 寫入範圍與 repo 判斷仍用固定的 `cwd`，事件 cwd 不能放寬它們。
@@ -164,6 +167,7 @@ class GuardContext:
             investigate=bool(raw.get("investigate", False)),
             jira_comment_keys=[str(k) for k in
                                raw.get("jira_comment_keys") or []],
+            stage_run=bool(raw.get("stage_run", False)),
         )
 
     def to_dict(self) -> dict:
@@ -178,7 +182,8 @@ class GuardContext:
                 "release_push": dict(self.release_push),
                 "skill_dirs": [str(p) for p in self.skill_dirs],
                 "investigate": bool(self.investigate),
-                "jira_comment_keys": list(self.jira_comment_keys)}
+                "jira_comment_keys": list(self.jira_comment_keys),
+                "stage_run": bool(self.stage_run)}
 
 
 @dataclass
@@ -985,6 +990,40 @@ def _check_git(tokens: list[str], ctx: GuardContext) -> Decision:
     if sub == "remote":
         return _check_git_remote(rest)
     return ALLOW
+
+
+CARD_TRAILER_HINT = (
+    "提醒：這是階段 run，commit 訊息結尾要加一行 "
+    "`Chatroom-Card: <卡片 id 前 8 碼>`（trailer，與前面空一行），"
+    "對應這顆 commit 屬於的那張卡；不屬於任何卡的 commit 不加。"
+    "這次的 commit 訊息沒看到這一行，下一顆請補上。")
+
+
+def commit_card_hint(command: str, ctx: GuardContext) -> str:
+    """stage run 的 ``git commit -m ...`` 沒帶 ``Chatroom-Card`` 時的提醒。
+
+    **只提醒、不擋**：``-F`` 檔與編輯器形式本來就檢查不了，擋了只會卡死
+    commit。非 stage run、沒有 ``-m``、訊息裡已有該行都回空字串。
+    """
+    if not ctx.stage_run or "chatroom-card" in (command or "").lower():
+        return ""
+    for seg in split_commands(command or ""):
+        tokens = tokenize(seg)
+        if _head_of(tokens) != "git":
+            continue
+        decision, sub, rest = _check_git_globals(tokens[1:])
+        if decision is not None or sub != "commit":
+            continue
+        for tok in rest:
+            if tok == "--":
+                break
+            low = tok.lower()
+            if (low.startswith("--message")
+                    or (tok.startswith("-") and not tok.startswith("--")
+                        and "m" in tok[1:].split("=", 1)[0]
+                        and "F" not in tok and "-C" not in tok)):
+                return CARD_TRAILER_HINT
+    return ""
 
 
 RELEASE_PUSH_FLAGS = {"-v", "--verbose", "-q", "--quiet", "--porcelain"}

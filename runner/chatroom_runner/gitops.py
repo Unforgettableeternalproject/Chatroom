@@ -223,6 +223,89 @@ async def snapshot(repo: Path) -> RepoSnapshot:
                         dirty=await status_porcelain(repo))
 
 
+# ---------- 每顆 commit 的追蹤（規格 5a）----------
+#
+# 一樣不做判斷：只把 `head_before..head_after` 的 commit 取成結構。要不要
+# 回報、取不到怎麼辦由 `run` 決定。
+
+COMMIT_LIMIT = 200          # 單一 repo 最多回報幾顆（超過取最新的）
+COMMIT_FILES_LIMIT = 200    # 單顆 commit 最多列幾個異動檔案
+COMMIT_SUBJECT_MAX = 200
+_COMMIT_SEP = "\x1e"
+_FIELD_SEP = "\x1f"
+# 訊息最後一段 trailer 區塊裡的 `Chatroom-Card: <卡片 id 前 8 碼起>`。
+# 鍵名大小寫不敏感；值只收小寫十六進位 8～32 碼，其他一律當沒有
+_CARD_KEY_RE = re.compile(r"^chatroom-card\s*:\s*(.*?)\s*$", re.IGNORECASE)
+_CARD_VALUE_RE = re.compile(r"^[0-9a-f]{8,32}$")
+
+
+def parse_card_trailer(message: str) -> str:
+    """commit 訊息**最後一段**裡的 ``Chatroom-Card`` 值；沒有或不合格回空字串。
+    多行時取最後一行。"""
+    paragraphs = [p for p in re.split(r"\n\s*\n", (message or "").strip())
+                  if p.strip()]
+    if not paragraphs:
+        return ""
+    last = ""
+    for line in paragraphs[-1].splitlines():
+        m = _CARD_KEY_RE.match(line.strip())
+        if m:
+            last = m.group(1)
+    return last if _CARD_VALUE_RE.match(last) else ""
+
+
+async def _commit_files(repo: Path, sha: str, is_merge: bool) -> list[str] | None:
+    if is_merge:
+        # merge commit 對第一個 parent 比（它帶進了哪些變更）
+        res = await git(repo, "diff", "--name-only", "-z", f"{sha}^1", sha)
+    else:
+        res = await git(repo, "diff-tree", "--root", "-r", "--name-only",
+                        "--no-commit-id", "-z", sha)
+    if not res.ok:
+        return None
+    return [p for p in res.out.split("\0") if p]
+
+
+async def commits_between(repo: Path, base: str, head: str) -> dict | None:
+    """``git rev-list --reverse base..head`` 的每一顆（由舊到新）。
+
+    回 ``{"commits": [...], "commits_truncated": bool, "range_rewritten":
+    bool}``；git 任何一步失敗回 ``None``（與「沒有 commit」分得開）。每顆
+    ``{sha, subject, files, files_truncated, is_merge, card}``。merge commit
+    照列並標 ``is_merge``。``base`` 不是 ``head`` 的祖先（歷史被改寫）時仍
+    用 ``base..head`` 取到的集合，標 ``range_rewritten``。
+    """
+    res = await git(repo, "log", f"-n{COMMIT_LIMIT + 1}", "--no-color",
+                    f"--format=%H{_FIELD_SEP}%P{_FIELD_SEP}%B{_COMMIT_SEP}",
+                    f"{base}..{head}")
+    if not res.ok:
+        return None
+    records = [r.strip("\n") for r in res.out.split(_COMMIT_SEP)
+               if r.strip()]
+    truncated = len(records) > COMMIT_LIMIT
+    records = records[:COMMIT_LIMIT]
+    commits: list[dict] = []
+    for rec in reversed(records):
+        parts = rec.split(_FIELD_SEP, 2)
+        if len(parts) != 3:
+            return None
+        sha, parents, message = parts[0].strip(), parts[1].split(), parts[2]
+        files = await _commit_files(repo, sha, len(parents) > 1)
+        if files is None:
+            return None
+        subject = (message.strip().splitlines() or [""])[0]
+        commits.append({
+            "sha": sha,
+            "subject": subject[:COMMIT_SUBJECT_MAX],
+            "files": files[:COMMIT_FILES_LIMIT],
+            "files_truncated": len(files) > COMMIT_FILES_LIMIT,
+            "is_merge": len(parents) > 1,
+            "card": parse_card_trailer(message),
+        })
+    return {"commits": commits, "commits_truncated": truncated,
+            "range_rewritten": not await is_ancestor(repo, base, head)}
+
+
 def diff_snapshots(before: RepoSnapshot, after: RepoSnapshot) -> dict:
     """兩張快照的差。**不自動 stash、不自動還原**——未 commit 的東西由 agent
     在收工摘要列出，執行器只負責讓它在紀錄裡講得出來。"""

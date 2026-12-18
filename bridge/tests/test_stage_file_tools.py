@@ -68,3 +68,14 @@ def test_both_ids_or_neither_is_refused(fake_hub):
 
     neither = srv.chatroom_stage_file_add(STAGE, "a1")
     assert neither["ok"] is False and "room_id" in neither["reason"]
+
+
+def test_stage_commits_hits_the_commits_path(fake_hub):
+    fake_hub.json("GET", f"/api/boards/{BOARD}/checklists/{STAGE}/commits",
+                  {"commits": [{"repo": "hub", "sha": "a" * 40}]})
+    out = srv.chatroom_stage_commits(STAGE, board_id=BOARD)
+    assert out["commits"][0]["repo"] == "hub"
+    assert out["resolved_board_id"] == BOARD
+    assert fake_hub.calls[-1].method == "GET"
+    assert fake_hub.calls[-1].url.path == (
+        f"/api/boards/{BOARD}/checklists/{STAGE}/commits")

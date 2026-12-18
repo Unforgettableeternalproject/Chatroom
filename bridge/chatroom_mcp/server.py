@@ -2441,6 +2441,29 @@ def chatroom_stage_files(checklist_id: str, board_id: str = "",
 
 @tool()
 @_guard
+def chatroom_stage_commits(checklist_id: str, board_id: str = "",
+                           room_id: str = "") -> dict:
+    """看一個**階段**（checklist）底下記錄到的 commit。
+
+    執行器每輪收工回報時，Hub 把 `head_before..head_after` 之間的每一顆
+    commit 記下來，歸到卡（``task_id``）或只歸到階段（``task_id`` 為空）。
+    只讀；``checklist_id`` 是卡的 ``checklist_id``。板用 ``board_id`` 或
+    ``room_id`` 指定，**只能給一個**。
+
+    每筆回 ``repo`` / ``sha`` / ``subject`` / ``is_merge`` / ``task_id`` /
+    ``run_id`` / ``released_run_id`` / ``files`` / ``files_truncated`` /
+    ``created_at``，依 repo、run、run 內順序排。
+    """
+    bid = _resolve_board_id(room_id, board_id)
+    out = _board_scoped_request(
+        "GET", f"/api/boards/{bid}/checklists/{checklist_id}/commits")
+    if isinstance(out, dict):
+        out["resolved_board_id"] = bid
+    return out
+
+
+@tool()
+@_guard
 def chatroom_stage_file_add(checklist_id: str, attachment_id: str,
                             note: str = "", board_id: str = "",
                             room_id: str = "") -> dict:

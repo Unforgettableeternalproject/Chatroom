@@ -2106,6 +2106,63 @@ async def test_final_report_carries_git_for_every_repo(
     assert stored["JSAI-API"]["head_after"] == api_after
 
 
+async def test_final_report_carries_commits_and_hub_stores_them(
+        hub_app, ops_room, runner_hub, work_repo, tmp_path, monkeypatch):
+    """每顆 commit 的追蹤（規格 5a）：收工回報逐 repo 帶 `commits`，Hub 寫進
+    `agent_run_commit`；`git_repos_json` 的形狀與內容不因此改變。"""
+    from chatroom_runner import run as run_mod
+
+    app, client = hub_app
+    room_id, headers = ops_room
+    monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", "success")
+    api = _extra_repo(tmp_path, "JSAI-API")
+    api_before = git(api, "rev-parse", "HEAD")
+    run = await _claimed_run(client, room_id, headers, runner_hub,
+                             kind="ticket", ref="task-commit-track")
+    cfg = _multi_config(tmp_path, work_repo, api)
+    real = run_mod.gitops.snapshot
+    seen: dict[str, int] = {}
+
+    async def snap(repo):
+        name = Path(repo).name
+        seen[name] = seen.get(name, 0) + 1
+        if name == "JSAI-API" and seen[name] == 2:
+            for i in (1, 2):
+                (Path(repo) / f"api{i}.txt").write_text("x", encoding="utf-8")
+                git(repo, "add", f"api{i}.txt")
+                git(repo, "commit", "-m", f"第 {i} 顆",
+                    "-m", "Chatroom-Card: a1b2c3d4")
+        return await real(repo)
+
+    monkeypatch.setattr(run_mod.gitops, "snapshot", snap)
+    outcome = await _executor(cfg, runner_hub).execute(run)
+
+    assert outcome.status == "done", outcome.result
+    by_name = {g["repo"]: g for g in outcome.git["repos"]}
+    assert "commits" not in by_name["JSAI-Web"]
+    api_entry = by_name["JSAI-API"]
+    assert [c["subject"] for c in api_entry["commits"]] == ["第 1 顆",
+                                                           "第 2 顆"]
+    assert api_entry["commits"][0]["card"] == "a1b2c3d4"
+    assert api_entry["commits_truncated"] is False
+    assert api_entry["range_rewritten"] is False
+    # 主 repo 那組單一欄位不受影響
+    assert "commits" not in outcome.git
+
+    rows = await (await app.state.db.execute(
+        "SELECT repo, subject, task_id, seq FROM agent_run_commit"
+        " WHERE run_id=? ORDER BY seq", (run["id"],))).fetchall()
+    assert [(r["repo"], r["subject"], r["task_id"], r["seq"])
+            for r in rows] == [("JSAI-API", "第 1 顆", "task-commit-track", 0),
+                               ("JSAI-API", "第 2 顆", "task-commit-track", 1)]
+    row = await (await app.state.db.execute(
+        "SELECT git_repos_json FROM agent_run WHERE id=?",
+        (run["id"],))).fetchone()
+    for g in json.loads(row["git_repos_json"]):
+        assert set(g) == {"repo", "branch", "head_before", "head_after"}
+    assert git(api, "rev-parse", "HEAD") != api_before
+
+
 async def test_a_second_repo_on_a_forbidden_branch_stops_the_run(
         hub_app, ops_room, runner_hub, work_repo, tmp_path, monkeypatch):
     """分支檢查要對每個 repo 做：第二個 repo 停在不允許的分支上時，

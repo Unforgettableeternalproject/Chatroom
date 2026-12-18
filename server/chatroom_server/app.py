@@ -19,6 +19,7 @@ import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -506,6 +507,20 @@ class RunnerHeartbeat(BaseModel):
     private_projects: list[str] | None = None
 
 
+# `RunGitRepo` 上只給 commit 追蹤用的欄位：不寫進 `git_repos_json`，讓那份
+# 既有欄位的內容與形狀跟新增這幾欄之前一模一樣
+_RUN_GIT_REPO_EXTRA = {"commits", "commits_truncated", "range_rewritten"}
+
+# commit 追蹤的輸入上限（超過的截掉、不合格的略過，都不讓回報失敗）
+_RUN_COMMIT_MAX = 200
+_RUN_COMMIT_FILES_MAX = 200
+_RUN_COMMIT_SUBJECT_MAX = 200
+_RUN_COMMIT_PATH_MAX = 1024
+_RUN_COMMIT_REPO_MAX = 255
+_COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{7,64}$")
+_COMMIT_CARD_PATTERN = re.compile(r"^[0-9a-f]{8,32}$")
+
+
 class RunGit(BaseModel):
     """終局回報時的 git 現況（上板契約 C3，2026-09-21）。
 
@@ -531,6 +546,12 @@ class RunGitRepo(BaseModel):
     branch: str = Field(default="", max_length=255)
     head_before: str = Field(default="", max_length=64)
     head_after: str = Field(default="", max_length=64)
+    # 每顆 commit 的追蹤（1.3.1 規格 5a）。**沒帶（None）＝舊執行器，行為與
+    # 這個欄位存在之前完全相同**。元素刻意不在這裡驗：格式不合的整筆略過，
+    # 不能讓一顆壞 commit 讓終局回報整個 422（見 `_normalize_run_commits`）
+    commits: list[Any] | None = None
+    commits_truncated: bool = False
+    range_rewritten: bool = False
 
 
 RunGit.model_rebuild()
@@ -15159,6 +15180,37 @@ def create_app(config: Config | None = None) -> FastAPI:
         files = await _stage_files([checklist_id])
         return {"files": files.get(checklist_id, [])}
 
+    @app.get("/api/boards/{board_id}/checklists/{checklist_id}/commits",
+             dependencies=[Depends(require_auth)])
+    async def list_stage_commits(
+        board_id: str, checklist_id: str,
+        session_key: str = "",
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """這個階段底下的 commit（含歸到卡的與只歸到階段的）。讀取門檻與讀板
+        相同。依 repo、run（建立時間）、run 內順序排。"""
+        await _board_or_404(board_id)
+        actor = await _actor_from_headers(x_session_key, x_participant_id,
+                                          session_key)
+        await _board_member_or_403(board_id, actor, host=host)
+        await _stage_checklist_or_404(board_id, checklist_id)
+        rows = await (await app.state.db.execute(
+            "SELECT c.* FROM agent_run_commit c"
+            " LEFT JOIN agent_run r ON r.id=c.run_id"
+            " WHERE c.checklist_id=?"
+            " ORDER BY c.repo, COALESCE(r.created_at, c.created_at),"
+            " c.run_id, c.seq", (checklist_id,))).fetchall()
+        return {"commits": [{
+            "repo": r["repo"], "sha": r["sha"], "subject": r["subject"],
+            "is_merge": bool(r["is_merge"]), "task_id": r["task_id"],
+            "run_id": r["run_id"], "released_run_id": r["released_run_id"],
+            "files": _loads_or(r["files_json"], []),
+            "files_truncated": bool(r["files_truncated"]),
+            "created_at": r["created_at"],
+        } for r in rows]}
+
     @app.post("/api/boards/{board_id}/checklists/{checklist_id}/files",
               dependencies=[Depends(require_auth)])
     async def add_stage_file(
@@ -19245,6 +19297,101 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"ok": True, "run_id": run_id, "ref": ref,
                 "jira_key": body.jira_key, "board_seq": seq}
 
+    def _normalize_run_commits(raw) -> list[dict]:
+        """回報裡的 commit 清單 → 乾淨的 dict 清單。不合格的整筆略過。
+
+        合格＝是物件、`sha` 符合 `^[0-9a-f]{7,64}$`；標題截到上限，檔案清單
+        截到上限（超過標 `files_truncated`），`card` 不合格當沒有。
+        """
+        out: list[dict] = []
+        if not isinstance(raw, list):
+            return out
+        for item in raw[:_RUN_COMMIT_MAX]:
+            if not isinstance(item, dict):
+                continue
+            sha = item.get("sha")
+            if not isinstance(sha, str) or not _COMMIT_SHA_PATTERN.match(sha):
+                continue
+            subject = item.get("subject")
+            subject = subject if isinstance(subject, str) else ""
+            files_raw = item.get("files")
+            files = [f[:_RUN_COMMIT_PATH_MAX] for f in files_raw
+                     if isinstance(f, str) and f
+                     ] if isinstance(files_raw, list) else []
+            truncated = (item.get("files_truncated") is True
+                         or len(files) > _RUN_COMMIT_FILES_MAX)
+            card = item.get("card")
+            out.append({
+                "sha": sha,
+                "subject": subject.splitlines()[0][:_RUN_COMMIT_SUBJECT_MAX]
+                if subject.strip() else "",
+                "files": files[:_RUN_COMMIT_FILES_MAX],
+                "files_truncated": truncated,
+                "is_merge": item.get("is_merge") is True,
+                "card": (card if isinstance(card, str)
+                         and _COMMIT_CARD_PATTERN.match(card) else ""),
+            })
+        return out
+
+    async def _record_run_commits(row, git: "RunGit", now: str) -> None:
+        """把這筆 run 回報的 commit 記進 `agent_run_commit`。
+
+        只對 ticket／stage run 記：ticket 的 `ref` 是卡（`task_id`），所屬階段
+        查得到就填；stage 的 `ref` 是階段，commit 的 `card` 前綴在**該階段底下**
+        恰好對上一張卡才填 `task_id`，零張或多張留空（歸到階段）。`ref` 查
+        不到對應的卡／階段（已刪除等）仍記錄，能填多少填多少。
+
+        `INSERT OR IGNORE` 主鍵 `(repo, sha)`：同一顆 sha 先到的 run 贏；重送
+        同一份回報也因此冪等。不寫 board_event、不推 board_seq——這是 run 的
+        附帶資料，不是板的變動。與終局回報在同一個交易（呼叫端統一 commit）。
+        """
+        if row["kind"] not in ("ticket", "stage") or not git.repos:
+            return
+        db = app.state.db
+        ref = row["ref"] or ""
+        board_id = row["board_id"] or ""
+        checklist_id = ""
+        task_id = ""
+        stage_cards: list[str] = []
+        if row["kind"] == "ticket":
+            task_id = ref
+            t = await (await db.execute(
+                "SELECT checklist_id, board_id FROM board_task WHERE id=?",
+                (ref,))).fetchone()
+            if t is not None:
+                checklist_id = t["checklist_id"] or ""
+                board_id = board_id or (t["board_id"] or "")
+        else:
+            checklist_id = ref
+            c = await (await db.execute(
+                "SELECT board_id FROM board_checklist WHERE id=?",
+                (ref,))).fetchone()
+            if c is not None:
+                board_id = board_id or (c["board_id"] or "")
+                stage_cards = [r["id"] for r in await (await db.execute(
+                    "SELECT id FROM board_task WHERE checklist_id=?"
+                    " AND deleted=0", (ref,))).fetchall()]
+        for entry in git.repos:
+            repo_name = (entry.repo or "").strip()[:_RUN_COMMIT_REPO_MAX]
+            if not repo_name or entry.commits is None:
+                continue
+            for seq, c in enumerate(_normalize_run_commits(entry.commits)):
+                card_task = task_id
+                if row["kind"] == "stage":
+                    hits = ([i for i in stage_cards
+                             if i.startswith(c["card"])] if c["card"] else [])
+                    card_task = hits[0] if len(hits) == 1 else ""
+                await db.execute(
+                    "INSERT OR IGNORE INTO agent_run_commit (run_id, repo,"
+                    " sha, seq, subject, files_json, files_truncated,"
+                    " is_merge, board_id, checklist_id, task_id,"
+                    " released_run_id, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (row["id"], repo_name, c["sha"], seq, c["subject"],
+                     json.dumps(c["files"], ensure_ascii=False),
+                     int(c["files_truncated"]), int(c["is_merge"]),
+                     board_id, checklist_id, card_task, "", now))
+
     @app.post("/api/runs/{run_id}/report", dependencies=[Depends(require_auth)])
     async def report_run(
         run_id: str,
@@ -19338,7 +19485,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             # 逐 repo 清單跟著同一組寫：沒帶＝空字串（舊執行器），不留上一次
             # 回報的清單配這一次的主 repo
             repos_json = ("" if body.git.repos is None else json.dumps(
-                [g.model_dump() for g in body.git.repos],
+                [g.model_dump(exclude=_RUN_GIT_REPO_EXTRA)
+                 for g in body.git.repos],
                 ensure_ascii=False))
             sets.extend(["repo=?", "branch=?", "head_before=?",
                          "head_after=?", "git_repos_json=?"])
@@ -19369,6 +19517,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "run_bad_transition",
                        f"派工不能從 {fresh['status']} 變成 {new}。",
                        from_status=fresh["status"], to_status=new)
+        if body.git is not None:
+            await _record_run_commits(row, body.git, now)
         await _record_run_event(run_id, row["room_id"], old, new,
                                 row["runner_id"], "", body.reason or "report")
         # 還沒收場的回報＝這一輪仍在進行。收場的那幾個不用續：

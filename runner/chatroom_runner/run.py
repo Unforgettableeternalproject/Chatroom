@@ -2795,6 +2795,7 @@ class RunExecutor:
                            "head_before": before[item.name].head,
                            "head_after": after[item.name].head}
                           for item in repos]}
+            await self._attach_commits(outcome.git["repos"], repos)
             if outcome.reason == MCP_UNAVAILABLE_REASON:
                 outcome.result = (
                     f"chatroom MCP 在 {mcp_attempt + 1} 次嘗試內都沒有連上"
@@ -2837,6 +2838,30 @@ class RunExecutor:
         if outcome.runner_limit_reason and self.on_runner_limited:
             self.on_runner_limited(outcome.runner_limit_reason)
         return outcome
+
+    async def _attach_commits(self, entries: list[dict], repos) -> None:
+        """對 HEAD 變過的 repo 補上 ``commits``（每顆 commit 的追蹤，規格 5a）。
+
+        **只多記資料**：任何失敗都只記 log、該 repo 不帶 ``commits``，絕不讓
+        run 因此失敗或改變回報的其餘欄位。
+        """
+        paths = {item.name: item.path for item in repos}
+        for entry in entries:
+            before, after = entry.get("head_before"), entry.get("head_after")
+            path = paths.get(entry.get("repo", ""))
+            if not before or not after or before == after or path is None:
+                continue
+            try:
+                found = await gitops.commits_between(path, before, after)
+            except Exception as exc:  # noqa: BLE001 - 附帶資料不得拖垮 run
+                log.warning("repo %s 取不到 commit 清單：%s",
+                            entry.get("repo"), exc)
+                continue
+            if found is None:
+                log.warning("repo %s 取不到 commit 清單（git 失敗）：%s..%s",
+                            entry.get("repo"), before[:8], after[:8])
+                continue
+            entry.update(found)
 
     # ---------- 子進程 ----------
 
@@ -3472,6 +3497,8 @@ class RunExecutor:
             # 其他 kind 這兩欄是預設值，行為不變
             investigate=run.get("kind") == INVESTIGATE_KIND,
             jira_comment_keys=list(jira_comment_keys or []),
+            # stage run 的 commit 缺 `Chatroom-Card` 時只提醒、不擋
+            stage_run=run.get("kind") == "stage",
         )
         (run_dir / "guard.json").write_text(
             json.dumps(ctx.to_dict(), ensure_ascii=False, indent=2),
