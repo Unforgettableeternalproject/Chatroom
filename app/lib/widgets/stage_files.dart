@@ -1,8 +1,12 @@
+import 'dart:io';
+
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/errors/api_exception.dart';
+import '../core/platform/app_platform.dart';
 import '../core/theme/uep_theme.dart';
 import '../core/theme/uep_tokens.dart';
 import '../l10n/l10n.dart';
@@ -396,12 +400,36 @@ Future<void> pickAndAttachStageFile(
     note = answer;
   }
 
-  // 逐檔序列處理，不是只吃第一個：一次選多個檔案時，前面那份少掉的不是
-  // 上傳失敗，是後面的檔案從來沒被送出去過
-  for (final file in picked) {
-    final path = file.path;
-    if (path == null) continue;
+  await attachStageFilePaths(
+    container: container,
+    messenger: messenger,
+    boardId: boardId,
+    checklistId: checklistId,
+    roomId: roomId,
+    actions: actions,
+    files: [
+      for (final f in picked)
+        if (f.path != null) (path: f.path!, name: f.name),
+    ],
+    note: note,
+  );
+}
 
+/// 路徑清單 → 上傳到房 → 掛上階段。選檔與拖放共用這一條，錯誤提示照舊。
+///
+/// 逐檔序列處理，不是只吃第一個：一次選多個檔案時，前面那份少掉的不是
+/// 上傳失敗，是後面的檔案從來沒被送出去過。
+Future<void> attachStageFilePaths({
+  required ProviderContainer container,
+  required ScaffoldMessengerState? messenger,
+  required String boardId,
+  required String checklistId,
+  required String roomId,
+  required BoardActions actions,
+  required List<({String path, String name})> files,
+  String note = '',
+}) async {
+  for (final file in files) {
     // 這一份失敗（重複、沒權限……）[runStageFileAction] 已經說過話了，
     // 不能讓它擋住其餘檔案——選了五個檔案，其中一個已經掛過，不該讓剩下
     // 四個因此連送都沒送出去
@@ -410,7 +438,7 @@ Future<void> pickAndAttachStageFile(
       final uploaded = await container.read(attachmentsApiProvider).uploadPath(
             roomId,
             participantId: identity.participantId,
-            path: path,
+            path: file.path,
             filename: file.name,
             mime: ComposerAttachmentDrafts.guessMime(file.name),
           );
@@ -421,6 +449,94 @@ Future<void> pickAndAttachStageFile(
         note: note,
       );
     });
+  }
+}
+
+/// 拖進來的項目裡留下「讀得到的一般檔案」：資料夾、已不存在或讀不到的
+/// 一律略過，不讓整批失敗。
+List<({String path, String name})> stageDropCandidates(
+    Iterable<DropItem> items) {
+  final out = <({String path, String name})>[];
+  for (final item in items) {
+    try {
+      if (item is DropItemDirectory) continue;
+      if (FileSystemEntity.typeSync(item.path) != FileSystemEntityType.file) {
+        continue;
+      }
+      out.add((path: item.path, name: item.name));
+    } on FileSystemException {
+      continue;
+    }
+  }
+  return out;
+}
+
+/// 把拖進階段的檔案掛上去。和 [pickAndAttachStageFile] 一樣，開頭就把
+/// provider 容器與訊息列拿好，之後不再依賴 [context] 還活著。
+/// 拖放不問備註（一次可能很多個檔；備註之後在清單上補）。
+Future<void> dropAttachStageFiles(
+  BuildContext context, {
+  required String boardId,
+  required String checklistId,
+  required String roomId,
+  required BoardActions actions,
+  required List<DropItem> items,
+}) {
+  return attachStageFilePaths(
+    container: ProviderScope.containerOf(context, listen: false),
+    messenger: ScaffoldMessenger.maybeOf(context),
+    boardId: boardId,
+    checklistId: checklistId,
+    roomId: roomId,
+    actions: actions,
+    files: stageDropCandidates(items),
+  );
+}
+
+/// 階段區段的 OS 檔案拖放落點。
+///
+/// [onDrop] 為 `null`（凍結、唯讀、沒有房等不能新增素材）或不是桌面平台時
+/// **不掛** DropTarget，也不畫高亮。懸停高亮用 info 藍，和搬卡的金色分開；
+/// 兩者是不同的包層，可同時存在。
+class StageFileDropTarget extends StatefulWidget {
+  const StageFileDropTarget({
+    super.key,
+    required this.onDrop,
+    required this.child,
+  });
+
+  final void Function(List<DropItem> items)? onDrop;
+  final Widget child;
+
+  @override
+  State<StageFileDropTarget> createState() => _StageFileDropTargetState();
+}
+
+class _StageFileDropTargetState extends State<StageFileDropTarget> {
+  bool _hot = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final onDrop = widget.onDrop;
+    if (onDrop == null || !supportsDesktopFileDrop) return widget.child;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _hot = true),
+      onDragExited: (_) => setState(() => _hot = false),
+      onDragDone: (d) {
+        setState(() => _hot = false);
+        onDrop(d.files);
+      },
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: _hot ? UepColors.info.withValues(alpha: .08) : null,
+          border: Border.all(
+            color: _hot ? UepColors.info : Colors.transparent,
+            width: 2,
+          ),
+        ),
+        child: widget.child,
+      ),
+    );
   }
 }
 

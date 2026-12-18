@@ -583,6 +583,30 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     );
   }
 
+  /// 這個階段現在能不能新增素材。「新增素材」按鈕與 OS 檔案拖放共用這一個
+  /// 判斷：新增只有房軸有（附件要上傳到一間房），凍結或唯讀時都收。
+  bool _canAddStageFile(bool frozen) =>
+      !(_readOnly || frozen || widget.roomId == null || _actions == null) &&
+      _boardIdOrNull != null;
+
+  /// 把 [child]（一個階段區段）做成 OS 檔案的落點，放下的檔案掛成該階段的
+  /// 素材。不能新增素材時不掛（[StageFileDropTarget] 收到 null 就原樣回傳）。
+  Widget _stageFileDropTarget(BoardChecklist c, bool frozen, Widget child) {
+    return StageFileDropTarget(
+      onDrop: !_canAddStageFile(frozen)
+          ? null
+          : (items) => dropAttachStageFiles(
+                context,
+                boardId: _boardIdOrNull!,
+                checklistId: c.id,
+                roomId: widget.roomId!,
+                actions: _actions!,
+                items: items,
+              ),
+      child: child,
+    );
+  }
+
   /// 拖到階段上放下：等同「搬到別處」，只是目標已經由落點決定。
   /// 新卡接在目標階段最後面——Hub 沒有「建卡時指定位置」，要放到放下的位置
   /// 得再等重拉後補一次 reorder，那條路失敗時會留下半套順序，所以不做。
@@ -2094,7 +2118,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
         canDragChecklist(c, owner);
     Widget dragSource(Widget w) => draggable ? _stageDragSource(c, w) : w;
 
-    return _stageDropTarget(c, frozen, Padding(
+    return _stageFileDropTarget(c, frozen, _stageDropTarget(c, frozen, Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2284,10 +2308,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
               // 新增素材**只有房軸有**：附件要上傳到一間房，而 Board
               // Library 那條路上連上傳到哪裡都答不出來（見
               // pickAndAttachStageFile）
-              onAdd: (_readOnly ||
-                      frozen ||
-                      widget.roomId == null ||
-                      _actions == null)
+              onAdd: !_canAddStageFile(frozen)
                   ? null
                   : () => pickAndAttachStageFile(
                         context,
@@ -2306,7 +2327,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
           ],
         ],
       ),
-    ));
+    )));
   }
 
   /// 空板（設計稿 artboard 08）。要邀請人開始，而不是看起來壞掉。
