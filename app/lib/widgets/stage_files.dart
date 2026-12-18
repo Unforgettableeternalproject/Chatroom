@@ -34,6 +34,15 @@ import 'uep_tap.dart';
 /// 重新加入聊天室一百次也不會改變它。
 String stageFileErrorText(AppLocalizations l10n, ApiException e) {
   if (e.code == 'stage_file_exists') return l10n.stageFileAlreadyAttached;
+  // 週期凍結：掛接與卸除一樣不可寫。Hub 的原話講的是「這個 objective 關著」，
+  // 這裡講下一步（先打回）
+  if (e.code == 'objective_closed') return l10n.boardErrorObjectiveClosed;
+  // 檔案庫的 code。判準是 code，不是 message
+  if (e.code == 'board_file_not_found') return l10n.boardFilesErrorNotFound;
+  if (e.code == 'board_file_patch_empty') return l10n.boardFilesErrorPatchEmpty;
+  if (e.code == 'stage_file_room_mismatch') {
+    return l10n.boardFilesErrorRoomMismatch;
+  }
   if (e is BoardAccessException ||
       e is ParticipantInvalidException ||
       e is RootTokenRequiredException ||
@@ -49,12 +58,12 @@ Future<T?> runStageFileAction<T>(
   BuildContext context,
   Future<T> Function() body,
 ) =>
-    _runStageFileAction(ScaffoldMessenger.maybeOf(context), body);
+    runStageFileActionOn(ScaffoldMessenger.maybeOf(context), body);
 
 /// [runStageFileAction] 的本體，**不拿呼叫端的 context**：錯誤訊息走事先
 /// 抓好的 [messenger]。body 跑的那段時間裡呼叫端的 widget 可能已經被重建
 /// 掉了，而 ScaffoldMessenger 在 App 那一層，活得比它久。
-Future<T?> _runStageFileAction<T>(
+Future<T?> runStageFileActionOn<T>(
   ScaffoldMessengerState? messenger,
   Future<T> Function() body,
 ) async {
@@ -117,6 +126,7 @@ class StageFilesList extends ConsumerWidget {
     this.useSessionKey = false,
     this.readOnly = false,
     this.onAdd,
+    this.onPickFromLibrary,
   });
 
   /// 這塊板。**還不知道時（房軸要等第一次回應）呼叫端不要畫這個元件**。
@@ -147,6 +157,10 @@ class StageFilesList extends ConsumerWidget {
   /// 空清單整個不佔版面。
   final VoidCallback? onAdd;
 
+  /// 「從檔案庫挑」。與 [onAdd] 同一組唯讀／凍結條件，但**不需要房**：
+  /// 從庫裡挑不必上傳，板軸可寫時也能用。
+  final VoidCallback? onPickFromLibrary;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // 整塊出現／消失（最後一份被卸除、或唯讀切換）時撐高收合，
@@ -154,7 +168,7 @@ class StageFilesList extends ConsumerWidget {
     //
     // ⚠️ **不畫的時候連 provider 都不 watch**：`appConfigProvider` 在只掛
     // 板子的情境下可能根本沒被覆寫，提前 watch 會把那些畫面弄成錯誤狀態
-    final show = !(files.isEmpty && onAdd == null);
+    final show = !(files.isEmpty && onAdd == null && onPickFromLibrary == null);
     return UepExpand(
       expanded: show,
       child: show ? _list(context, ref) : const SizedBox.shrink(),
@@ -186,24 +200,53 @@ class StageFilesList extends ConsumerWidget {
             ),
           // 入口留在清單底部：要加東西的人是先看過已經有什麼才決定加的。
           // 空清單不放空狀態文案——那句話佔的位置比這顆按鈕還大
-          if (onAdd != null)
+          if (onAdd != null || onPickFromLibrary != null)
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: TextButton.icon(
-                onPressed: onAdd,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: Icon(Icons.add, size: 14, color: context.uep.inkMute),
-                label: Text(AppLocalizations.of(context).stageFileAdd,
-                    style: UepText.fieldLabel(color: context.uep.inkMute)),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (onAdd != null)
+                    _addButton(
+                      context,
+                      onPressed: onAdd!,
+                      icon: Icons.add,
+                      label: AppLocalizations.of(context).stageFileAdd,
+                    ),
+                  if (onPickFromLibrary != null)
+                    _addButton(
+                      context,
+                      key: const ValueKey('stage-file-pick-library'),
+                      onPressed: onPickFromLibrary!,
+                      icon: Icons.folder_open_outlined,
+                      label: AppLocalizations.of(context).boardFilesPickFromLibrary,
+                    ),
+                ],
               ),
             ),
         ],
     );
   }
+
+  Widget _addButton(
+    BuildContext context, {
+    Key? key,
+    required VoidCallback onPressed,
+    required IconData icon,
+    required String label,
+  }) =>
+      TextButton.icon(
+        key: key,
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: Icon(icon, size: 14, color: context.uep.inkMute),
+        label: Text(label,
+            style: UepText.fieldLabel(color: context.uep.inkMute)),
+      );
 
   Future<void> _remove(BuildContext context, StageFile f) async {
     // 卸除確認一次：素材是別人可能正在用的東西，而清單上每一列長得一樣，
@@ -416,9 +459,6 @@ Future<void> pickAndAttachStageFile(
 }
 
 /// 路徑清單 → 上傳到房 → 掛上階段。選檔與拖放共用這一條，錯誤提示照舊。
-///
-/// 逐檔序列處理，不是只吃第一個：一次選多個檔案時，前面那份少掉的不是
-/// 上傳失敗，是後面的檔案從來沒被送出去過。
 Future<void> attachStageFilePaths({
   required ProviderContainer container,
   required ScaffoldMessengerState? messenger,
@@ -428,12 +468,38 @@ Future<void> attachStageFilePaths({
   required BoardActions actions,
   required List<({String path, String name})> files,
   String note = '',
+}) =>
+    uploadRoomFilePaths(
+      container: container,
+      messenger: messenger,
+      roomId: roomId,
+      files: files,
+      // 上傳之後的下一步：掛上階段
+      afterUpload: (attachmentId) => actions.addStageFile(
+        boardId,
+        checklistId,
+        attachmentId: attachmentId,
+        note: note,
+      ),
+    );
+
+/// 路徑清單 → 上傳到房 → 交給 [afterUpload]。**階段素材與檔案庫共用這一條**：
+/// 差別只在上傳之後做什麼（掛上階段，或登記進檔案庫而不掛階段）。
+///
+/// 逐檔序列處理，不是只吃第一個：一次選多個檔案時，前面那份少掉的不是
+/// 上傳失敗，是後面的檔案從來沒被送出去過。
+Future<void> uploadRoomFilePaths({
+  required ProviderContainer container,
+  required ScaffoldMessengerState? messenger,
+  required String roomId,
+  required List<({String path, String name})> files,
+  required Future<Object?> Function(String attachmentId) afterUpload,
 }) async {
   for (final file in files) {
     // 這一份失敗（重複、沒權限……）[runStageFileAction] 已經說過話了，
     // 不能讓它擋住其餘檔案——選了五個檔案，其中一個已經掛過，不該讓剩下
     // 四個因此連送都沒送出去
-    await _runStageFileAction(messenger, () async {
+    await runStageFileActionOn(messenger, () async {
       final identity = await container.read(identityProvider(roomId).future);
       final uploaded = await container.read(attachmentsApiProvider).uploadPath(
             roomId,
@@ -442,12 +508,7 @@ Future<void> attachStageFilePaths({
             filename: file.name,
             mime: ComposerAttachmentDrafts.guessMime(file.name),
           );
-      return actions.addStageFile(
-        boardId,
-        checklistId,
-        attachmentId: uploaded.id,
-        note: note,
-      );
+      return afterUpload(uploaded.id);
     });
   }
 }
@@ -633,6 +694,87 @@ Future<String?> showStageNoteDialog(
   );
 }
 
+/// 挑階段對話框的一個選項。[disabledLabel] 非空＝列出來但不可選，並說明為什麼。
+class StagePickOption {
+  const StagePickOption(this.objective, this.checklist, {this.disabledLabel = ''});
+
+  final BoardObjective objective;
+  final BoardChecklist checklist;
+  final String disabledLabel;
+}
+
+/// 挑一個階段。取消回 null。「加到階段」與檔案庫的「掛到階段」共用。
+Future<BoardChecklist?> showStagePickerDialog(
+  BuildContext context, {
+  required String filename,
+  required List<StagePickOption> options,
+}) {
+  return showDialog<BoardChecklist>(
+    context: context,
+    builder: (dialogContext) {
+      final s = dialogContext.uep;
+      return AlertDialog(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(AppLocalizations.of(dialogContext).stageFilePickStageTitle,
+                style: UepText.pageTitle(color: s.inkTitle)),
+            const SizedBox(height: 4),
+            Text(filename, style: UepText.mono(size: 10.5, color: s.inkMute)),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final opt in options)
+                  UepTap(
+                    onTap: opt.disabledLabel.isNotEmpty
+                        ? null
+                        : () => Navigator.of(dialogContext).pop(opt.checklist),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(opt.checklist.title,
+                              style: UepText.sans(
+                                  size: 14,
+                                  weight: FontWeight.w600,
+                                  color: opt.disabledLabel.isNotEmpty
+                                      ? s.inkMute
+                                      : s.ink)),
+                          // 階段名字在不同週期底下會重複（「測試」「收尾」），
+                          // 只列階段的話挑的人分不出是哪一個
+                          Text(
+                              opt.disabledLabel.isEmpty
+                                  ? opt.objective.title
+                                  : '${opt.objective.title} · ${opt.disabledLabel}',
+                              style:
+                                  UepText.mono(size: 10.5, color: s.inkMute)),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          UepButton(
+            label: AppLocalizations.of(dialogContext).commonCancel,
+            variant: UepButtonVariant.outline,
+            onPressed: () => Navigator.of(dialogContext).pop(),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 /// 訊息附件的「加到階段」：挑這間房掛著的板底下**還開著的**階段。
 ///
 /// 收尾／取消的階段不列出來——掛上去也不會有人看到它，而那時使用者已經
@@ -662,62 +804,10 @@ Future<void> showAddToStageDialog(
     return;
   }
 
-  final picked = await showDialog<BoardChecklist>(
-    context: context,
-    builder: (dialogContext) {
-      final s = dialogContext.uep;
-      return AlertDialog(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(AppLocalizations.of(dialogContext).stageFilePickStageTitle,
-                style: UepText.pageTitle(color: s.inkTitle)),
-            const SizedBox(height: 4),
-            Text(filename, style: UepText.mono(size: 10.5, color: s.inkMute)),
-          ],
-        ),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final (o, c) in stages)
-                  UepTap(
-                    onTap: () => Navigator.of(dialogContext).pop(c),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 9),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(c.title,
-                              style: UepText.sans(
-                                  size: 14,
-                                  weight: FontWeight.w600,
-                                  color: s.ink)),
-                          // 階段名字在不同週期底下會重複（「測試」「收尾」），
-                          // 只列階段的話挑的人分不出是哪一個
-                          Text(o.title,
-                              style:
-                                  UepText.mono(size: 10.5, color: s.inkMute)),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          UepButton(
-            label: AppLocalizations.of(dialogContext).commonCancel,
-            variant: UepButtonVariant.outline,
-            onPressed: () => Navigator.of(dialogContext).pop(),
-          ),
-        ],
-      );
-    },
+  final picked = await showStagePickerDialog(
+    context,
+    filename: filename,
+    options: [for (final (o, c) in stages) StagePickOption(o, c)],
   );
   if (picked == null || !context.mounted) return;
 

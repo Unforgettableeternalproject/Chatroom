@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api/board_api.dart';
 import '../core/errors/api_exception.dart';
 import '../models/board.dart';
+import '../models/board_file.dart';
 import '../models/release.dart';
 import '../models/stage_file.dart';
 import 'app_providers.dart';
@@ -654,7 +655,84 @@ class BoardActions {
         );
     _reload();
   }
+
+  /// 板的檔案庫寫入後的重整：重拉板（水位前進），並叫檔案庫清單重抓。
+  ///
+  /// 沒掛房的板沒有 WS 通道，不主動叫檔案庫重抓的話，自己剛做的寫入要等
+  /// 下一次板的刷新才看得到。
+  void _reloadFiles(String boardId) {
+    _reload();
+    _ref.invalidate(
+        boardFilesProvider((boardId: boardId, roomId: roomId)));
+  }
+
+  /// 把一份已上傳的附件登記進檔案庫，**不掛階段**。
+  Future<BoardFileRegistered?> registerBoardFile(
+    String boardId, {
+    required String attachmentId,
+  }) async {
+    final pid = await _pid();
+    if (pid == null && _sk == null) return null;
+    final r = await _ref.read(boardsApiProvider).registerBoardFile(
+          boardId,
+          attachmentId: attachmentId,
+          participantId: pid,
+          sessionKey: _sk,
+        );
+    _reloadFiles(boardId);
+    return r;
+  }
+
+  /// 改檔案庫裡一份檔的顯示名／備註／隱藏。只送有給的欄位。
+  Future<BoardFileUpdated?> updateBoardFile(
+    String boardId,
+    String attachmentId, {
+    String? displayName,
+    String? note,
+    bool? hidden,
+  }) async {
+    final pid = await _pid();
+    if (pid == null && _sk == null) return null;
+    final r = await _ref.read(boardsApiProvider).updateBoardFile(
+          boardId,
+          attachmentId,
+          displayName: displayName,
+          note: note,
+          hidden: hidden,
+          participantId: pid,
+          sessionKey: _sk,
+        );
+    _reloadFiles(boardId);
+    return r;
+  }
 }
+
+/// 檔案庫清單的鍵：板 id，加上「從哪間房進來」（板軸為 null）。
+///
+/// 房軸讀檔案庫帶房內身分、板軸帶 session key，所以身分來源也是鍵的一部分。
+typedef BoardFilesKey = ({String boardId, String? roomId});
+
+/// 一塊板的檔案庫。**一律連隱藏的一起拿**，「顯示已隱藏」是前端的切換，
+/// 切換時不必重打。
+///
+/// 板的水位前進時重抓（檔案庫沒有自己的通道，板有變動才會動它）。重抓期間
+/// 舊清單留在 `.value` 上——畫面不要在重抓時整片換成轉圈圈。
+///
+/// 房軸用 [boardParticipantIdProvider]（封存房不能 join），不是
+/// `BoardActions._pid()`。
+final boardFilesProvider = FutureProvider.autoDispose
+    .family<List<BoardFile>, BoardFilesKey>((ref, key) async {
+  ref.watch(boardCacheProvider.select((m) => m[key.boardId]?.boardSeq ?? 0));
+  final api = ref.watch(boardsApiProvider);
+  final roomId = key.roomId;
+  if (roomId != null) {
+    final pid = await ref.watch(boardParticipantIdProvider(roomId).future);
+    return api.boardFiles(key.boardId,
+        includeHidden: true, participantId: pid);
+  }
+  return api.boardFiles(key.boardId,
+      includeHidden: true, sessionKey: ref.watch(appConfigProvider).deviceKey);
+});
 
 final boardActionsProvider = Provider.family<BoardActions, String>(
     (ref, roomId) => BoardActions(ref, roomId));

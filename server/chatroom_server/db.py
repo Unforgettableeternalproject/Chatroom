@@ -1,5 +1,6 @@
 """SQLite schema 與連線管理（aiosqlite, WAL 模式）。"""
 
+import json
 import logging
 import sqlite3
 import uuid
@@ -379,6 +380,32 @@ CREATE TABLE IF NOT EXISTS board_checklist_file (
 );
 CREATE INDEX IF NOT EXISTS idx_bchecklist_file
     ON board_checklist_file(checklist_id, created_at);
+
+-- 板的檔案庫：這塊板「用過哪些檔」。素材從階段卸除後仍留在這裡，可以再掛到
+-- 別的階段（DATA_VERSION 15）。
+--
+-- 與 `board_checklist_file` 分開的理由：那張表是「現在掛在哪個階段」，卸除就
+-- 硬刪列；檔案庫是「這塊板記得哪些檔」，卸除階段不動它。`add_stage_file`
+-- 成功時 upsert 一列（新增或更新 last_used_at）。
+--
+-- ⚠️ 附件列一旦被刪（來源房永久刪除，`_purge_room`），這裡指著它的列要先摘掉，
+-- 否則撞外鍵；板被硬刪時跟著板一起清（`_BOARD_OWNED_TABLES`）。
+-- 附件實體的孤兒回收看的是 `attachment` 列，這張表指著的附件列還在，所以實體
+-- 不會被 `_sweep_orphan_blobs` 清掉。
+CREATE TABLE IF NOT EXISTS board_file (
+    board_id       TEXT NOT NULL REFERENCES board(id),
+    attachment_id  TEXT NOT NULL REFERENCES attachment(id),
+    added_by       TEXT NOT NULL DEFAULT '',   -- actor_key；遷移回填查不到時留空
+    added_by_name  TEXT NOT NULL DEFAULT '',   -- 名字快照
+    first_added_at TEXT NOT NULL,
+    last_used_at   TEXT NOT NULL,
+    hidden         INTEGER NOT NULL DEFAULT 0,
+    display_name   TEXT NOT NULL DEFAULT '',   -- 空字串＝用附件原檔名
+    note           TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (board_id, attachment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_board_file_attachment
+    ON board_file(attachment_id);
 
 CREATE TABLE IF NOT EXISTS board_task (
     id           TEXT PRIMARY KEY,
@@ -1645,7 +1672,7 @@ async def _migrate(db: aiosqlite.Connection) -> None:
 # 資料遷移的版次。**與欄位遷移分開**：補欄位靠「這個欄位在不在」判斷，
 # 天生冪等；改資料沒有那種自然的判準，跑第二次會把使用者後來的修改蓋回去，
 # 所以要一個只前進的版次擋著。用 SQLite 內建的 `user_version`，不另立表。
-DATA_VERSION = 14
+DATA_VERSION = 15
 
 
 async def _migrate_data(db: aiosqlite.Connection) -> None:
@@ -1806,7 +1833,69 @@ async def _migrate_data(db: aiosqlite.Connection) -> None:
         await db.execute(
             "UPDATE question SET answered_by=target_id"
             " WHERE status IN ('answered','skipped') AND answered_by IS NULL")
+    if version < 15:
+        await _backfill_board_file(db)
     await db.execute(f"PRAGMA user_version={DATA_VERSION}")
+
+
+async def _backfill_board_file(db: aiosqlite.Connection) -> None:
+    """版次 15：把板「用過哪些檔」回填進檔案庫 `board_file`。
+
+    來源有兩個：現在還掛在階段上的 `board_checklist_file`，以及歷史上的
+    `board_event` `stage_file_added`（payload 的 `attachment_id`；卸除後只剩
+    這個痕跡）。同一塊板同一個附件合併成一列：`first_added_at` 取最早、
+    `last_used_at` 取最晚、加入者取最早那一筆的 actor（查不到留空）。
+
+    - 附件列已不存在（來源房被刪）的跳過：檔本來就不在了。
+    - payload 壞掉、缺 `attachment_id` 的事件跳過，不炸遷移。
+    - 冪等：`INSERT OR IGNORE`，已存在的列（例如重跑時、或使用者之後改過的
+      備註／隱藏）原樣不動。
+    """
+    alive = {r["id"] for r in await (await db.execute(
+        "SELECT id FROM attachment")).fetchall()}
+    boards = {r["id"] for r in await (await db.execute(
+        "SELECT id FROM board")).fetchall()}
+    # (board_id, attachment_id) -> [(時間, actor_key, 名字), ...]
+    seen: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+
+    def add(board_id: str, att_id: str, ts: str, key: str, name: str) -> None:
+        board_id = (board_id or "").strip()
+        if (not board_id or board_id not in boards or not att_id
+                or att_id not in alive):
+            return
+        seen.setdefault((board_id, att_id), []).append(
+            (ts or "", key or "", name or ""))
+
+    for r in await (await db.execute(
+            "SELECT c.board_id AS board_id, f.attachment_id AS att,"
+            " f.created_at AS ts, f.added_by AS who, f.added_by_name AS name"
+            " FROM board_checklist_file f"
+            " JOIN board_checklist c ON c.id = f.checklist_id"
+            " ORDER BY f.created_at, f.rowid")).fetchall():
+        add(r["board_id"], r["att"], r["ts"], r["who"], r["name"])
+    for r in await (await db.execute(
+            "SELECT board_id, created_at, actor_key, actor_name, payload_json"
+            " FROM board_event WHERE event_type='stage_file_added'"
+            " ORDER BY board_seq")).fetchall():
+        try:
+            payload = json.loads(r["payload_json"] or "{}")
+        except ValueError:
+            continue
+        att = payload.get("attachment_id") if isinstance(payload, dict) else None
+        if not isinstance(att, str):
+            continue
+        add(r["board_id"], att, r["created_at"], r["actor_key"],
+            r["actor_name"])
+
+    for (board_id, att_id), rows in seen.items():
+        rows.sort(key=lambda x: x[0])
+        first, last = rows[0], rows[-1]
+        await db.execute(
+            "INSERT OR IGNORE INTO board_file (board_id, attachment_id,"
+            " added_by, added_by_name, first_added_at, last_used_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (board_id, att_id, first[1], first[2],
+             first[0] or last[0], last[0] or first[0]))
 
 
 async def _migrate_inbox_pages(db: aiosqlite.Connection) -> None:

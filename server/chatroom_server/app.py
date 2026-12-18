@@ -593,6 +593,24 @@ class StageFileNoteUpdate(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class BoardFileRegister(BaseModel):
+    """把一個已上傳到掛接房的附件登記進板的檔案庫（不掛階段）。"""
+
+    attachment_id: str = Field(min_length=1, max_length=64)
+
+
+class BoardFilePatch(BaseModel):
+    """改檔案庫裡一份檔的顯示名稱／備註／隱藏。沒帶的欄位不動。
+
+    長度上限比照 `StageFileAdd.note`（500）；`display_name` 給空字串＝清掉，
+    改回用原檔名。
+    """
+
+    display_name: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=500)
+    hidden: bool | None = None
+
+
 class RunnerCommandCreate(BaseModel):
     command: str = Field(pattern="^(pause|resume|restart|drain|reload)$")
     # 從哪間房下的（provenance，可空）
@@ -4322,6 +4340,30 @@ def create_app(config: Config | None = None) -> FastAPI:
                                  "checklists": sorted(cids)},
                                 ensure_ascii=False), _now()))
             counts["board_checklist_file"] = len(gone_files)
+        # 板的檔案庫（`board_file`）指著這間房的附件列也要先摘掉，否則附件列
+        # 一刪就撞 `board_file.attachment_id` 的外鍵、整個刪房失敗。來源房
+        # 被刪＝檔從檔案庫消失（接受的行為）；別間房同雜湊的附件是另一個
+        # attachment id，不受影響。每塊受影響的板領一個號、留一筆 event，
+        # 讓只做增量讀的 agent 知道檔案庫變了（不發通知）
+        lib_gone = await (await db.execute(
+            "SELECT bf.board_id AS bid, bf.attachment_id AS aid"
+            " FROM board_file bf JOIN attachment a ON a.id = bf.attachment_id"
+            " WHERE a.room_id=? ORDER BY bf.board_id, bf.attachment_id",
+            (room_id,))).fetchall()
+        if lib_gone:
+            await db.execute(
+                "DELETE FROM board_file WHERE attachment_id IN"
+                " (SELECT id FROM attachment WHERE room_id=?)", (room_id,))
+            lib_by_board: dict[str, list[str]] = {}
+            for g in lib_gone:
+                lib_by_board.setdefault(g["bid"], []).append(g["aid"])
+            for bid, aids in lib_by_board.items():
+                seq = await _next_seq_for_board(bid)
+                await _record_board_event(
+                    bid, seq, "board_file_removed", origin_room_id=room_id,
+                    item_kind="board_file", item_id=aids[0],
+                    payload={"reason": "room_purged", "attachment_ids": aids})
+            counts["board_file"] = len(lib_gone)
         for table in _ROOM_OWNED_TABLES:
             # 表名是模組內的常數清單，不是外來輸入
             cur = await db.execute(f"DELETE FROM {table} WHERE room_id=?", (room_id,))
@@ -12304,6 +12346,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                            "board_watch_notice", "board_watch",
                            "board_scratchpad_revision", "board_scratchpad_note",
                            "board_scratchpad_block", "board_scratchpad",
+                           "board_file",
                            "board_event", "board_member", "board_room")
 
     @app.delete("/api/boards/{board_id}", dependencies=[Depends(require_auth)])
@@ -12363,6 +12406,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         #    在那之前，能做的是讓「漏了一張帶 board_id 的表」這個**最可能的
         #    觸發原因**被測試擋在門外——那條對帳測試在 test_board_v2_schema。
         counts: dict[str, int] = {}
+        # 階段素材掛接沒有 board_id 欄，要經階段反查；它指著 board_checklist，
+        # 排在 `_BOARD_OWNED_TABLES` 逐表刪除**之前**，不然刪階段時撞外鍵
+        cur = await db.execute(
+            "DELETE FROM board_checklist_file WHERE checklist_id IN"
+            " (SELECT id FROM board_checklist WHERE board_id=?)", (board_id,))
+        counts["board_checklist_file"] = cur.rowcount
         for table in _BOARD_OWNED_TABLES:
             cur = await db.execute(
                 f"DELETE FROM {table} WHERE board_id=?", (board_id,))
@@ -15225,10 +15274,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         掛接分開，理由與訊息附件一樣：上傳會因為檔案大而失敗，綁在一起的話
         重試就會掛出兩份。
 
-        ⚠️ 附件的房**必須是這塊板的掛接房之一**（400
-        `stage_file_room_mismatch`）。不驗的話，任何拿得到 attachment id 的
+        ⚠️ 附件的房**必須是這塊板的掛接房之一**，**或附件已在這塊板的檔案
+        庫裡**（含隱藏的；別塊板的檔案庫不算），否則 400
+        `stage_file_room_mismatch`。不驗的話，任何拿得到 attachment id 的
         人可以把別間房的檔案掛到這塊板上，而板成員讀得到它——附件的房間
-        邊界會從這裡整條漏掉。
+        邊界會從這裡整條漏掉。檔案庫那一條讓卸除過、或來源房已解除掛接的
+        素材可以重新掛回階段。成功時檔案庫 upsert 一列（更新 last_used_at）。
         """
         _board, _room, me = await _board_writer_v2(
             board_id, x_session_key, x_participant_id, host=host)
@@ -15240,13 +15291,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             (body.attachment_id,))).fetchone()
         if att is None:
             raise _err(404, "attachment_not_found", "找不到這個附件")
-        attached = await (await db.execute(
-            "SELECT 1 FROM board_room WHERE board_id=? AND room_id=?"
-            " AND detached_at IS NULL LIMIT 1",
-            (board_id, att["room_id"]))).fetchone()
-        if attached is None:
+        if not await _board_file_attachable(board_id, att):
             raise _err(400, "stage_file_room_mismatch",
-                       "這個附件不屬於任何掛著這塊板的聊天室")
+                       "這個附件不屬於任何掛著這塊板的聊天室，"
+                       "也不在這塊板的檔案庫裡")
         dup = await (await db.execute(
             "SELECT id FROM board_checklist_file WHERE checklist_id=?"
             " AND attachment_id=?",
@@ -15255,12 +15303,23 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "stage_file_exists", "這份素材已經掛在這個階段上",
                        file_id=dup["id"])
         fid = _uid()
+        now = _now()
         await db.execute(
             "INSERT INTO board_checklist_file (id, checklist_id,"
             " attachment_id, added_by, added_by_name, note, created_at)"
             " VALUES (?,?,?,?,?,?,?)",
             (fid, checklist_id, body.attachment_id, me["session_key"],
-             me["display_name"], body.note.strip(), _now()))
+             me["display_name"], body.note.strip(), now))
+        # 檔案庫記住「這塊板用過這個檔」：新增或更新 last_used_at。不另發事件
+        # ——下面的 `stage_file_added` 已經涵蓋這次動作；hidden 不動
+        await db.execute(
+            "INSERT INTO board_file (board_id, attachment_id, added_by,"
+            " added_by_name, first_added_at, last_used_at)"
+            " VALUES (?,?,?,?,?,?)"
+            " ON CONFLICT(board_id, attachment_id)"
+            " DO UPDATE SET last_used_at=excluded.last_used_at",
+            (board_id, body.attachment_id, me["session_key"],
+             me["display_name"], now, now))
         # 素材掛在 `board_checklist_file`，不是 `board_checklist` 本體——不領
         # 新水位的話，這個階段不會出現在下一次的增量讀取（`board_seq>after`）
         # 裡，剛掛上去的素材對只做增量讀的 agent 等於不存在（除非牠又整份
@@ -15361,6 +15420,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not (me["role"] == "human" or row["added_by"] == me["session_key"]):
             raise _err(403, "human_only",
                        "只有掛上它的人或人類成員可以卸除這份素材")
+        # ⚠️ 只刪階段掛接，**不動 `board_file`**：卸除是「這個階段不用了」，
+        # 板的檔案庫仍記得這份檔，之後可以再掛回來
         await db.execute("DELETE FROM board_checklist_file WHERE id=?",
                          (file_id,))
         # 同 `add_stage_file`：卸除也要讓這個階段重新出現在下一次增量讀取裡，
@@ -15377,6 +15438,220 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _commit_with_retry(db)
         await _notify_board_rooms(board_id)
         return {"removed": True}
+
+    # ---------- 板的檔案庫（board files）----------
+    #
+    # 一塊板「用過哪些檔」要記得住：素材從階段卸除後仍留在檔案庫，可以再掛到
+    # 別的階段。檔案庫是**板層級**的東西，不屬於任何週期——所以登記與改名／
+    # 備註／隱藏不受週期凍結（`objective_closed`）限制；板本身唯讀或已刪除時
+    # 照 `_board_writer_v2` 的板層規則擋。重新掛回階段走既有的 `add_stage_file`，
+    # 週期凍結對它的限制不變。
+
+    async def _board_file_attachable(board_id: str, att) -> bool:
+        """這個附件能不能放進這塊板（登記進檔案庫，或掛上階段）。
+
+        附件的房是這塊板**目前**掛接的房之一，**或**附件已在這塊板自己的
+        `board_file` 裡（含隱藏的）。別塊板的 `board_file` 不算。
+        """
+        db = app.state.db
+        attached = await (await db.execute(
+            "SELECT 1 FROM board_room WHERE board_id=? AND room_id=?"
+            " AND detached_at IS NULL LIMIT 1",
+            (board_id, att["room_id"]))).fetchone()
+        if attached is not None:
+            return True
+        return await (await db.execute(
+            "SELECT 1 FROM board_file WHERE board_id=? AND attachment_id=?"
+            " LIMIT 1", (board_id, att["id"]))).fetchone() is not None
+
+    async def _board_files_view(board_id: str, include_hidden: bool = False,
+                                only: str = "") -> list[dict]:
+        """檔案庫清單（`last_used_at` 新到舊）。`only` 指定時只回那一個附件。
+
+        階段資訊一次查整塊板，不逐檔查（與 `_stage_files` 同一個理由：共用
+        連線，N 次查詢會拖慢 long-poll）。
+        """
+        db = app.state.db
+        sql = (
+            "SELECT bf.attachment_id, bf.added_by, bf.added_by_name,"
+            " bf.first_added_at, bf.last_used_at, bf.hidden, bf.display_name,"
+            " bf.note, a.filename, a.mime, a.size, a.room_id AS src_room_id,"
+            " r.name AS room_name, r.status AS room_status,"
+            " r.visibility AS room_visibility,"
+            " EXISTS (SELECT 1 FROM board_room br"
+            "   WHERE br.board_id=bf.board_id AND br.room_id=a.room_id"
+            "   AND br.detached_at IS NULL) AS room_attached"
+            " FROM board_file bf JOIN attachment a ON a.id = bf.attachment_id"
+            " LEFT JOIN room r ON r.id = a.room_id"
+            " WHERE bf.board_id=?")
+        args: list = [board_id]
+        if only:
+            sql += " AND bf.attachment_id=?"
+            args.append(only)
+        if not include_hidden and not only:
+            sql += " AND bf.hidden=0"
+        sql += " ORDER BY bf.last_used_at DESC, bf.rowid DESC"
+        rows = await (await db.execute(sql, tuple(args))).fetchall()
+        stages: dict[str, list[dict]] = {}
+        for s in await (await db.execute(
+                "SELECT f.id AS file_id, f.attachment_id AS att,"
+                " c.id AS cid, c.title AS title"
+                " FROM board_checklist_file f"
+                " JOIN board_checklist c ON c.id = f.checklist_id"
+                " WHERE c.board_id=? AND c.deleted=0"
+                " ORDER BY f.created_at, f.rowid", (board_id,))).fetchall():
+            stages.setdefault(s["att"], []).append({
+                "checklist_id": s["cid"], "title": s["title"],
+                "file_id": s["file_id"]})
+        return [{
+            "attachment_id": r["attachment_id"],
+            "filename": r["filename"], "mime": r["mime"], "size": r["size"],
+            "display_name": r["display_name"], "note": r["note"],
+            "hidden": bool(r["hidden"]),
+            "added_by": r["added_by"], "added_by_name": r["added_by_name"],
+            "first_added_at": r["first_added_at"],
+            "last_used_at": r["last_used_at"],
+            "source_room": {
+                "id": r["src_room_id"], "name": r["room_name"] or "",
+                "status": r["room_status"] or "",
+                "archived": r["room_status"] == "archived",
+                "visibility": r["room_visibility"] or "",
+                "attached": bool(r["room_attached"]),
+            },
+            "stages": stages.get(r["attachment_id"], []),
+            # 列在檔案庫裡的檔，依 `_board_file_attachable` 的第二條一定放得
+            # 回階段（含隱藏的）；附件列沒了的檔案庫列已隨來源房一起摘掉
+            "reusable": True,
+        } for r in rows]
+
+    @app.get("/api/boards/{board_id}/files",
+             dependencies=[Depends(require_auth)])
+    async def list_board_files(
+        board_id: str,
+        include_hidden: bool = False,
+        session_key: str = "",
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """這塊板的檔案庫。讀取門檻與 `list_stage_files`（讀板）相同。
+
+        預設不含隱藏的；`include_hidden=1` 才含。
+        """
+        await _board_or_404(board_id)
+        actor = await _actor_from_headers(x_session_key, x_participant_id,
+                                          session_key)
+        await _board_member_or_403(board_id, actor, host=host)
+        return {"board_id": board_id,
+                "files": await _board_files_view(board_id, include_hidden)}
+
+    @app.post("/api/boards/{board_id}/files",
+              dependencies=[Depends(require_auth)])
+    async def register_board_file(
+        board_id: str, body: BoardFileRegister,
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """把一個已上傳到掛接房的附件登記進檔案庫，不掛階段。
+
+        App 先走 `POST /api/rooms/{room_id}/attachments` 上傳，再呼叫這裡。
+        房的檢查與 `add_stage_file` 相同（400 `stage_file_room_mismatch`）。
+        已在檔案庫就冪等回現況（`created: false`，不領水位、不記事件）。
+        不受週期凍結限制。
+        """
+        _board, _room, me = await _board_writer_v2(
+            board_id, x_session_key, x_participant_id, host=host)
+        db = app.state.db
+        att = await (await db.execute(
+            "SELECT id, room_id FROM attachment WHERE id=?",
+            (body.attachment_id,))).fetchone()
+        if att is None:
+            raise _err(404, "attachment_not_found", "找不到這個附件")
+        if not await _board_file_attachable(board_id, att):
+            raise _err(400, "stage_file_room_mismatch",
+                       "這個附件不屬於任何掛著這塊板的聊天室，"
+                       "也不在這塊板的檔案庫裡")
+        existing = await (await db.execute(
+            "SELECT 1 FROM board_file WHERE board_id=? AND attachment_id=?",
+            (board_id, body.attachment_id))).fetchone()
+        if existing is not None:
+            files = await _board_files_view(board_id, only=body.attachment_id)
+            return {"file": files[0] if files else None, "created": False,
+                    "board_seq": None}
+        now = _now()
+        await db.execute(
+            "INSERT INTO board_file (board_id, attachment_id, added_by,"
+            " added_by_name, first_added_at, last_used_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (board_id, body.attachment_id, me["session_key"],
+             me["display_name"], now, now))
+        seq = await _next_board_seq(_room, board_id)
+        await _record_board_event(
+            board_id, seq, "board_file_added", actor=me["session_key"],
+            actor_name=me["display_name"], origin_room_id=_room,
+            item_kind="board_file", item_id=body.attachment_id,
+            payload={"attachment_id": body.attachment_id})
+        await _commit_with_retry(db)
+        await _notify_board_rooms(board_id)
+        files = await _board_files_view(board_id, only=body.attachment_id)
+        return {"file": files[0] if files else None, "created": True,
+                "board_seq": seq}
+
+    @app.patch("/api/boards/{board_id}/files/{attachment_id}",
+               dependencies=[Depends(require_auth)])
+    async def update_board_file(
+        board_id: str, attachment_id: str, body: BoardFilePatch,
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """改檔案庫裡一份檔的 `display_name`／`note`／`hidden`（沒帶的不動）。
+
+        寫入權限與新增階段素材同一條（板的寫入者）。不受週期凍結限制。
+        值與現況完全相同時不領水位、不記事件（`changed: false`）。
+        """
+        _board, _room, me = await _board_writer_v2(
+            board_id, x_session_key, x_participant_id, host=host)
+        sent = body.model_fields_set & {"display_name", "note", "hidden"}
+        if not sent or any(getattr(body, f) is None for f in sent):
+            raise _err(422, "board_file_patch_empty",
+                       "至少要帶 display_name、note、hidden 其中一個，且不能是 null")
+        db = app.state.db
+        row = await (await db.execute(
+            "SELECT * FROM board_file WHERE board_id=? AND attachment_id=?",
+            (board_id, attachment_id))).fetchone()
+        if row is None:
+            raise _err(404, "board_file_not_found", "檔案庫裡沒有這份檔")
+        new = {}
+        if "display_name" in sent:
+            new["display_name"] = body.display_name.strip()
+        if "note" in sent:
+            new["note"] = body.note.strip()
+        if "hidden" in sent:
+            new["hidden"] = 1 if body.hidden else 0
+        changed = [f for f, v in new.items() if row[f] != v]
+        seq = None
+        if changed:
+            sets = ", ".join(f"{f}=?" for f in changed)
+            await db.execute(
+                f"UPDATE board_file SET {sets}"
+                " WHERE board_id=? AND attachment_id=?",
+                (*[new[f] for f in changed], board_id, attachment_id))
+            seq = await _next_board_seq(_room, board_id)
+            payload: dict = {"attachment_id": attachment_id, "fields": changed}
+            if "hidden" in changed:
+                payload["hidden"] = bool(new["hidden"])
+            await _record_board_event(
+                board_id, seq, "board_file_updated", actor=me["session_key"],
+                actor_name=me["display_name"], origin_room_id=_room,
+                item_kind="board_file", item_id=attachment_id,
+                payload=payload)
+            await _commit_with_retry(db)
+            await _notify_board_rooms(board_id)
+        files = await _board_files_view(board_id, only=attachment_id)
+        return {"file": files[0] if files else None,
+                "changed": bool(changed), "board_seq": seq}
 
     @app.get("/api/rooms/{room_id}/updates", dependencies=[Depends(require_auth)])
     async def wait_updates(
@@ -16355,7 +16630,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     async def _attachment_reader_or_403(
         room_id: str, participant_id: str | None, host: bool,
-        session_key: str | None,
+        session_key: str | None, attachment_id: str | None = None,
     ) -> None:
         """誰讀得到一個附件：房內成員，**或掛接房的板成員**。
 
@@ -16366,6 +16641,10 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         擴的是**讀取**，而且只擴到「這個附件的房掛著的板」的成員：附件的
         房間邊界仍然在，只是多認一種在場證明。
+
+        檔案庫（`board_file`）同理：附件在某塊板的檔案庫裡，那塊板的成員也
+        讀得到——來源房解除掛接後，檔案庫仍列得出那份檔，卻打不開的話等於
+        沒有檔案庫。
         """
         try:
             await _member_or_403(room_id, participant_id, host)
@@ -16380,6 +16659,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             for r in rows:
                 if await _board_role(r["board_id"], actor, host):
                     return
+            if attachment_id:
+                libs = await (await app.state.db.execute(
+                    "SELECT board_id FROM board_file WHERE attachment_id=?",
+                    (attachment_id,))).fetchall()
+                for r in libs:
+                    if await _board_role(r["board_id"], actor, host):
+                        return
             raise
 
     @app.get("/api/attachments/{attachment_id}/meta",
@@ -16404,7 +16690,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         # 附件跟著訊息走，門檻就跟著訊息一樣：非成員讀不到房內的檔案
         await _attachment_reader_or_403(row["room_id"], x_participant_id,
-                                        host, x_session_key)
+                                        host, x_session_key, row["id"])
         meta = dict(row)
         meta["is_image"] = meta["mime"].startswith("image/")
         return {"attachment": meta}
@@ -16424,7 +16710,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         if row is None:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         await _attachment_reader_or_403(row["room_id"], x_participant_id,
-                                        host, x_session_key)
+                                        host, x_session_key, row["id"])
         path = _blob_path(row["sha256"])
         if not path.exists():
             # metadata 在、實體不在：備份只帶走 db 沒帶 attachments/ 就會這樣，

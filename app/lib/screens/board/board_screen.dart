@@ -18,6 +18,7 @@ import '../../widgets/empty_error_states.dart';
 import '../../core/errors/api_exception.dart';
 import '../../core/host_reason.dart';
 import '../../api/board_api.dart' show SplitInboxResult;
+import '../../widgets/board_files.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/reveal.dart';
 import '../../widgets/stage_files.dart';
@@ -589,6 +590,12 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
       !(_readOnly || frozen || widget.roomId == null || _actions == null) &&
       _boardIdOrNull != null;
 
+  /// 這個階段現在能不能「從檔案庫挑」。與 [_canAddStageFile] 同一組唯讀／
+  /// 凍結條件，但**不要求房軸**：從庫裡挑不必上傳，板軸的寫入身分
+  /// （session key，見 [_actions]）足以呼叫掛接。
+  bool _canPickStageFile(bool frozen) =>
+      !(_readOnly || frozen || _actions == null) && _boardIdOrNull != null;
+
   /// 把 [child]（一個階段區段）做成 OS 檔案的落點，放下的檔案掛成該階段的
   /// 素材。不能新增素材時不掛（[StageFileDropTarget] 收到 null 就原樣回傳）。
   Widget _stageFileDropTarget(BoardChecklist c, bool frozen, Widget child) {
@@ -987,6 +994,21 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
             name: _roomSupervisor(snap)?.displayName ?? '',
             onTap: () => showSupervisorPanel(context,
                 boardId: _boardIdOrNull!, roomId: widget.roomId),
+          ),
+        ],
+        // 檔案庫（這塊板用過的檔）。和設定鈕同一種形式：頁首鈕進子路由。
+        // 所有成員都進得去；寫入權限在檔案庫頁裡另判
+        if (_boardIdOrNull != null) ...[
+          const SizedBox(width: 8),
+          IconButton(
+            key: const ValueKey('board-files-entry'),
+            tooltip: AppLocalizations.of(context).boardFilesTitle,
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.folder_open_outlined, size: 18, color: s.inkSoft),
+            onPressed: () => context.go(widget.roomId != null
+                ? '/rooms/${widget.roomId}/board/files'
+                    '?board=${_boardIdOrNull!}'
+                : '/boards/${_boardIdOrNull!}/files'),
           ),
         ],
         // 設定鈕固定在最右：上面那排徽章（聊天室、Supervisor）排在它左邊。
@@ -2315,6 +2337,18 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
                         boardId: _boardIdOrNull!,
                         checklistId: c.id,
                         roomId: widget.roomId!,
+                        actions: _actions!,
+                      ),
+              onPickFromLibrary: !_canPickStageFile(frozen)
+                  ? null
+                  : () => pickBoardFileForStage(
+                        context,
+                        boardId: _boardIdOrNull!,
+                        roomId: widget.roomId,
+                        checklistId: c.id,
+                        attachedAttachmentIds: {
+                          for (final f in c.files) f.attachmentId,
+                        },
                         actions: _actions!,
                       ),
             ),

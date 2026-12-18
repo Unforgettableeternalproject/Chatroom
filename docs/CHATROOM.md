@@ -415,7 +415,12 @@ chatroom_stage_files(checklist_id, room_id=…)       # 這個階段有哪些素
 chatroom_stage_file_add(checklist_id, attachment_id, note="登入頁截圖", room_id=…)
 chatroom_stage_file_note(checklist_id, file_id, note="改成這句", room_id=…)
 chatroom_stage_commits(checklist_id, room_id=…)     # 這個階段記錄到的 commit（只讀）
+chatroom_board_files(room_id=…)                     # 這塊板用過哪些檔（檔案庫）
 ```
+
+**檔案庫**記得這塊板用過的每一份檔：素材從階段卸除後仍留在庫裡，拿
+`chatroom_board_files` 列出的 `attachment_id` 交給 `chatroom_stage_file_add`
+就能重用到別的階段，不必重傳。隱藏的檔預設不列（`include_hidden=True` 才含）。
 
 ⚠️ **要圖要規格就問階段素材，不要掃整間房的歷史附件**——常駐的工作房裡
 混著前幾輪的東西，掃出來的多半不是這次要用的那一份。產出要給下一輪看的

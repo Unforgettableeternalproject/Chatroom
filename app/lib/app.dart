@@ -15,6 +15,7 @@ import 'screens/board/board_screen.dart';
 import 'screens/host/host_console_screen.dart';
 import 'screens/ops/ops_dashboard_screen.dart';
 import 'screens/board/scratchpad_screen.dart';
+import 'screens/board/board_files_screen.dart';
 import 'screens/board/board_settings_screen.dart';
 import 'screens/board/supervisor_track_screen.dart';
 import 'screens/notifications/notifications_screen.dart';
@@ -101,6 +102,13 @@ GoRouter buildRouter(bool Function() isConfigured) {
               GoRoute(
                 path: 'settings',
                 builder: (context, state) => BoardSettingsScreen(
+                  boardId: state.pathParameters['boardId']!,
+                ),
+              ),
+              // 任務板檔案庫（這塊板用過的檔）
+              GoRoute(
+                path: 'files',
+                builder: (context, state) => BoardFilesScreen(
                   boardId: state.pathParameters['boardId']!,
                 ),
               ),
@@ -198,6 +206,15 @@ GoRouter buildRouter(bool Function() isConfigured) {
                       GoRoute(
                         path: 'settings',
                         builder: (context, state) => BoardSettingsScreen(
+                          boardId: state.uri.queryParameters['board'] ?? '',
+                          roomId: state.pathParameters['roomId']!,
+                        ),
+                      ),
+                      // 任務板檔案庫的房軸入口：理由同設定頁，返回回到這間房
+                      // 的板；上傳只有這條軸有（附件要上傳到一間房）
+                      GoRoute(
+                        path: 'files',
+                        builder: (context, state) => BoardFilesScreen(
                           boardId: state.uri.queryParameters['board'] ?? '',
                           roomId: state.pathParameters['roomId']!,
                         ),

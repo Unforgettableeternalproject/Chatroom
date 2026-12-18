@@ -442,19 +442,18 @@ async def test_readonly_token_cannot_read_stage_commits(tmp_path):
 
 async def test_existing_db_at_current_version_gets_the_table_without_a_bump(
         tmp_path):
-    """user_version=14 的舊庫（沒有這張表）開啟後表存在、版本仍是 14。"""
+    """已在目前版次的舊庫（沒有這張表）開啟後表存在、版本不變。"""
     path = str(tmp_path / "old.db")
     db = await open_db(path)
     await db.close()
     async with aiosqlite.connect(path) as raw:
         await raw.execute("DROP TABLE agent_run_commit")
-        await raw.execute("PRAGMA user_version=14")
+        await raw.execute(f"PRAGMA user_version={DATA_VERSION}")
         await raw.commit()
         tables = {r[0] for r in await (await raw.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")).fetchall()}
         assert "agent_run_commit" not in tables
 
-    assert DATA_VERSION == 14
     db = await open_db(path)
     try:
         cols = {r[1] for r in await (await db.execute(
@@ -467,6 +466,6 @@ async def test_existing_db_at_current_version_gets_the_table_without_a_bump(
         assert {"idx_agent_run_commit_checklist",
                 "idx_agent_run_commit_run"} <= idx
         assert (await (await db.execute(
-            "PRAGMA user_version")).fetchone())[0] == 14
+            "PRAGMA user_version")).fetchone())[0] == DATA_VERSION
     finally:
         await db.close()

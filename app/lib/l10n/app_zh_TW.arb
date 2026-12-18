@@ -9786,5 +9786,123 @@
   "readonlyShownNote": "請立即複製保存這個權杖。",
   "@readonlyShownNote": {
     "description": "唯讀權杖只顯示一次的提醒"
+  },
+  "boardFilesTitle": "檔案庫",
+  "@boardFilesTitle": {
+    "description": "任務板檔案庫：頁首入口與頁標題"
+  },
+  "boardFilesSearchHint": "搜尋名稱或備註",
+  "@boardFilesSearchHint": {
+    "description": "檔案庫：搜尋框提示"
+  },
+  "boardFilesShowHidden": "顯示已隱藏",
+  "@boardFilesShowHidden": {
+    "description": "檔案庫：顯示已隱藏的切換"
+  },
+  "boardFilesUpload": "上傳檔案",
+  "@boardFilesUpload": {
+    "description": "檔案庫：上傳按鈕（只有房軸有）"
+  },
+  "boardFilesEmpty": "檔案庫還沒有檔案",
+  "@boardFilesEmpty": {
+    "description": "檔案庫：空狀態"
+  },
+  "boardFilesNoMatch": "沒有符合的檔案",
+  "@boardFilesNoMatch": {
+    "description": "檔案庫：搜尋沒有結果"
+  },
+  "boardFilesHiddenTag": "已隱藏",
+  "@boardFilesHiddenTag": {
+    "description": "檔案庫：已隱藏標籤"
+  },
+  "boardFilesSourceRoom": "來源：{name}",
+  "@boardFilesSourceRoom": {
+    "description": "檔案庫：來源房名稱",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "boardFilesSourceArchived": "來源房已封存",
+  "@boardFilesSourceArchived": {
+    "description": "檔案庫：來源房已封存標籤"
+  },
+  "boardFilesSourceDetached": "來源房已解除",
+  "@boardFilesSourceDetached": {
+    "description": "檔案庫：來源房已不掛在這塊板上的標籤"
+  },
+  "boardFilesOnStages": "掛在 {titles}",
+  "@boardFilesOnStages": {
+    "description": "檔案庫：這份檔目前掛在哪些階段",
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "boardFilesAttachToStage": "掛到階段",
+  "@boardFilesAttachToStage": {
+    "description": "檔案庫：掛到階段按鈕"
+  },
+  "boardFilesEdit": "改名與備註",
+  "@boardFilesEdit": {
+    "description": "檔案庫：改顯示名與備註"
+  },
+  "boardFilesDisplayNameLabel": "顯示名",
+  "@boardFilesDisplayNameLabel": {
+    "description": "檔案庫：顯示名欄位標籤"
+  },
+  "boardFilesDisplayNameHint": "留白則用檔名",
+  "@boardFilesDisplayNameHint": {
+    "description": "檔案庫：顯示名欄位提示"
+  },
+  "boardFilesNoteLabel": "備註",
+  "@boardFilesNoteLabel": {
+    "description": "檔案庫：備註欄位標籤"
+  },
+  "boardFilesHide": "隱藏",
+  "@boardFilesHide": {
+    "description": "檔案庫：隱藏按鈕"
+  },
+  "boardFilesUnhide": "取消隱藏",
+  "@boardFilesUnhide": {
+    "description": "檔案庫：取消隱藏按鈕"
+  },
+  "boardFilesPickFromLibrary": "從檔案庫挑",
+  "@boardFilesPickFromLibrary": {
+    "description": "階段素材列：從檔案庫挑按鈕"
+  },
+  "boardFilesPickTitle": "從檔案庫挑",
+  "@boardFilesPickTitle": {
+    "description": "從檔案庫挑對話框標題"
+  },
+  "boardFilesPickEmpty": "檔案庫裡沒有可挑的檔",
+  "@boardFilesPickEmpty": {
+    "description": "從檔案庫挑：沒有候選"
+  },
+  "boardFilesStageHas": "已掛上",
+  "@boardFilesStageHas": {
+    "description": "掛到階段：這份檔已在該階段"
+  },
+  "boardFilesStageFrozen": "週期已收尾",
+  "@boardFilesStageFrozen": {
+    "description": "掛到階段：週期凍結，不可選"
+  },
+  "boardFilesNoStage": "板上沒有可掛的階段",
+  "@boardFilesNoStage": {
+    "description": "掛到階段：沒有階段可選"
+  },
+  "boardFilesErrorNotFound": "檔案庫裡沒有這份檔",
+  "@boardFilesErrorNotFound": {
+    "description": "Hub 回 404 board_file_not_found"
+  },
+  "boardFilesErrorPatchEmpty": "沒有要改的內容",
+  "@boardFilesErrorPatchEmpty": {
+    "description": "Hub 回 422 board_file_patch_empty"
+  },
+  "boardFilesErrorRoomMismatch": "這份檔不屬於這塊板",
+  "@boardFilesErrorRoomMismatch": {
+    "description": "Hub 回 400 stage_file_room_mismatch"
   }
 }

@@ -2472,8 +2472,11 @@ def chatroom_stage_file_add(checklist_id: str, attachment_id: str,
     ``attachment_id`` 要先存在：用 ``chatroom_send_file`` 傳進房裡，或拿
     房內訊息上的附件 id。這裡做的是「掛上去」，不是上傳。
 
-    ⚠️ 附件必須屬於**掛著這塊板的某一間房**，否則 Hub 回
-    ``stage_file_room_mismatch``——附件的房間邊界不會因為它上了板就消失。
+    ⚠️ 附件必須屬於**掛著這塊板的某一間房**，**或已在這塊板的檔案庫裡**
+    （``chatroom_board_files`` 列的 ``attachment_id``，含隱藏的）才掛得上，
+    否則 Hub 回 ``stage_file_room_mismatch``——附件的房間邊界不會因為它上了
+    板就消失。卸除過的素材、來源房已解除掛接的素材，用檔案庫裡的附件 id
+    就能**重用**，不必重新上傳。
 
     ``note`` 寫一句「這份素材是什麼」（上限 500 字）。寫錯了用
     ``chatroom_stage_file_note`` 改，不必卸下來重掛。同一個附件重複掛回
@@ -2486,6 +2489,36 @@ def chatroom_stage_file_add(checklist_id: str, attachment_id: str,
     out = _board_scoped_request(
         "POST", f"/api/boards/{bid}/checklists/{checklist_id}/files",
         json={"attachment_id": attachment_id, "note": note})
+    if isinstance(out, dict):
+        out["resolved_board_id"] = bid
+    return out
+
+
+@tool()
+@_guard
+def chatroom_board_files(board_id: str = "", room_id: str = "",
+                         include_hidden: bool = False) -> dict:
+    """看這塊板的**檔案庫**：這塊板用過哪些檔。
+
+    素材從階段卸除後仍留在檔案庫，可以用 ``chatroom_stage_file_add`` 搭配
+    這裡的 ``attachment_id`` 再掛到別的階段（重用，不必重傳）。板用
+    ``board_id`` 或 ``room_id`` 指定，**只能給一個**。預設不含被隱藏的；
+    ``include_hidden=True`` 才含。
+
+    每一份回 ``attachment_id`` / ``filename`` / ``mime`` / ``size`` /
+    ``display_name``（空字串＝用原檔名）/ ``note`` / ``hidden`` /
+    ``added_by_name`` / ``first_added_at`` / ``last_used_at`` /
+    ``source_room``（``id`` / ``name`` / ``archived`` / ``attached``）/
+    ``stages``（現在掛在哪些階段：``checklist_id`` / ``title``）/
+    ``reusable``。依 ``last_used_at`` 新到舊。要拿檔案本體用
+    ``chatroom_get_file(attachment_id)``。
+
+    ⚠️ 來源房被永久刪除時，那間房的檔會從檔案庫消失。
+    """
+    bid = _resolve_board_id(room_id, board_id)
+    out = _board_scoped_request(
+        "GET", f"/api/boards/{bid}/files",
+        params={"include_hidden": 1} if include_hidden else None)
     if isinstance(out, dict):
         out["resolved_board_id"] = bid
     return out

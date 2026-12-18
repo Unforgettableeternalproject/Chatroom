@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../models/board.dart';
+import '../models/board_file.dart';
 import '../models/board_contributions.dart';
 import '../models/release.dart';
 import '../models/stage_file.dart';
@@ -1094,6 +1095,71 @@ class BoardsApi {
           '/api/boards/$boardId/checklists/$checklistId/files/$fileId',
           options: _actor(participantId, sessionKey),
         );
+      });
+
+  /// 這塊板的檔案庫（用過的檔）。依 `last_used_at` 新到舊。
+  ///
+  /// [includeHidden] 為 true 時連隱藏的也回；預設不含。身分兩條都收，
+  /// 規則同 [stageFiles]。
+  Future<List<BoardFile>> boardFiles(
+    String boardId, {
+    bool includeHidden = false,
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '/api/boards/$boardId/files',
+          queryParameters: {if (includeHidden) 'include_hidden': 1},
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFile.listFrom(res.data?['files']);
+      });
+
+  /// 把一份已上傳到掛接房的附件登記進檔案庫，**不掛階段**。
+  ///
+  /// 上傳走既有的 `POST /api/rooms/{rid}/attachments`，這裡只登記。已在
+  /// 檔案庫時 Hub 冪等回現況（`created: false`）。不受週期凍結限制。
+  Future<BoardFileRegistered> registerBoardFile(
+    String boardId, {
+    required String attachmentId,
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/boards/$boardId/files',
+          data: {'attachment_id': attachmentId},
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFileRegistered.fromJson(res.data ?? const {});
+      });
+
+  /// 改檔案庫裡一份檔的顯示名、備註、隱藏狀態。
+  ///
+  /// ⚠️ **只送有給的欄位**：Hub 把 `null` 當成「這欄沒帶且不合法」回 422
+  /// `board_file_patch_empty`，所以沒要改的欄位不能送 null。空字串是有意義
+  /// 的值（清掉顯示名／備註）。
+  Future<BoardFileUpdated> updateBoardFile(
+    String boardId,
+    String attachmentId, {
+    String? displayName,
+    String? note,
+    bool? hidden,
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.patch<Map<String, dynamic>>(
+          '/api/boards/$boardId/files/$attachmentId',
+          data: {
+            'display_name': ?displayName,
+            'note': ?note,
+            'hidden': ?hidden,
+          },
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFileUpdated.fromJson(res.data ?? const {});
       });
 
   /// 兩條身分都帶得上的 options。素材可以從房軸掛（聊天室裡的附件）也可以
