@@ -60,6 +60,8 @@
   "settingsNotifyAll": "All messages",
   "settingsNotifyMentions": "Mentions only",
   "settingsNotifyOff": "Off",
+  "settingsNotifySoundLabel": "Notification sound",
+  "settingsNotifySoundPreview": "Preview",
   "settingsCodexThreadHint": "Override thread id (optional)",
   "settingsCodexThreadsBusy": "Local Codex: {total} threads ({busy} busy)",
   "settingsCodexThreadsIdle": "Local Codex: {total} threads (all idle)",

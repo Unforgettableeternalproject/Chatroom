@@ -113,6 +113,9 @@ flutter:
     - assets/tray_template.png
     # 慶祝模式的音效（lib/celebration）
     - assets/sounds/partyblower.mp3
+    # 通知提示音（lib/notifications/notification_sound.dart），自製合成，
+    # 出處見 assets/sounds/LICENSES.md
+    - assets/sounds/notify.wav
 
   # To add assets to your application, add an assets section, like this:
   # assets:

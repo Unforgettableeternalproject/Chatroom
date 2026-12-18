@@ -9,6 +9,7 @@ import 'core/window/window_tray.dart';
 import 'l10n/l10n.dart';
 import 'notifications/local_notifier.dart';
 import 'notifications/notification_center.dart' show notificationTargetPath;
+import 'notifications/notification_sound.dart';
 import 'screens/assignments/assignment_screen.dart';
 import 'screens/board/board_screen.dart';
 import 'screens/host/host_console_screen.dart';
@@ -234,6 +235,9 @@ class _ChatroomAppState extends ConsumerState<ChatroomApp> {
       WindowTray.instance.showWindow();
       _router.go(notificationTargetPath(target));
     };
+    LocalNotifier.instance
+      ..sound = ref.read(notificationSoundProvider)
+      ..soundEnabled = () => ref.read(appConfigProvider).notifySound;
     LocalNotifier.instance.init();
     // 派工例外的通知：掉線與逾時要有人立刻知道，而那兩件事不會出現在
     // 訊息流的通知管線裡（房內那句 system 訊息不發通知）

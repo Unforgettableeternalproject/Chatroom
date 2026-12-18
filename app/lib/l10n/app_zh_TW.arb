@@ -253,6 +253,14 @@
   "@settingsNotifyOff": {
     "description": "通知模式：關閉"
   },
+  "settingsNotifySoundLabel": "通知音效",
+  "@settingsNotifySoundLabel": {
+    "description": "個人化分頁：通知提示音開關"
+  },
+  "settingsNotifySoundPreview": "試聽",
+  "@settingsNotifySoundPreview": {
+    "description": "通知提示音的試聽按鈕"
+  },
   "settingsCodexThreadHint": "覆寫 thread id（選填）",
   "@settingsCodexThreadHint": {
     "description": "Codex thread id 欄位的提示文字"

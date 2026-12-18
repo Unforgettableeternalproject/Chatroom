@@ -61,6 +61,8 @@
   "settingsNotifyAll": "所有讯息",
   "settingsNotifyMentions": "仅提及我时",
   "settingsNotifyOff": "关闭",
+  "settingsNotifySoundLabel": "通知音效",
+  "settingsNotifySoundPreview": "试听",
   "settingsCodexThreadHint": "覆写 thread id（选填）",
   "settingsCodexThreadsBusy": "本机 Codex：{total} 个（{busy} 个处理中）",
   "settingsCodexThreadsIdle": "本机 Codex：{total} 个（都闲着）",
