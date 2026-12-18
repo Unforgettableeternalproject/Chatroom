@@ -286,6 +286,7 @@ HOST_PARTY = "host"
 READONLY_TOKEN_ALLOWED: tuple[tuple[str, str], ...] = (
     ("GET", "/api/health"),
     ("GET", "/api/ops/digest"),
+    ("GET", "/api/ops/my-activity"),
     ("GET", "/api/boards"),
     ("GET", "/api/boards/{}/cycles"),
     ("GET", "/api/boards/{}/events"),
@@ -20388,6 +20389,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                        f"區間不能超過 {DIGEST_MAX_DAYS} 天")
         return start_u, end_u
 
+    def _require_digest_reader(request: Request) -> None:
+        """每日彙總與「我的活動」共用的讀取權限：唯讀權杖或人類憑證。"""
+        is_ro = getattr(request.state, "readonly_token", False)
+        if not is_ro and not (
+                getattr(request.state, "is_root_token", False)
+                and _is_human_credential(request)):
+            raise _err(403, "digest_forbidden",
+                       "每日彙總需要人類憑證或唯讀權杖")
+
     @app.get("/api/ops/digest", dependencies=[Depends(require_auth)])
     async def ops_digest(
         request: Request,
@@ -20407,12 +20417,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         私人房規則：只列主持人本人建立的、且不回房名；別人建立的私人房
         完全不出現（連數量都不洩漏）。私人板同理。
         """
-        is_ro = getattr(request.state, "readonly_token", False)
-        if not is_ro and not (
-                getattr(request.state, "is_root_token", False)
-                and _is_human_credential(request)):
-            raise _err(403, "digest_forbidden",
-                       "每日彙總需要人類憑證或唯讀權杖")
+        _require_digest_reader(request)
         start, end = _digest_range(date.strip(), tz, since.strip(),
                                    until.strip())
         lo, hi = start.isoformat(), end.isoformat()
@@ -20518,6 +20523,193 @@ def create_app(config: Config | None = None) -> FastAPI:
             "cycles": cycles,
             "tasks_completed": tasks_completed,
         }
+
+    @app.get("/api/ops/my-activity", dependencies=[Depends(require_auth)])
+    async def ops_my_activity(
+        request: Request,
+        date: str = "",
+        tz: str = "UTC",
+        since: str = "",
+        until: str = "",
+    ):
+        """「我在的房間」活動，只回數量與房名、板名（私人的也回名稱）；
+        訊息內容、卡片標題、成員名字都不回。
+
+        權限與區間解析同 `/api/ops/digest`。「我」＝`session.party='host'` 的
+        所有 session（`.env` 的兩把憑證，不比對名字）；開放模式沒有身分，
+        一律視為沒有「我」。「我在的房間」＝區間內有任一「我」的成員在房：
+        `joined_at < 區間結束` 且（`left_at IS NULL` 或 `left_at >= 區間開始`）。
+        """
+        _require_digest_reader(request)
+        start, end = _digest_range(date.strip(), tz, since.strip(),
+                                   until.strip())
+        lo, hi = start.isoformat(), end.isoformat()
+        db = app.state.db
+        zero_runs = {"done": 0, "failed": 0, "cancelled": 0, "active": 0}
+
+        def _out(rooms_present=0, rooms=None, agents=None, runs=None,
+                 boards=None):
+            boards = boards or []
+            return {
+                "data_version": DATA_VERSION,
+                "app_version": app.version,
+                "range": {"since": lo, "until": hi, "tz": tz or "UTC",
+                          "date": date.strip() or None},
+                "rooms_present": rooms_present,
+                "rooms": rooms or [],
+                "agents": agents or {
+                    "joined": 0,
+                    "by_route": {"run": 0, "assignment": 0, "self": 0},
+                    "by_kind": {}},
+                "runs": runs or zero_runs,
+                "boards": boards,
+                "tasks_completed": sum(b["tasks_done"] for b in boards),
+            }
+
+        # 開放模式沒有身分：沒有「我」，也就沒有「我在的房間」
+        if not cfg.api_token:
+            return _out()
+
+        host_actor_keys = await _host_actor_keys()
+        mine_join = (" JOIN session s ON s.session_key=p.session_key"
+                     " AND s.party=?")
+
+        # 我在的房間（含沒有訊息的；私人房只要是成員就算）
+        cur = await db.execute(
+            "SELECT r.id, r.name, r.kind, r.visibility FROM room r"
+            " WHERE r.id IN (SELECT p.room_id FROM participant p"
+            + mine_join +
+            "   WHERE p.joined_at<? AND (p.left_at IS NULL OR p.left_at>=?))",
+            (HOST_PARTY, hi, lo))
+        my_rooms = {r["id"]: r for r in await cur.fetchall()}
+
+        # 訊息：只算 chat、未刪除。my＝「我」的人類成員；agent＝其餘 agent
+        # （不分是不是我的）；其他人類只進 message_count
+        cur = await db.execute(
+            "SELECT m.room_id AS rid, COUNT(*) AS n,"
+            " SUM(CASE WHEN p.role='human' AND s.party=? THEN 1 ELSE 0 END)"
+            "   AS mine,"
+            " SUM(CASE WHEN p.role IS NOT NULL AND p.role!='human'"
+            "     THEN 1 ELSE 0 END) AS agents"
+            " FROM message m"
+            " LEFT JOIN participant p ON p.id=m.sender_id"
+            " LEFT JOIN session s ON s.session_key=p.session_key"
+            " WHERE m.kind='chat' AND m.deleted=0"
+            "   AND m.created_at>=? AND m.created_at<?"
+            " GROUP BY m.room_id", (HOST_PARTY, lo, hi))
+        msg_stats = {r["rid"]: r for r in await cur.fetchall()
+                     if r["rid"] in my_rooms}
+
+        # 派出的 agent：區間內加入的「我」這一群 agent，session_key 去重。
+        # route：run（participant.run_id）> assignment（同房、對象是它、
+        # accepted）> self
+        cur = await db.execute(
+            "SELECT room_id, target_session_key FROM assignment"
+            " WHERE status='accepted'")
+        accepted = {(r["room_id"], r["target_session_key"])
+                    for r in await cur.fetchall()}
+        cur = await db.execute(
+            "SELECT p.room_id, p.session_key, p.kind, p.run_id"
+            " FROM participant p" + mine_join +
+            " WHERE p.role!='human' AND p.joined_at>=? AND p.joined_at<?"
+            " ORDER BY p.joined_at, p.id", (HOST_PARTY, lo, hi))
+        rank = {"run": 2, "assignment": 1, "self": 0}
+        agent_route: dict[str, str] = {}
+        agent_kind: dict[str, str] = {}
+        room_agents: dict[str, set[str]] = {}
+        for r in await cur.fetchall():
+            if r["room_id"] not in my_rooms:
+                continue
+            key = r["session_key"]
+            if r["run_id"]:
+                route = "run"
+            elif (r["room_id"], key) in accepted:
+                route = "assignment"
+            else:
+                route = "self"
+            if key not in agent_route or rank[route] > rank[agent_route[key]]:
+                agent_route[key] = route
+            agent_kind.setdefault(key, r["kind"])
+            room_agents.setdefault(r["room_id"], set()).add(key)
+        by_route = {"run": 0, "assignment": 0, "self": 0}
+        for route in agent_route.values():
+            by_route[route] += 1
+        by_kind: dict[str, int] = {}
+        for kind in agent_kind.values():
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+
+        rooms = []
+        for rid, st in msg_stats.items():
+            room = my_rooms[rid]
+            private = room["visibility"] == "private"
+            rooms.append({
+                "id": rid,
+                "name": room["name"],
+                "kind": room["kind"],
+                "is_private": private,
+                "message_count": st["n"],
+                "my_messages": st["mine"] or 0,
+                "agent_messages": st["agents"] or 0,
+                "agents_joined": len(room_agents.get(rid, ())),
+            })
+        rooms.sort(key=lambda r: (-r["message_count"], r["id"]))
+
+        # 派工：結束時間落在區間內依結果計數；active＝目前未結束
+        # （handoff 已有 ended_at，屬於結束，不算 active）。只在區間涵蓋
+        # 「現在」時回報，其餘為 0
+        # 只算派在「我在的房間」的派工
+        runs = dict(zero_runs)
+        cur = await db.execute(
+            "SELECT room_id, status FROM agent_run"
+            " WHERE status IN ('done','failed','cancelled')"
+            "   AND ended_at>=? AND ended_at<?", (lo, hi))
+        for r in await cur.fetchall():
+            if r["room_id"] in my_rooms:
+                runs[r["status"]] += 1
+        if end >= datetime.now(timezone.utc) - timedelta(minutes=1):
+            cur = await db.execute(
+                "SELECT room_id FROM agent_run"
+                " WHERE status IN ('queued','claimed','running','limited')")
+            runs["active"] = sum(1 for r in await cur.fetchall()
+                                 if r["room_id"] in my_rooms)
+
+        # 板：區間內有卡完成，且掛在我在的房間或擁有者是「我」
+        cur = await db.execute(
+            "SELECT board_id, COUNT(*) AS n FROM board_task"
+            " WHERE deleted=0 AND status='done'"
+            "   AND completed_at>=? AND completed_at<? GROUP BY board_id",
+            (lo, hi))
+        boards = []
+        for r in await cur.fetchall():
+            board = await (await db.execute(
+                "SELECT id, name, status, visibility, owner_actor_key"
+                " FROM board WHERE id=?", (r["board_id"],))).fetchone()
+            if board is None or board["status"] == "deleted":
+                continue
+            mine = board["owner_actor_key"] in host_actor_keys
+            if not mine:
+                cur2 = await db.execute(
+                    "SELECT room_id FROM board_room"
+                    " WHERE board_id=? AND detached_at IS NULL",
+                    (board["id"],))
+                mine = any(x["room_id"] in my_rooms
+                           for x in await cur2.fetchall())
+            if not mine:
+                continue
+            private = board["visibility"] == "private"
+            boards.append({
+                "id": board["id"],
+                "name": board["name"],
+                "is_private": private,
+                "tasks_done": r["n"],
+            })
+        boards.sort(key=lambda b: (-b["tasks_done"], b["id"]))
+
+        return _out(
+            rooms_present=len(my_rooms), rooms=rooms,
+            agents={"joined": len(agent_route), "by_route": by_route,
+                    "by_kind": by_kind},
+            runs=runs, boards=boards)
 
     @app.get("/api/health")
     async def health():
