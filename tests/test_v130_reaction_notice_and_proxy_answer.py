@@ -252,7 +252,7 @@ async def test_migration_14_backfills_answered_by_and_is_idempotent(tmp_path):
         "SELECT answered_by, target_id FROM question")).fetchone()
     assert row["answered_by"] == row["target_id"]
     assert (await (await db.execute("PRAGMA user_version")).fetchone())[0] \
-        == DATA_VERSION == 14
+        == DATA_VERSION
     await db.close()
     db = await open_db(path)  # 再開一次不出錯
     await db.close()

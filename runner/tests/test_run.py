@@ -612,7 +612,7 @@ async def test_single_writer_off_runs_in_parallel(
     其中一筆還是排在鎖後面，等於這個開關沒有作用。
 
     派工前的同步（fetch ＋ ff-only）仍然序列化（敏卡裁決 09/21）：兩筆同時
-    在同一份工作樹上 pull 會 fatal，輸的那筆會以 `sync_not_fast_forward`
+    在同一份工作樹上 fetch／merge 會搶 git 的鎖，輸的那筆會以 `sync_not_fast_forward`
     收場——那是並行的副作用，不是它自己的問題。
     """
     _app, client = hub_app
@@ -967,6 +967,16 @@ def test_argv_preauthorizes_tools(tmp_path, work_repo):
     assert "mcp__chatroom__*" in investigate
     for name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         assert name not in investigate, "investigate 是唯讀的"
+    assert not [t for t in investigate if t.startswith(("Write(", "Edit("))], \
+        "沒有票號的 investigate 不含任何檔案寫入放行"
+    with_keys = _allowed(ex._argv("p", "c", proj, tmp_path, "",
+                                  "investigate", ["ABC-1"]))
+    scoped = [t for t in with_keys if t.startswith(("Write(", "Edit("))]
+    assert (len(scoped) == 1 and scoped[0].startswith("Edit(//")
+            and "/downloads/**)" in scoped[0]), \
+        "有票號時只多 downloads 範圍的 Edit 一條"
+    for name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        assert name not in with_keys, "裸名仍不放行"
 
 
 def test_argv_allows_acli_by_narrow_prefix(tmp_path, work_repo):
@@ -1806,7 +1816,7 @@ async def test_clean_worktree_fetches_and_fast_forwards(
 
     assert outcome.status == "done", outcome.result
     assert ("fetch",) in calls, f"沒有 fetch：{calls}"
-    assert ("pull", "--ff-only") in calls, f"沒有 pull：{calls}"
+    assert ("merge", "--ff-only", "@{u}") in calls, f"沒有快轉：{calls}"
     assert git(work_repo, "rev-parse", "HEAD") == remote_head, \
         "工作樹沒有真的被快轉到遠端的位置"
     final, _ = await _trail(client, run["id"], headers)
@@ -1815,7 +1825,7 @@ async def test_clean_worktree_fetches_and_fast_forwards(
 
 async def test_dirty_worktree_skips_pull_and_says_so(
         hub_app, ops_room, runner_hub, work_repo, tmp_path, monkeypatch):
-    """髒工作樹**不 pull**：未提交的東西比「最新」重要，但摘要要講。"""
+    """髒工作樹**不快轉**：未提交的東西比「最新」重要，但摘要要講。"""
     from chatroom_runner import run as run_mod
 
     _app, client = hub_app
@@ -1838,7 +1848,7 @@ async def test_dirty_worktree_skips_pull_and_says_so(
     outcome = await _executor(cfg, runner_hub).execute(run)
 
     assert outcome.status == "done", outcome.result
-    assert ("pull", "--ff-only") not in calls, "髒工作樹不該 pull"
+    assert ("merge", "--ff-only", "@{u}") not in calls, "髒工作樹不該快轉"
     assert git(work_repo, "rev-parse", "HEAD") == before_head
     final, _ = await _trail(client, run["id"], headers)
     assert "工作樹有未提交變更，未同步遠端。" in final["result"]
@@ -1916,6 +1926,77 @@ async def test_diverged_branch_merge_conflict_restores_and_fails(
     assert (work_repo / "README.md").read_text(encoding="utf-8") == "本機改的"
     final, _ = await _trail(client, run["id"], headers)
     assert final["status"] == "failed"
+
+
+async def test_sync_survives_fetch_head_race(
+        hub_app, ops_room, runner_hub, work_repo, tmp_path, monkeypatch):
+    """🚨 執行器鎖外的程序同時 fetch 會改寫 FETCH_HEAD，`git pull` 就回
+    multiple branches（run 4d8a4557）。同步不能經過 FETCH_HEAD。"""
+    from chatroom_runner import run as run_mod
+
+    _app, client = hub_app
+    room_id, headers = ops_room
+    monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", "success")
+    _unsigned_local_identity(work_repo)
+    _local_commit(work_repo, "local1.txt", "本機一")
+    local_head = git(work_repo, "rev-parse", "HEAD")
+    run = await _claimed_run(client, room_id, headers, runner_hub,
+                             kind="ticket", ref="task-fetch-head")
+    cfg = make_config(tmp_path, work_repo)
+    calls: list[tuple] = []
+    real = run_mod.gitops.git
+
+    async def racing(repo, *args, **kw):
+        calls.append(args)
+        if "pull" in args:
+            return run_mod.gitops.GitResult(
+                128, "", "fatal: Cannot fast-forward to multiple branches.")
+        return await real(repo, *args, **kw)
+
+    monkeypatch.setattr(run_mod.gitops, "git", racing)
+    outcome = await _executor(cfg, runner_hub).execute(run)
+
+    assert outcome.status == "done", outcome.result
+    assert not [c for c in calls if "pull" in c], "同步不該再用 git pull"
+    assert git(work_repo, "rev-parse", "HEAD") == local_head
+
+
+@pytest.mark.parametrize("counts, expected", [
+    ((1, 0), "本機領先 1 顆、沒有落後遠端"),
+    ((0, 0), "本機與遠端一致"),
+    ((0, 2), "本機落後遠端 2 顆"),
+    (None, "讀不到本機與遠端的領先／落後狀態"),
+])
+async def test_sync_failure_message_follows_actual_state(
+        hub_app, ops_room, runner_hub, work_repo, tmp_path, monkeypatch,
+        counts, expected):
+    """快轉指令失敗時照實際的領先／落後講，不一律說成「分支落後遠端」。"""
+    from chatroom_runner import run as run_mod
+
+    _app, client = hub_app
+    room_id, headers = ops_room
+    run = await _claimed_run(client, room_id, headers, runner_hub,
+                             kind="ticket", ref="task-sync-message")
+    cfg = make_config(tmp_path, work_repo)
+    real = run_mod.gitops.git
+
+    async def failing(repo, *args, **kw):
+        if "--ff-only" in args:
+            return run_mod.gitops.GitResult(124, "", "git 逾時了")
+        return await real(repo, *args, **kw)
+
+    async def fake_counts(repo):
+        return counts
+
+    monkeypatch.setattr(run_mod.gitops, "git", failing)
+    monkeypatch.setattr(run_mod.gitops, "ahead_behind", fake_counts)
+    outcome = await _executor(cfg, runner_hub).execute(run)
+
+    assert (outcome.status, outcome.reason) == ("failed",
+                                                "sync_not_fast_forward")
+    assert expected in outcome.result, outcome.result
+    assert "git 逾時了" in outcome.result, "git 的原文要留著"
+    assert "分支落後遠端且無法快轉" not in outcome.result
 
 
 # ── 執行器附註的排版（App 端用 GFM 算繪）─────────────────────────
@@ -2042,7 +2123,8 @@ async def test_every_repo_of_the_project_is_synced_and_snapshotted(
     assert outcome.status == "done", outcome.result
     for name in ("JSAI-Web", "JSAI-API"):
         assert (name, ("fetch",)) in calls, f"{name} 沒有 fetch：{calls}"
-        assert (name, ("pull", "--ff-only")) in calls, f"{name} 沒有 pull"
+        assert (name, ("merge", "--ff-only", "@{u}")) in calls, \
+            f"{name} 沒有快轉"
         assert (name, ("rev-parse", "HEAD")) in calls, f"{name} 沒有快照"
 
 
@@ -2094,6 +2176,63 @@ async def test_final_report_carries_git_for_every_repo(
         (run["id"],))).fetchone()
     stored = {g["repo"]: g for g in json.loads(row["git_repos_json"])}
     assert stored["JSAI-API"]["head_after"] == api_after
+
+
+async def test_final_report_carries_commits_and_hub_stores_them(
+        hub_app, ops_room, runner_hub, work_repo, tmp_path, monkeypatch):
+    """每顆 commit 的追蹤（規格 5a）：收工回報逐 repo 帶 `commits`，Hub 寫進
+    `agent_run_commit`；`git_repos_json` 的形狀與內容不因此改變。"""
+    from chatroom_runner import run as run_mod
+
+    app, client = hub_app
+    room_id, headers = ops_room
+    monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", "success")
+    api = _extra_repo(tmp_path, "JSAI-API")
+    api_before = git(api, "rev-parse", "HEAD")
+    run = await _claimed_run(client, room_id, headers, runner_hub,
+                             kind="ticket", ref="task-commit-track")
+    cfg = _multi_config(tmp_path, work_repo, api)
+    real = run_mod.gitops.snapshot
+    seen: dict[str, int] = {}
+
+    async def snap(repo):
+        name = Path(repo).name
+        seen[name] = seen.get(name, 0) + 1
+        if name == "JSAI-API" and seen[name] == 2:
+            for i in (1, 2):
+                (Path(repo) / f"api{i}.txt").write_text("x", encoding="utf-8")
+                git(repo, "add", f"api{i}.txt")
+                git(repo, "commit", "-m", f"第 {i} 顆",
+                    "-m", "Chatroom-Card: a1b2c3d4")
+        return await real(repo)
+
+    monkeypatch.setattr(run_mod.gitops, "snapshot", snap)
+    outcome = await _executor(cfg, runner_hub).execute(run)
+
+    assert outcome.status == "done", outcome.result
+    by_name = {g["repo"]: g for g in outcome.git["repos"]}
+    assert "commits" not in by_name["JSAI-Web"]
+    api_entry = by_name["JSAI-API"]
+    assert [c["subject"] for c in api_entry["commits"]] == ["第 1 顆",
+                                                           "第 2 顆"]
+    assert api_entry["commits"][0]["card"] == "a1b2c3d4"
+    assert api_entry["commits_truncated"] is False
+    assert api_entry["range_rewritten"] is False
+    # 主 repo 那組單一欄位不受影響
+    assert "commits" not in outcome.git
+
+    rows = await (await app.state.db.execute(
+        "SELECT repo, subject, task_id, seq FROM agent_run_commit"
+        " WHERE run_id=? ORDER BY seq", (run["id"],))).fetchall()
+    assert [(r["repo"], r["subject"], r["task_id"], r["seq"])
+            for r in rows] == [("JSAI-API", "第 1 顆", "task-commit-track", 0),
+                               ("JSAI-API", "第 2 顆", "task-commit-track", 1)]
+    row = await (await app.state.db.execute(
+        "SELECT git_repos_json FROM agent_run WHERE id=?",
+        (run["id"],))).fetchone()
+    for g in json.loads(row["git_repos_json"]):
+        assert set(g) == {"repo", "branch", "head_before", "head_after"}
+    assert git(api, "rev-parse", "HEAD") != api_before
 
 
 async def test_a_second_repo_on_a_forbidden_branch_stops_the_run(

@@ -97,6 +97,13 @@ class ReleaseCandidates {
     this.reason = '',
     this.repos = const [],
     this.settings = const ReleaseSettings(),
+    this.mode,
+    this.stages = const [],
+    this.mergeCommits = const [],
+    this.stageDeps = const [],
+    this.remaining = 0,
+    this.untracked = const ReleaseUntracked(),
+    this.pickSupported = false,
   });
 
   final String workspaceKey;
@@ -120,9 +127,42 @@ class ReleaseCandidates {
 
   final ReleaseSettings settings;
 
+  /// `pick`＝挑選上板（按階段挑）。**null＝舊模式**（整條合併）：Hub 在舊模式
+  /// 下回應沒有這個鍵，也沒有下面幾個欄位，畫面與行為維持原樣。
+  final String? mode;
+
+  /// 挑選模式的階段清單（依階段順序）。舊模式為空。
+  final List<ReleaseStage> stages;
+
+  /// merge commit 的警示清單：不可選、不會被帶上去。
+  final List<ReleaseMergeCommit> mergeCommits;
+
+  /// 階段之間的依賴提示。
+  final List<ReleaseStageDep> stageDeps;
+
+  /// 還有幾個階段待上板（pending／partial）。
+  final int remaining;
+
+  /// 沒有 commit 紀錄、不會被帶上去的派工。
+  final ReleaseUntracked untracked;
+
+  bool get isPick => mode == 'pick';
+
+  /// 執行器看得懂挑選上板。false ＝執行器太舊，送出必被 409
+  /// `release_runner_unsupported`。**缺鍵視為 false**：挑選模式下缺這個鍵
+  /// 代表兩邊對不上，寧可擋。只有挑選模式才看它，舊模式不受影響。
+  final bool pickSupported;
+
   factory ReleaseCandidates.fromJson(Map<String, dynamic> json) {
     final raw = json['repos'];
     return ReleaseCandidates(
+      mode: json['mode'] as String?,
+      pickSupported: json['pick_supported'] == true,
+      stages: _mapList(json['stages'], ReleaseStage.fromJson),
+      mergeCommits: _mapList(json['merge_commits'], ReleaseMergeCommit.fromJson),
+      stageDeps: _mapList(json['stage_deps'], ReleaseStageDep.fromJson),
+      remaining: _int(json['remaining']),
+      untracked: ReleaseUntracked.fromJson(json['untracked_runs']),
       workspaceKey: json['workspace_key']?.toString() ?? '',
       possible: json['possible'] == true,
       reason: json['reason']?.toString() ?? '',
@@ -139,9 +179,23 @@ class ReleaseCandidates {
 /// 送出去的那一份：要上板哪些 repo、各自從哪條分支併、要不要打 tag。
 @immutable
 class ReleaseRequest {
-  const ReleaseRequest({required this.repos, this.tag = ''});
+  const ReleaseRequest(
+      {required this.repos,
+      this.tag = '',
+      this.stages,
+      this.moveTag = false});
 
   final List<ReleaseRepoSelection> repos;
+
+  /// 挑選上板要上的階段 id。**null＝舊模式，不送這個鍵**（舊模式帶了會被
+  /// Hub 以 422 `release_stages_not_applicable` 退回）；挑選模式必須非空。
+  final List<String>? stages;
+
+  /// 確認過要把既有的同名 tag 移到這次的結果（強推）。**false 時不送這個鍵**。
+  final bool moveTag;
+
+  ReleaseRequest withMoveTag() => ReleaseRequest(
+      repos: repos, tag: tag, stages: stages, moveTag: true);
 
   /// 選填。空字串＝不打 tag。
   final String tag;
@@ -151,6 +205,8 @@ class ReleaseRequest {
   Map<String, dynamic> toJson() => {
         'repos': [for (final r in repos) r.toJson()],
         'tag': tag,
+        if (stages != null) 'stages': stages,
+        if (moveTag) 'move_tag': true,
       };
 }
 
@@ -165,6 +221,168 @@ class ReleaseRepoSelection {
         'name': name,
         'source_branch': sourceBranch,
       };
+}
+
+/// 挑選模式裡一顆 commit。
+@immutable
+class ReleaseCommit {
+  const ReleaseCommit({
+    required this.sha,
+    this.subject = '',
+    this.isMerge = false,
+    this.taskId = '',
+    this.released = false,
+  });
+
+  final String sha;
+  final String subject;
+  final bool isMerge;
+  final String taskId;
+
+  /// 已經上過板。
+  final bool released;
+
+  String get shortSha => sha.length > 7 ? sha.substring(0, 7) : sha;
+
+  /// 這次上板會帶上去的：不是 merge、還沒上過。
+  bool get pending => !isMerge && !released;
+
+  factory ReleaseCommit.fromJson(Map<String, dynamic> json) => ReleaseCommit(
+        sha: json['sha']?.toString() ?? '',
+        subject: json['subject']?.toString() ?? '',
+        isMerge: json['is_merge'] == true,
+        taskId: json['task_id']?.toString() ?? '',
+        released: json['released'] == true,
+      );
+}
+
+/// 一個階段在某個 repo 裡的 commit。
+@immutable
+class ReleaseStageRepo {
+  const ReleaseStageRepo({required this.name, this.commits = const []});
+
+  final String name;
+  final List<ReleaseCommit> commits;
+
+  /// 這次上板會帶上去的顆數。
+  int get pendingCount => commits.where((c) => c.pending).length;
+
+  factory ReleaseStageRepo.fromJson(Map<String, dynamic> json) =>
+      ReleaseStageRepo(
+        name: json['name']?.toString() ?? '',
+        commits: _mapList(json['commits'], ReleaseCommit.fromJson),
+      );
+}
+
+/// 挑選模式的一個階段。`state`：released／partial／pending／skipped／none。
+@immutable
+class ReleaseStage {
+  const ReleaseStage({
+    required this.checklistId,
+    this.title = '',
+    this.state = 'none',
+    this.skipReason = '',
+    this.selectable = false,
+    this.repos = const [],
+    this.releasedCount = 0,
+    this.requiredCount = 0,
+  });
+
+  final String checklistId;
+  final String title;
+  final String state;
+  final String skipReason;
+
+  /// pending 或 partial：可以勾。
+  final bool selectable;
+  final List<ReleaseStageRepo> repos;
+
+  /// 必要集合內已上板的顆數／總顆數。`skipped` 且 [releasedCount] > 0 ＝
+  /// 不上板、但其中有已上板的 commit。
+  final int releasedCount;
+  final int requiredCount;
+
+  /// 待上板、但沒有任何 commit 紀錄的階段：不能勾，只能不上板或移走。
+  bool get hasNoCommits => state == 'pending' && requiredCount == 0;
+
+  factory ReleaseStage.fromJson(Map<String, dynamic> json) => ReleaseStage(
+        checklistId: json['checklist_id']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        state: json['state']?.toString() ?? 'none',
+        skipReason: json['skip_reason']?.toString() ?? '',
+        selectable: json['selectable'] == true,
+        repos: _mapList(json['repos'], ReleaseStageRepo.fromJson),
+        releasedCount: _int(json['released_count']),
+        requiredCount: _int(json['required_count']),
+      );
+}
+
+@immutable
+class ReleaseMergeCommit {
+  const ReleaseMergeCommit({
+    required this.checklistId,
+    this.repo = '',
+    this.sha = '',
+    this.subject = '',
+  });
+
+  final String checklistId;
+  final String repo;
+  final String sha;
+  final String subject;
+
+  factory ReleaseMergeCommit.fromJson(Map<String, dynamic> json) =>
+      ReleaseMergeCommit(
+        checklistId: json['checklist_id']?.toString() ?? '',
+        repo: json['repo']?.toString() ?? '',
+        sha: json['sha']?.toString() ?? '',
+        subject: json['subject']?.toString() ?? '',
+      );
+}
+
+/// `stage` 可能依賴 `needs`：另一個階段還沒上板的 commit 動過同一批檔。
+@immutable
+class ReleaseStageDep {
+  const ReleaseStageDep({
+    required this.stage,
+    required this.needs,
+    this.repo = '',
+    this.files = const [],
+  });
+
+  final String stage;
+  final String needs;
+  final String repo;
+  final List<String> files;
+
+  factory ReleaseStageDep.fromJson(Map<String, dynamic> json) =>
+      ReleaseStageDep(
+        stage: json['stage']?.toString() ?? '',
+        needs: json['needs']?.toString() ?? '',
+        repo: json['repo']?.toString() ?? '',
+        files: _stringList(json['files']),
+      );
+}
+
+/// 有變更卻沒有 commit 紀錄的派工（不會被挑選上板帶上去）。
+@immutable
+class ReleaseUntracked {
+  const ReleaseUntracked({this.count = 0});
+
+  final int count;
+
+  factory ReleaseUntracked.fromJson(Object? json) => json is Map
+      ? ReleaseUntracked(count: _int(json['count']))
+      : const ReleaseUntracked();
+}
+
+List<T> _mapList<T>(
+    Object? value, T Function(Map<String, dynamic>) parse) {
+  if (value is! List) return const [];
+  return [
+    for (final e in value)
+      if (e is Map) parse(e.cast<String, dynamic>()),
+  ];
 }
 
 List<String> _stringList(Object? value) {

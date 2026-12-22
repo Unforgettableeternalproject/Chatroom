@@ -122,7 +122,10 @@ void main() {
     await tester.pump();
 
     expect(find.text('此桌面環境不支援'), findsOneWidget);
-    final sw = tester.widget<Switch>(find.byType(Switch).first);
+    final sw = tester.widget<Switch>(find.descendant(
+      of: find.ancestor(of: find.text(_label), matching: find.byType(Row)).first,
+      matching: find.byType(Switch),
+    ));
     expect(sw.onChanged, isNull);
     expect(sw.value, isFalse);
   });

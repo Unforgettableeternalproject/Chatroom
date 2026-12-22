@@ -52,6 +52,7 @@ class SettingsRepository {
   static const _kHighlightedMembersPrefix = 'chatroom.highlighted_members.';
   static const _kPendingMentionPrefix = 'chatroom.pending_mention.';
   static const _kNotifyMode = 'chatroom.notify_mode';
+  static const _kNotifySound = 'chatroom.notify_sound';
   static const _kCloseToTray = 'chatroom.close_to_tray';
   static const _kDevMode = 'chatroom.dev_mode';
   static const _kCelebrationMode = 'chatroom.celebration_mode';
@@ -150,6 +151,10 @@ class SettingsRepository {
   /// 開發者模式：在房間、任務板、訊息、想法板上顯示可複製的 ID。預設關。
   bool get devMode => _prefs.getBool(_kDevMode) ?? false;
   Future<void> setDevMode(bool v) => _prefs.setBool(_kDevMode, v);
+
+  /// 通知音效：OS 通知送出時 app 自己播一段提示音。預設開。
+  bool get notifySound => _prefs.getBool(_kNotifySound) ?? true;
+  Future<void> setNotifySound(bool v) => _prefs.setBool(_kNotifySound, v);
 
   /// 慶祝模式：成員加入、任務完成、派工成功時放彩花與音效。預設關。
   bool get celebrationMode => _prefs.getBool(_kCelebrationMode) ?? false;

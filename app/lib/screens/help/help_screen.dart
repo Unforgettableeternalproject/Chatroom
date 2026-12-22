@@ -619,6 +619,47 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
             ]),
           ],
         ),
+        HelpSection(
+          label: l10n.helpSecV131Label,
+          title: l10n.helpSecV131Title,
+          icon: Icons.new_releases_outlined,
+          blocks: [
+            HelpItemsBlock([
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131SoundLead),
+                HelpChunk.text(l10n.helpV131SoundBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131DropLead),
+                HelpChunk.text(l10n.helpV131DropBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131FilesLead),
+                HelpChunk.text(l10n.helpV131FilesBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131PickLead),
+                HelpChunk.text(l10n.helpV131PickBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131ExitLead),
+                HelpChunk.text(l10n.helpV131ExitBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131TagLead),
+                HelpChunk.text(l10n.helpV131TagBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131JiraLead),
+                HelpChunk.text(l10n.helpV131JiraBody),
+              ]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpV131CommitsLead),
+                HelpChunk.text(l10n.helpV131CommitsBody),
+              ]),
+            ]),
+          ],
+        ),
       ],
     ),
     HelpTopic.settings: HelpDoc(

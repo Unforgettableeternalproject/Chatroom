@@ -108,11 +108,58 @@ String boardActionMessage(BuildContext context, ApiException e) =>
         AppLocalizations.of(context).boardErrorDependencyNoBoard,
       'dependencies_unmet' =>
         AppLocalizations.of(context).boardDependencyUnmetReason,
+      // 挑選上板的出口、鎖定、完成閘
+      'objective_release_locked' ||
+      'release_stages_pending' ||
+      'release_tag_exists' ||
+      'release_runner_unsupported' ||
+      'release_not_locked' ||
+      'release_not_pick_mode' ||
+      'release_stage_not_pending' ||
+      'release_stage_not_skipped' ||
+      'release_defer_target_not_active' ||
+      'release_requires_human' ||
+      'release_requires_ops_room' ||
+      'objective_not_verified' =>
+        releaseCodeMessage(AppLocalizations.of(context), e) ?? e.message,
       // `not_board_editor` 也用在週期／階段的編輯；只有帶 item_id（指的是
       // 改影響時對方的那張卡）才講「這張卡」，否則維持 Hub 的原話
       'not_board_editor' when e.detail['item_id'] != null =>
         AppLocalizations.of(context).boardErrorNotCardEditor,
       _ => e.message,
+    };
+
+/// 挑選上板新增的那批 code 要對使用者講的話；不是這批 code 回 null。
+///
+/// 對話框與板畫面共用同一份：兩邊各講一次，同一個 409 就會有兩種說法。
+/// 判準一律是 `code`，絕不比對 message。
+String? releaseCodeMessage(AppLocalizations l10n, ApiException e) =>
+    switch (e.code) {
+      'objective_release_locked' => l10n.boardErrorObjectiveReleaseLocked,
+      'release_stages_pending' => switch (e.detail['remaining']) {
+          final num n => l10n.boardCompleteStagesPending(n.toInt()),
+          _ => null,
+        },
+      'release_not_locked' => l10n.boardErrorReleaseNotLocked,
+      'release_not_pick_mode' => l10n.boardErrorReleaseNotPickMode,
+      'release_stage_not_pending' => l10n.boardErrorReleaseStageNotPending,
+      'release_stage_not_skipped' => l10n.boardErrorReleaseStageNotSkipped,
+      'release_defer_target_not_active' => l10n.boardErrorReleaseDeferTarget,
+      'release_stage_not_in_objective' =>
+        l10n.boardErrorReleaseStageNotInObjective,
+      'release_stage_not_selectable' =>
+        l10n.boardErrorReleaseStageNotSelectable,
+      'release_repo_missing' => l10n.boardErrorReleaseRepoMissing,
+      'release_tag_exists' => l10n.boardReleaseTagTaken,
+      'release_runner_unsupported' => l10n.boardReleaseRunnerUnsupported,
+      'release_nothing_to_pick' => l10n.boardErrorReleaseNothingToPick,
+      'release_stages_required' => l10n.boardReleaseNoStage,
+      'release_stages_not_applicable' =>
+        l10n.boardErrorReleaseStagesNotApplicable,
+      'release_requires_human' => l10n.errorReleaseRequiresHuman,
+      'release_requires_ops_room' => l10n.boardReleaseOpsRoomOnly,
+      'objective_not_verified' => l10n.boardReleaseNotVerified,
+      _ => null,
     };
 
 /// 一次寫入造成依賴連動時，簡短告知（例如「2 張卡因依賴自動卡住」）。

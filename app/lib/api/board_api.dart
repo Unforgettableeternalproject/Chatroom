@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../models/board.dart';
+import '../models/board_file.dart';
 import '../models/board_contributions.dart';
 import '../models/release.dart';
 import '../models/stage_file.dart';
@@ -420,6 +421,44 @@ class BoardApi {
         await _dio.post<Map<String, dynamic>>(
           '/api/board/objectives/$objectiveId/release',
           data: release.toJson(),
+          options: _auth(participantId, sessionKey),
+        );
+      });
+
+  /// 挑選上板的出口一：把階段標成「不上板」（`POST .../release-skip`）。
+  /// 週期要已上過板、階段要是 `pending`；[reason] 必填（至多 500 字）。
+  Future<void> skipReleaseStage(String checklistId,
+          {String? participantId,
+          String? sessionKey,
+          required String reason}) =>
+      unwrap(() async {
+        await _dio.post<Map<String, dynamic>>(
+          '/api/board/checklists/$checklistId/release-skip',
+          data: {'reason': reason},
+          options: _auth(participantId, sessionKey),
+        );
+      });
+
+  /// 取消「不上板」標記，階段回到 `pending`。
+  Future<void> unskipReleaseStage(String checklistId,
+          {String? participantId, String? sessionKey}) =>
+      unwrap(() async {
+        await _dio.delete<Map<String, dynamic>>(
+          '/api/board/checklists/$checklistId/release-skip',
+          options: _auth(participantId, sessionKey),
+        );
+      });
+
+  /// 挑選上板的出口二：把階段整個延到同一塊板另一個進行中的週期
+  /// （`POST .../release-defer`）。
+  Future<void> deferReleaseStage(String checklistId,
+          {String? participantId,
+          String? sessionKey,
+          required String objectiveId}) =>
+      unwrap(() async {
+        await _dio.post<Map<String, dynamic>>(
+          '/api/board/checklists/$checklistId/release-defer',
+          data: {'objective_id': objectiveId},
           options: _auth(participantId, sessionKey),
         );
       });
@@ -950,6 +989,8 @@ class BoardsApi {
     String? description,
     int? digestIntervalSec,
     bool resetDigestInterval = false,
+    bool? fileCleanupEnabled,
+    int? fileCleanupKeepCycles,
   }) =>
       unwrap(() async {
         await _dio.patch<Map<String, dynamic>>(
@@ -960,6 +1001,8 @@ class BoardsApi {
             // 秒數；resetDigestInterval 明確送 null＝改回 Hub 預設
             'digest_interval_sec': ?digestIntervalSec,
             if (resetDigestInterval) 'digest_interval_sec': null,
+            'file_cleanup_enabled': ?fileCleanupEnabled,
+            'file_cleanup_keep_cycles': ?fileCleanupKeepCycles,
           },
           options: Options(headers: {'X-Session-Key': sessionKey}),
         );
@@ -1094,6 +1137,105 @@ class BoardsApi {
           '/api/boards/$boardId/checklists/$checklistId/files/$fileId',
           options: _actor(participantId, sessionKey),
         );
+      });
+
+  /// 這塊板的檔案庫（用過的檔）。依 `last_used_at` 新到舊。
+  ///
+  /// [includeHidden] 為 true 時連隱藏的也回；預設不含。身分兩條都收，
+  /// 規則同 [stageFiles]。
+  Future<List<BoardFile>> boardFiles(
+    String boardId, {
+    bool includeHidden = false,
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '/api/boards/$boardId/files',
+          queryParameters: {if (includeHidden) 'include_hidden': 1},
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFile.listFrom(res.data?['files']);
+      });
+
+  /// 把一份已上傳到掛接房的附件登記進檔案庫，**不掛階段**。
+  ///
+  /// 上傳走既有的 `POST /api/rooms/{rid}/attachments`，這裡只登記。已在
+  /// 檔案庫時 Hub 冪等回現況（`created: false`）。不受週期凍結限制。
+  Future<BoardFileRegistered> registerBoardFile(
+    String boardId, {
+    required String attachmentId,
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/boards/$boardId/files',
+          data: {'attachment_id': attachmentId},
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFileRegistered.fromJson(res.data ?? const {});
+      });
+
+  /// 改檔案庫裡一份檔的顯示名、備註、隱藏狀態。
+  ///
+  /// ⚠️ **只送有給的欄位**：Hub 把 `null` 當成「這欄沒帶且不合法」回 422
+  /// `board_file_patch_empty`，所以沒要改的欄位不能送 null。空字串是有意義
+  /// 的值（清掉顯示名／備註）。
+  Future<BoardFileUpdated> updateBoardFile(
+    String boardId,
+    String attachmentId, {
+    String? displayName,
+    String? note,
+    bool? hidden,
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.patch<Map<String, dynamic>>(
+          '/api/boards/$boardId/files/$attachmentId',
+          data: {
+            'display_name': ?displayName,
+            'note': ?note,
+            'hidden': ?hidden,
+          },
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFileUpdated.fromJson(res.data ?? const {});
+      });
+
+  /// 預覽自動清理：開啟或改成 [keepCycles] 會立刻清掉幾個附件（只讀）。
+  /// 超出 1–20 回 400 `invalid_file_cleanup_keep_cycles`。
+  Future<FileCleanupPreview> fileCleanupPreview(
+    String boardId, {
+    required String sessionKey,
+    int? keepCycles,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '/api/boards/$boardId/files/cleanup-preview',
+          queryParameters: {'keep_cycles': ?keepCycles},
+          options: Options(headers: {'X-Session-Key': sessionKey}),
+        );
+        return FileCleanupPreview.fromJson(res.data ?? const {});
+      });
+
+  /// 從檔案庫刪檔（`DELETE /api/boards/{id}/files/{attachment_id}`）。
+  ///
+  /// 本體一律刪除：所有板的階段掛接與檔案庫項目一起摘掉，聊天訊息裡那份
+  /// 顯示已刪除。會被退回的 code：403 `human_only`、404 `board_file_not_found`。
+  Future<BoardFileDeleted> deleteBoardFile(
+    String boardId,
+    String attachmentId, {
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.delete<Map<String, dynamic>>(
+          '/api/boards/$boardId/files/$attachmentId',
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFileDeleted.fromJson(res.data ?? const {});
       });
 
   /// 兩條身分都帶得上的 options。素材可以從房軸掛（聊天室裡的附件）也可以

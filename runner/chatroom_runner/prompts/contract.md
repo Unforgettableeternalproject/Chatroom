@@ -56,6 +56,9 @@
   `ToolSearch`，依上一條重試）。兩條都不通，才把票號、`acli` 的錯誤訊息與
   「Jira 不可用」寫進卡，改以卡與簡述的內容工作。`acli jira auth status`
   顯示未登入時寫進卡，不要自己登入。
+  **例外：`investigate` 只讀。**它沒有轉狀態的權限；留言只有任務 prompt 裡
+  列出票號的調查才可以，而且要照那一段的流程先讓人類確認草稿——任務 prompt
+  沒有那一段，就一則留言都不要發。
   票上的附件用 `python <skill 目錄>/.claude/skills/jira-ticket-workflow/scripts/jira_attachments.py`：`list <KEY>`、`download <KEY> [--out DIR] [--only-new]`（唯讀）；`upload <KEY> <檔>...` 會寫入正式 Jira，只有寫入型派工放行。`--out` 與上傳的檔案要在 repo 內。退出碼：0 成功、2 HTTP 錯誤（401＝token 失效，寫進卡回報，**不要重試**）、3 連不上、1 其他。
 - 卡住、前提不明、需要人類決定時用 `chatroom_ask_human`，**一定要設 timeout**；
   沒人回就把問題寫進卡然後結束，不要空等。
@@ -100,6 +103,11 @@ room_id={{room_id}})` 把它們讀出來；檔案本體用
 - commit 訊息照 repo 的 `CLAUDE.md`；GPG 簽章卡住就把 staged 狀態留著、
   在卡裡寫清楚卡在哪，**不要**用 `--no-verify` 或 `--no-gpg-sign` 繞過。
 - commit 訊息不得帶 `Co-Authored-By` 或任何提及 Claude 的尾註。
+- 每顆 commit 的訊息**最後**加一行 trailer（與前文空一行）：
+  `Chatroom-Card: <卡片 id 前 8 碼>`，值是這顆 commit 對應那張卡的 id 的前
+  8 個字元（卡 id 是卡片工具回傳的那串十六進位 id）；不屬於任何卡的 commit
+  不加。這是追蹤用的標記，與上一條不衝突。要內文時把這一行放在最後一個
+  `-m` 的最後一行。
 - commit 用單獨一條 `git commit -m "標題"`（要內文再加 `-m`）：不要接 `&&`
   或 pipe，不要用 here-string。先 `cd` 進 repo 再下 git，不用 `git -C`。
 - 不 `git add -A`；commit 前看 `git diff --cached --name-only`，

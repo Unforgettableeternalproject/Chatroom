@@ -270,7 +270,9 @@ class AttachmentGoneException extends ApiException {
       : super(code, null);
 
   @override
-  String get defaultMessage => L10n.current.errorAttachmentGone;
+  String get defaultMessage => code == 'attachment_deleted'
+      ? L10n.current.errorAttachmentDeleted
+      : L10n.current.errorAttachmentGone;
 }
 
 /// 連不上 Hub（逾時 / socket 錯誤）。

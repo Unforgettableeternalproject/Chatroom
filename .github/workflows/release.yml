@@ -122,6 +122,16 @@ jobs:
           python-version: '3.12'
           cache: pip
 
+      # flutter-action 的 setup.sh 在快取未命中時要用 unzip 解 SDK，
+      # 而 windows-latest 的 Git Bash 已不再附 unzip（2026-12 起，exit 127）。
+      - name: 確保 unzip 可用
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            choco install unzip -y --no-progress
+          fi
+          command -v unzip || { echo "::error::unzip 仍不可用"; exit 1; }
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.1'

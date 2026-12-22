@@ -2441,6 +2441,29 @@ def chatroom_stage_files(checklist_id: str, board_id: str = "",
 
 @tool()
 @_guard
+def chatroom_stage_commits(checklist_id: str, board_id: str = "",
+                           room_id: str = "") -> dict:
+    """看一個**階段**（checklist）底下記錄到的 commit。
+
+    執行器每輪收工回報時，Hub 把 `head_before..head_after` 之間的每一顆
+    commit 記下來，歸到卡（``task_id``）或只歸到階段（``task_id`` 為空）。
+    只讀；``checklist_id`` 是卡的 ``checklist_id``。板用 ``board_id`` 或
+    ``room_id`` 指定，**只能給一個**。
+
+    每筆回 ``repo`` / ``sha`` / ``subject`` / ``is_merge`` / ``task_id`` /
+    ``run_id`` / ``released_run_id`` / ``files`` / ``files_truncated`` /
+    ``created_at``，依 repo、run、run 內順序排。
+    """
+    bid = _resolve_board_id(room_id, board_id)
+    out = _board_scoped_request(
+        "GET", f"/api/boards/{bid}/checklists/{checklist_id}/commits")
+    if isinstance(out, dict):
+        out["resolved_board_id"] = bid
+    return out
+
+
+@tool()
+@_guard
 def chatroom_stage_file_add(checklist_id: str, attachment_id: str,
                             note: str = "", board_id: str = "",
                             room_id: str = "") -> dict:
@@ -2449,8 +2472,11 @@ def chatroom_stage_file_add(checklist_id: str, attachment_id: str,
     ``attachment_id`` 要先存在：用 ``chatroom_send_file`` 傳進房裡，或拿
     房內訊息上的附件 id。這裡做的是「掛上去」，不是上傳。
 
-    ⚠️ 附件必須屬於**掛著這塊板的某一間房**，否則 Hub 回
-    ``stage_file_room_mismatch``——附件的房間邊界不會因為它上了板就消失。
+    ⚠️ 附件必須屬於**掛著這塊板的某一間房**，**或已在這塊板的檔案庫裡**
+    （``chatroom_board_files`` 列的 ``attachment_id``，含隱藏的）才掛得上，
+    否則 Hub 回 ``stage_file_room_mismatch``——附件的房間邊界不會因為它上了
+    板就消失。卸除過的素材、來源房已解除掛接的素材，用檔案庫裡的附件 id
+    就能**重用**，不必重新上傳。
 
     ``note`` 寫一句「這份素材是什麼」（上限 500 字）。寫錯了用
     ``chatroom_stage_file_note`` 改，不必卸下來重掛。同一個附件重複掛回
@@ -2463,6 +2489,38 @@ def chatroom_stage_file_add(checklist_id: str, attachment_id: str,
     out = _board_scoped_request(
         "POST", f"/api/boards/{bid}/checklists/{checklist_id}/files",
         json={"attachment_id": attachment_id, "note": note})
+    if isinstance(out, dict):
+        out["resolved_board_id"] = bid
+    return out
+
+
+@tool()
+@_guard
+def chatroom_board_files(board_id: str = "", room_id: str = "",
+                         include_hidden: bool = False) -> dict:
+    """看這塊板的**檔案庫**：這塊板用過哪些檔。
+
+    素材從階段卸除後仍留在檔案庫，可以用 ``chatroom_stage_file_add`` 搭配
+    這裡的 ``attachment_id`` 再掛到別的階段（重用，不必重傳）。板用
+    ``board_id`` 或 ``room_id`` 指定，**只能給一個**。預設不含被隱藏的；
+    ``include_hidden=True`` 才含。
+
+    每一份回 ``attachment_id`` / ``filename`` / ``mime`` / ``size`` /
+    ``display_name``（空字串＝用原檔名）/ ``note`` / ``hidden`` /
+    ``added_by_name`` / ``first_added_at`` / ``last_used_at`` /
+    ``source_room``（``id`` / ``name`` / ``archived`` / ``attached``）/
+    ``stages``（現在掛在哪些階段：``checklist_id`` / ``title``）/
+    ``reusable``。依 ``last_used_at`` 新到舊。要拿檔案本體用
+    ``chatroom_get_file(attachment_id)``。
+
+    ⚠️ 來源房被永久刪除時，那間房的檔會從檔案庫消失。檔案庫刪檔只有人類在
+    介面上做得到（本體一併刪除），agent 沒有刪除工具；``link_count`` 是目前
+    掛在幾個階段。
+    """
+    bid = _resolve_board_id(room_id, board_id)
+    out = _board_scoped_request(
+        "GET", f"/api/boards/{bid}/files",
+        params={"include_hidden": 1} if include_hidden else None)
     if isinstance(out, dict):
         out["resolved_board_id"] = bid
     return out
@@ -2991,6 +3049,34 @@ def chatroom_run_cancel(run_id: str, room_id: str = "") -> dict:
     """
     rid = _run_room(room_id)
     return _room_request(rid, "POST", f"/api/runs/{run_id}/cancel")
+
+
+@tool()
+@_guard
+def chatroom_jira_comment_record(run_id: str, jira_key: str,
+                                 room_id: str = "") -> dict:
+    """**你是一筆 investigate run、剛把結論發到 Jira 票上**：記一筆紀錄。
+
+    只在 ``acli jira workitem comment create`` **成功之後**呼叫。Hub 把它
+    記在這筆 run 的目標卡上，下一輪調查領單時會看到「這張卡已對哪些票發過
+    留言」，只在結論改變時才再發，不會重複。
+
+    - ``run_id`` 是你自己這筆派工的 id；只有這筆 run 自己的 agent 記得了
+      （403 ``run_identity_required``），而且 run 要是 ``investigate``
+      （403 ``investigate_only``）、還在跑（409 ``run_not_active``）。
+    - 記在哪張卡由 Hub 從 run 的 ``ref`` 決定，沒有參數能指到別張卡。
+    - ``jira_key`` 要是 ``ABC-123`` 這種格式。
+    - 板上沒有任務板時回 409 ``board_required``——留言本身不受影響，
+      在回房報告裡寫明發到哪張票即可。
+
+    ⚠️ 這支**只是紀錄**：它不會發留言，也不驗證留言真的發出去了。
+    """
+    key = (jira_key or "").strip()
+    if not key:
+        raise HubError("jira_key 不能是空的，例如 ABC-123。")
+    rid = _run_room(room_id)
+    return _room_request(rid, "POST", f"/api/runs/{run_id}/jira-comments",
+                         json={"jira_key": key})
 
 
 def main() -> None:

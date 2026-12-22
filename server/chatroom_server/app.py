@@ -19,6 +19,7 @@ import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -286,6 +287,7 @@ HOST_PARTY = "host"
 READONLY_TOKEN_ALLOWED: tuple[tuple[str, str], ...] = (
     ("GET", "/api/health"),
     ("GET", "/api/ops/digest"),
+    ("GET", "/api/ops/my-activity"),
     ("GET", "/api/boards"),
     ("GET", "/api/boards/{}/cycles"),
     ("GET", "/api/boards/{}/events"),
@@ -356,6 +358,15 @@ class RoomCreate(BaseModel):
 
 # ---------- 遠端派工（Remote Ops）的請求模型 ----------
 
+class JiraCommentRecord(BaseModel):
+    """investigate 的 run 發完一則 Jira 留言之後留的紀錄。
+
+    只收票號；run 與卡（ref）一律從 URL 與 run 本身取，不接受 body 指定，
+    所以不能替別的 run 或別張卡記。
+    """
+    jira_key: str = Field(pattern=r"^[A-Z][A-Z0-9]+-[0-9]+$", max_length=64)
+
+
 class RunCreate(BaseModel):
     """派工。**人類不寫自由 prompt**（§6.2）：選模板 + 選目標 + 一段簡述。
 
@@ -416,10 +427,51 @@ class ReleaseRequest(BaseModel):
     repos: list[ReleaseRepo] = Field(min_length=1)
     # 同 `ReleaseRepo.source_branch`：進 `git tag -a <tag>` 的 argv
     tag: str = Field(default="", max_length=128)
+    # 挑選上版（1.3.1 第 6 項）：要上的階段（checklist id）。**只有 id，沒有
+    # sha**——commit 清單由 Hub 依階段從 DB 組。挑選模式下必填且非空；舊模式
+    # （週期底下沒有 commit 紀錄）帶了就 422，由 `_release_plan` 判
+    stages: list[str] | None = Field(default=None, max_length=500)
+    # 挑選上版：tag 在這塊板過去的上板裡用過時，要人類確認「移動它」才放行
+    # （否則 409 `release_tag_exists`）。舊模式（整條合併）忽略這個欄位
+    move_tag: bool = False
+
     @field_validator("tag")
     @classmethod
     def _check_tag(cls, v: str) -> str:
         return v if v == "" else _git_ref_or_raise(v)
+
+    @field_validator("stages")
+    @classmethod
+    def _check_stages(cls, v):
+        if v is None:
+            return v
+        out: list[str] = []
+        for item in v:
+            item = (item or "").strip()
+            if not item or len(item) > 64:
+                raise ValueError("stages 的每一項都要是階段 id")
+            out.append(item)
+        return out
+
+
+class ReleaseSkip(BaseModel):
+    """把階段標成不上版的理由（必填、非空白）。"""
+
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _check_reason(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("理由不能是空白")
+        return v
+
+
+class ReleaseDefer(BaseModel):
+    """把階段整個延到同一塊板的另一個進行中週期。"""
+
+    objective_id: str = Field(min_length=1, max_length=64)
 
 
 class ObjectiveVerify(BaseModel):
@@ -496,6 +548,21 @@ class RunnerHeartbeat(BaseModel):
     private_projects: list[str] | None = None
 
 
+# `RunGitRepo` 上只給 commit 追蹤用的欄位：不寫進 `git_repos_json`，讓那份
+# 既有欄位的內容與形狀跟新增這幾欄之前一模一樣
+_RUN_GIT_REPO_EXTRA = {"commits", "commits_truncated", "range_rewritten",
+                       "picked"}
+
+# commit 追蹤的輸入上限（超過的截掉、不合格的略過，都不讓回報失敗）
+_RUN_COMMIT_MAX = 200
+_RUN_COMMIT_FILES_MAX = 200
+_RUN_COMMIT_SUBJECT_MAX = 200
+_RUN_COMMIT_PATH_MAX = 1024
+_RUN_COMMIT_REPO_MAX = 255
+_COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{7,64}$")
+_COMMIT_CARD_PATTERN = re.compile(r"^[0-9a-f]{8,32}$")
+
+
 class RunGit(BaseModel):
     """終局回報時的 git 現況（上板契約 C3，2026-09-21）。
 
@@ -521,6 +588,17 @@ class RunGitRepo(BaseModel):
     branch: str = Field(default="", max_length=255)
     head_before: str = Field(default="", max_length=64)
     head_after: str = Field(default="", max_length=64)
+    # 每顆 commit 的追蹤（1.3.1 規格 5a）。**沒帶（None）＝舊執行器，行為與
+    # 這個欄位存在之前完全相同**。元素刻意不在這裡驗：格式不合的整筆略過，
+    # 不能讓一顆壞 commit 讓終局回報整個 422（見 `_normalize_run_commits`）
+    commits: list[Any] | None = None
+    commits_truncated: bool = False
+    range_rewritten: bool = False
+    # 挑選上版（1.3.1 第 6 項）：release run 在**已成功推上穩定分支**的 repo
+    # 上回報「這次請求裡、現在已在穩定分支上的原始 commit」（含內容已存在而
+    # 跳過的）。None＝沒帶（舊執行器，或這個 repo 沒推成功）。元素不在這裡
+    # 驗，理由同 `commits`：壞的一顆不能讓終局回報整個 422
+    picked: list[Any] | None = None
 
 
 RunGit.model_rebuild()
@@ -560,6 +638,24 @@ class StageFileNoteUpdate(BaseModel):
     兩邊不一樣的話，寫得進去的字改不回來。"""
 
     note: str = Field(default="", max_length=500)
+
+
+class BoardFileRegister(BaseModel):
+    """把一個已上傳到掛接房的附件登記進板的檔案庫（不掛階段）。"""
+
+    attachment_id: str = Field(min_length=1, max_length=64)
+
+
+class BoardFilePatch(BaseModel):
+    """改檔案庫裡一份檔的顯示名稱／備註／隱藏。沒帶的欄位不動。
+
+    長度上限比照 `StageFileAdd.note`（500）；`display_name` 給空字串＝清掉，
+    改回用原檔名。
+    """
+
+    display_name: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=500)
+    hidden: bool | None = None
 
 
 class RunnerCommandCreate(BaseModel):
@@ -806,6 +902,10 @@ class BoardPatch(BaseModel):
     # 沒送＝不動（用 `model_fields_set` 分辨）。範圍在端點驗證（400），
     # 不用 pydantic 約束（那會回 422）
     digest_interval_sec: int | None = None
+    # 已完成週期的附件自動清理（1.3.1 後續）。None＝不動；keep_cycles 的範圍
+    # 在端點驗證（400 `invalid_file_cleanup_keep_cycles`）
+    file_cleanup_enabled: bool | None = None
+    file_cleanup_keep_cycles: int | None = None
 
 
 class BoardMemberAdd(BaseModel):
@@ -4291,6 +4391,30 @@ def create_app(config: Config | None = None) -> FastAPI:
                                  "checklists": sorted(cids)},
                                 ensure_ascii=False), _now()))
             counts["board_checklist_file"] = len(gone_files)
+        # 板的檔案庫（`board_file`）指著這間房的附件列也要先摘掉，否則附件列
+        # 一刪就撞 `board_file.attachment_id` 的外鍵、整個刪房失敗。來源房
+        # 被刪＝檔從檔案庫消失（接受的行為）；別間房同雜湊的附件是另一個
+        # attachment id，不受影響。每塊受影響的板領一個號、留一筆 event，
+        # 讓只做增量讀的 agent 知道檔案庫變了（不發通知）
+        lib_gone = await (await db.execute(
+            "SELECT bf.board_id AS bid, bf.attachment_id AS aid"
+            " FROM board_file bf JOIN attachment a ON a.id = bf.attachment_id"
+            " WHERE a.room_id=? ORDER BY bf.board_id, bf.attachment_id",
+            (room_id,))).fetchall()
+        if lib_gone:
+            await db.execute(
+                "DELETE FROM board_file WHERE attachment_id IN"
+                " (SELECT id FROM attachment WHERE room_id=?)", (room_id,))
+            lib_by_board: dict[str, list[str]] = {}
+            for g in lib_gone:
+                lib_by_board.setdefault(g["bid"], []).append(g["aid"])
+            for bid, aids in lib_by_board.items():
+                seq = await _next_seq_for_board(bid)
+                await _record_board_event(
+                    bid, seq, "board_file_removed", origin_room_id=room_id,
+                    item_kind="board_file", item_id=aids[0],
+                    payload={"reason": "room_purged", "attachment_ids": aids})
+            counts["board_file"] = len(lib_gone)
         for table in _ROOM_OWNED_TABLES:
             # 表名是模組內的常數清單，不是外來輸入
             cur = await db.execute(f"DELETE FROM {table} WHERE room_id=?", (room_id,))
@@ -5406,7 +5530,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             rows = await (
                 await db.execute(
                     f"SELECT id FROM attachment WHERE id IN ({marks})"
-                    f" AND room_id=? AND message_id IS NULL",
+                    f" AND room_id=? AND message_id IS NULL"
+                    f" AND deleted_at=''",
                     [*body.attachment_ids, room_id],
                 )
             ).fetchall()
@@ -5912,8 +6037,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             # 立刻被 `_private_board_needs_private_room` 擋下，而使用者從頭
             # 到尾沒有選過任何東西。兩條建板路徑要給出同一種板
             "INSERT INTO board (id, name, owner_actor_key, visibility,"
-            " board_seq, migrated_from_seq, created_at, updated_at)"
-            " VALUES (?,?,?,'public',?,?,?,?)",
+            " board_seq, migrated_from_seq, created_at, updated_at,"
+            " file_cleanup_enabled) VALUES (?,?,?,'public',?,?,?,?,1)",
             (bid, rm["name"] if rm else "任務板", mine, seq0, seq0, now, now))
         await db.execute(
             "INSERT INTO board_member (board_id, actor_key, role, display_name,"
@@ -6829,6 +6954,103 @@ def create_app(config: Config | None = None) -> FastAPI:
         return await _board_soft_delete("checklist", checklist_id,
                                         x_participant_id, x_session_key)
 
+    async def _move_checklist(row, me, target_raw: str, *,
+                              via_defer: bool = False) -> dict:
+        """階段搬到同一塊板的另一個週期的共同實作（`move_checklist`、
+        挑選上版的 `release-defer` 共用）。授權由呼叫端做。
+
+        `via_defer`：只繞過**來源**週期的凍結檢查；目標仍要是可寫的。
+        """
+        checklist_id = row["id"]
+        parent_kind = await (await app.state.db.execute(
+            "SELECT kind FROM board_objective WHERE id=?",
+            (row["objective_id"],))).fetchone()
+        if (row["title"] == UNCATEGORISED
+                or (parent_kind is not None and parent_kind["kind"] == "inbox")):
+            raise _err(409, "checklist_uncategorised_immovable",
+                       "「未分類」階段不能搬到別的週期")
+        target_id = (target_raw or "").strip()
+        if target_id == row["objective_id"]:
+            raise _err(400, "move_same_objective",
+                       "階段已經在這個週期底下")
+        target = await _board_item_or_404("objective", target_id)
+        src_board, dst_board = _row_board_id(row), _row_board_id(target)
+        if (src_board != dst_board
+                or (not src_board and row["room_id"] != target["room_id"])):
+            raise _err(409, "move_cross_board",
+                       "階段只能在同一塊板的週期之間搬動")
+        if not via_defer:
+            # 挑選上版的 defer 出口刻意繞過來源週期的凍結：來源已鎖定
+            # （verified），那正是階段要搬走的原因
+            await _assert_objective_writable(row, "checklist")
+        await _assert_objective_writable(target, "objective")
+        await _assert_container_open("objective", target_id)
+        # 🔒 已上過版的週期不收新階段（含搬進來）
+        await _assert_release_unlocked(target_id)
+        db = app.state.db
+        # 階段本身或旗下任務還有未結束的 run ⇒ 不能搬：run 的範圍是依階段
+        # 算的，搬走等於把它腳下的工作區換掉
+        ids = [checklist_id] + [t["id"] for t in await (await db.execute(
+            "SELECT id FROM board_task WHERE checklist_id=? AND deleted=0",
+            (checklist_id,))).fetchall()]
+        busy = None
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            marks = ",".join("?" for _ in chunk)
+            busy = await (await db.execute(
+                "SELECT id FROM agent_run WHERE status IN"
+                f" ('queued','claimed','running','limited') AND ref IN ({marks})"
+                " LIMIT 1", tuple(chunk))).fetchone()
+            if busy is not None:
+                break
+        if busy is not None:
+            raise _err(409, "checklist_has_active_run",
+                       "這個階段還有未結束的派工，結束後才能搬動",
+                       run_id=busy["id"])
+        if via_defer and (await (await db.execute(
+                "SELECT 1 FROM agent_run_commit WHERE checklist_id=?"
+                " AND released_run_id<>'' LIMIT 1",
+                (checklist_id,))).fetchone()) is not None:
+            # 階段狀態只算參與上版的 repo；已退出儀表板的 repo 若有已上版
+            # 的 commit，搬過去會讓進行中的目標週期變成「上過版」
+            raise _err(409, "release_stage_not_pending",
+                       "階段已經有 commit 上過版，不能延到別的週期。")
+        last = await (await db.execute(
+            "SELECT COALESCE(MAX(order_index), -1) AS m FROM board_checklist"
+            " WHERE objective_id=? AND deleted=0", (target_id,))).fetchone()
+        seq = await _item_seq(row)
+        await db.execute(
+            "UPDATE board_checklist SET objective_id=?, order_index=?,"
+            " board_seq=? WHERE id=?",
+            (target_id, last["m"] + 1, seq, checklist_id))
+        await _record_board_event(
+            src_board, seq, "checklist_moved",
+            actor=actor_key(me["session_key"]), actor_name=me["display_name"],
+            origin_room_id=row["room_id"], item_kind="checklist",
+            item_id=checklist_id,
+            payload={"from_objective_id": row["objective_id"],
+                     "to_objective_id": target_id,
+                     **({"via": "release_defer"} if via_defer else {})})
+        # 任一邊是挑選模式的週期時，兩邊的 `release_mode`／
+        # `release_remaining` 會跟著變（沒有 commit 的空階段也算一個）：
+        # 週期卡也要進這次的增量
+        if (await (await db.execute(
+                "SELECT 1 FROM agent_run_commit c JOIN board_checklist k"
+                " ON k.id = c.checklist_id WHERE k.objective_id IN (?,?)"
+                " LIMIT 1",
+                (row["objective_id"], target_id))).fetchone()) is not None:
+            await db.execute(
+                "UPDATE board_objective SET board_seq=? WHERE id IN (?,?)",
+                (seq, row["objective_id"], target_id))
+        await _commit_with_retry(db)
+        await _item_notify(row)
+        moved = _board_row(await (await db.execute(
+            "SELECT * FROM board_checklist WHERE id=?",
+            (checklist_id,))).fetchone())
+        moved["files"] = (await _stage_files([checklist_id])).get(
+            checklist_id, [])
+        return moved
+
     @app.post("/api/board/checklists/{checklist_id}/move",
               dependencies=[Depends(require_auth)])
     async def move_checklist(
@@ -6851,69 +7073,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(403, "not_board_editor",
                        "只有這塊板的 owner、聊天室的 supervisor 或"
                        "建立者可以改它")
-        parent_kind = await (await app.state.db.execute(
-            "SELECT kind FROM board_objective WHERE id=?",
-            (row["objective_id"],))).fetchone()
-        if (row["title"] == UNCATEGORISED
-                or (parent_kind is not None and parent_kind["kind"] == "inbox")):
-            raise _err(409, "checklist_uncategorised_immovable",
-                       "「未分類」階段不能搬到別的週期")
-        target_id = body.objective_id.strip()
-        if target_id == row["objective_id"]:
-            raise _err(400, "move_same_objective",
-                       "階段已經在這個週期底下")
-        target = await _board_item_or_404("objective", target_id)
-        src_board, dst_board = _row_board_id(row), _row_board_id(target)
-        if (src_board != dst_board
-                or (not src_board and row["room_id"] != target["room_id"])):
-            raise _err(409, "move_cross_board",
-                       "階段只能在同一塊板的週期之間搬動")
-        await _assert_objective_writable(row, "checklist")
-        await _assert_objective_writable(target, "objective")
-        await _assert_container_open("objective", target_id)
-        db = app.state.db
-        # 階段本身或旗下任務還有未結束的 run ⇒ 不能搬：run 的範圍是依階段
-        # 算的，搬走等於把它腳下的工作區換掉
-        ids = [checklist_id] + [t["id"] for t in await (await db.execute(
-            "SELECT id FROM board_task WHERE checklist_id=? AND deleted=0",
-            (checklist_id,))).fetchall()]
-        busy = None
-        for i in range(0, len(ids), 400):
-            chunk = ids[i:i + 400]
-            marks = ",".join("?" for _ in chunk)
-            busy = await (await db.execute(
-                "SELECT id FROM agent_run WHERE status IN"
-                f" ('queued','claimed','running','limited') AND ref IN ({marks})"
-                " LIMIT 1", tuple(chunk))).fetchone()
-            if busy is not None:
-                break
-        if busy is not None:
-            raise _err(409, "checklist_has_active_run",
-                       "這個階段還有未結束的派工，結束後才能搬動",
-                       run_id=busy["id"])
-        last = await (await db.execute(
-            "SELECT COALESCE(MAX(order_index), -1) AS m FROM board_checklist"
-            " WHERE objective_id=? AND deleted=0", (target_id,))).fetchone()
-        seq = await _item_seq(row)
-        await db.execute(
-            "UPDATE board_checklist SET objective_id=?, order_index=?,"
-            " board_seq=? WHERE id=?",
-            (target_id, last["m"] + 1, seq, checklist_id))
-        await _record_board_event(
-            src_board, seq, "checklist_moved",
-            actor=actor_key(me["session_key"]), actor_name=me["display_name"],
-            origin_room_id=row["room_id"], item_kind="checklist",
-            item_id=checklist_id,
-            payload={"from_objective_id": row["objective_id"],
-                     "to_objective_id": target_id})
-        await _commit_with_retry(db)
-        await _item_notify(row)
-        moved = _board_row(await (await db.execute(
-            "SELECT * FROM board_checklist WHERE id=?",
-            (checklist_id,))).fetchone())
-        moved["files"] = (await _stage_files([checklist_id])).get(
-            checklist_id, [])
-        return moved
+        return await _move_checklist(row, me, body.objective_id)
 
     # Q2 定案：三層強制，但「隨手記一件事」不該逼人先蓋兩層。缺的那兩層由
     # Hub 自動備妥，名字固定是「未分類」——**固定名字才找得回同一個**，
@@ -7071,6 +7231,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             if row["o_status"] in ("done", "cancelled"):
                 await _assert_objective_writable(row["o_id"], "objective")
             if row["o_status"] != "active":
+                # 🔒 已上過版的頁不能被隨手記打回進行中，也不建卡
+                await _assert_release_unlocked(row["o_id"])
+            if row["o_status"] != "active":
                 await db.execute(
                     "UPDATE board_objective SET status='active',"
                     " completed_by=NULL, completed_at=NULL,"
@@ -7093,6 +7256,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             row = await _lookup()
             if row is not None:
                 if row["id"] is None:
+                    # 🔒 補階段也是「在這一頁底下新增」：非 active 又已上過版
+                    # 的頁一律不收（走 `_reopen_if_settled` 的那條有同樣一道）
+                    if row["o_status"] != "active":
+                        await _assert_release_unlocked(row["o_id"])
                     # 頁在、階段還沒有（對方剛建好頁，或階段被軟刪了）：補
                     # 一個。撞到 index 表示對方補好了，回去重讀
                     seq = await _next_board_seq(room_id, board_key)
@@ -8807,7 +8974,47 @@ def create_app(config: Config | None = None) -> FastAPI:
         return row, ""
 
     async def _release_candidates(obj_row, me=None, room=None) -> dict:
-        """候選清單的完整形狀。GET 端點與 POST 的閘共用這一份。
+        """候選清單：舊模式（整條合併）原樣；週期底下有 commit 紀錄時是
+        **挑選模式**，在既有欄位之外多帶：
+
+        - `mode`＝`"pick"`（舊模式**沒有**這個鍵，也沒有下面幾個）
+        - `stages`：每個階段 `{checklist_id, title, state, skip_reason,
+          repos: [{name, commits: [{sha, subject, is_merge, task_id,
+          released}]}], selectable}`，`state` ∈ released／partial／pending／
+          skipped／none；只列參與上版的 repo，merge commit 照列但不計入
+        - `merge_commits`：merge commit 的警示清單（不可選、不計入）
+        - `stage_deps`：`[{stage, needs, repo, files}]` 依賴提示
+        - `remaining`：還有幾個階段是 pending／partial
+        - `untracked_runs`：`{count, stages}`，換版前跑的、沒有 commit 紀錄
+          所以不會被帶上去的 run
+        - `possible` 在挑選模式下還要有階段可挑才為 true
+        """
+        used = room
+        if used is None:
+            used, _why = await _release_room_for(obj_row, me)
+        out = await _release_candidates_base(obj_row, me, room)
+        participating = await _release_participating(
+            (obj_row["board_id"] or "").strip(), used)
+        pick = await _release_pick_view(obj_row["id"], participating)
+        if pick is None:
+            return out
+        out["mode"] = "pick"
+        out["pick_supported"] = await _release_pick_supported(
+            (used["workspace_key"] or "") if used is not None
+            else await _release_attached_workspace(
+                (obj_row["board_id"] or "").strip()))
+        out["stages"] = pick["stages"]
+        out["merge_commits"] = pick["merge_commits"]
+        out["stage_deps"] = pick["stage_deps"]
+        out["remaining"] = pick["remaining"]
+        out["untracked_runs"] = await _release_untracked_runs(
+            obj_row, pick["stage_rows"])
+        out["possible"] = bool(
+            out["possible"] and any(s["selectable"] for s in pick["stages"]))
+        return out
+
+    async def _release_candidates_base(obj_row, me=None, room=None) -> dict:
+        """候選清單的完整形狀（整條合併的部分）。GET 端點與 POST 的閘共用。
 
         兩邊各算一次的話，畫面上勾得到的 repo 可以在送出時被判定不合格，
         而人看到的只是一個沒有理由的 409。
@@ -8876,16 +9083,380 @@ def create_app(config: Config | None = None) -> FastAPI:
                 heads[name] = head
         return heads
 
-    async def _release_plan(obj_row, me, request, host, rel,
-                            *, check_status: bool):
-        """把上板請求驗成一份可以直接寫進 `spec_json` 的計畫。
+    # ---------- 挑選上版（1.3.1 第 6 項）：階段挑選、已上版標記、鎖定 ----------
+    #
+    # 兩種模式由 DB 現有紀錄決定，不存旗標：週期底下（未刪除的階段）有任何
+    # `agent_run_commit` 列就是「挑選模式」，否則是「整條合併」（舊模式，行為
+    # 完全不變）。階段的上版狀態、週期是否已上過版（鎖定）也都從
+    # `agent_run_commit.released_run_id` 與 release run 的紀錄推導。
 
-        回 `(room, spec)`。`check_status` 只在 verify 那條路上是 False——
-        那時週期還在 `review`，而它**正要**變成 verified；在那裡檢查狀態
-        等於讓「確認並上板」永遠過不了第一關。
+    def _pick_stage_state(skip_reason: str, required: int,
+                          released: int) -> str:
+        """階段的上版狀態。`required` 是必要集合（參與上版的 repo 裡的
+        非 merge commit）的顆數，`released` 是其中已上版的顆數。
+
+        - `skipped`：人類標成不上版（`pending` 或 `partial` 的階段才標得上；
+          `partial` 標過來的，已上版的 commit 標記保留）
+        - `released`／`partial`／`pending`：全部／部分／都沒上
+        - **沒有必要集合的階段（沒有 commit、只有 merge、或 commit 都在不
+          參與的 repo）是 `pending`**：週期內現存的每個階段都得上版或不上版
+          （艾斯維爾 2026-12-22），但它沒東西可勾（`selectable` 為 false），
+          只能 skip 或 defer
         """
-        # 只有人類。Supervisor 也不行：上板動的是穩定分支，而遠端沒有人
-        # 看著（艾斯維爾 2026-09-21）
+        if (skip_reason or "").strip():
+            return "skipped"
+        if required <= 0:
+            return "pending"
+        if released >= required:
+            return "released"
+        return "pending" if released == 0 else "partial"
+
+    async def _release_attached_workspace(board_id: str) -> str:
+        """板現在掛著的 ops 房裡，第一間綁了工作區的那個 key；沒有回空字串。
+
+        板分頁、完成閘這些沒有「呼叫者所在的那一間房」的路徑靠它找工作區。
+        板掛多間綁不同工作區的房時取最早掛上的那一間——那種板本來就沒有唯一
+        答案，候選端點（有房內身分）仍以呼叫者那間房為準。
+        """
+        board_id = (board_id or "").strip()
+        if not board_id:
+            return ""
+        for rid in await _active_rooms_of_board(board_id):
+            r = await (await app.state.db.execute(
+                "SELECT workspace_key, kind FROM room WHERE id=?",
+                (rid,))).fetchone()
+            if (r is not None and (r["kind"] or "chat") == "ops"
+                    and (r["workspace_key"] or "").strip()):
+                return r["workspace_key"].strip()
+        return ""
+
+    async def _release_participating(board_id: str,
+                                     room=None) -> set[str] | None:
+        """參與上版的 repo 名（`stable_branch` 非空且存在）。
+
+        回 None＝**查不出來**（沒綁工作區、沒有執行器在線、儀表板沒有 repo）。
+        呼叫端要當成「所有 repo 都算」：把查不出來當成「沒有 repo 參與」會讓
+        執行器一離線，所有階段就從 pending 變成 none，完成閘跟著放行。
+        """
+        ws = ((room["workspace_key"] or "").strip() if room is not None
+              else await _release_attached_workspace(board_id))
+        if not ws:
+            return None
+        dash_repos, _settings = await _release_workspace_view(ws)
+        if not dash_repos:
+            return None
+        return {n for n, v in dash_repos.items()
+                if v.get("stable_branch") and v.get("stable_branch_exists")}
+
+    async def _release_pick_supported(workspace_key: str) -> bool:
+        """服務這個工作區、目前非 offline 的執行器，dashboard 有沒有宣告
+        `capabilities` 含 `release_pick`。查不到執行器＝False。
+
+        舊執行器拿到挑選 spec 會當成整條合併、全推上穩定分支，所以沒宣告
+        就不能開挑選的上版。判準與 `_release_workspace_view` 同一道。
+        """
+        if not workspace_key:
+            return False
+        rows = await (await app.state.db.execute(
+            "SELECT projects, private_projects, dashboard_json FROM runner"
+            " WHERE status != 'offline' ORDER BY last_seen_at DESC")).fetchall()
+        for r in rows:
+            keys = set(_loads_or(r["projects"], [])) | set(
+                _loads_or(r["private_projects"], []))
+            if workspace_key in keys and _runner_can_pick(r["dashboard_json"]):
+                return True
+        return False
+
+    def _runner_can_pick(dashboard_raw) -> bool:
+        caps = _loads_or(dashboard_raw, {}).get("capabilities")
+        return isinstance(caps, list) and "release_pick" in caps
+
+    def _pick_files(raw) -> list[str]:
+        files = _loads_or(raw or "", [])
+        return [f for f in files if isinstance(f, str)]
+
+    async def _release_pick_view(objective_id: str,
+                                 participating: set[str] | None):
+        """週期的挑選模式全貌；**不是挑選模式回 None**（舊模式照舊）。
+
+        回 `{stage_rows, commits, stages, merge_commits, stage_deps,
+        remaining}`。`commits` 是原始列（依所屬 run 的時間、`seq` 排序），
+        `stages` 是對外的階段清單（見 `_release_candidates`）。
+        """
+        db = app.state.db
+        stage_rows = await (await db.execute(
+            "SELECT id, title, status, release_skip_reason FROM board_checklist"
+            " WHERE objective_id=? AND deleted=0"
+            " ORDER BY order_index, created_at, rowid",
+            (objective_id,))).fetchall()
+        if not stage_rows:
+            return None
+        cids = [s["id"] for s in stage_rows]
+        marks = ",".join("?" for _ in cids)
+        commits = await (await db.execute(
+            "SELECT c.checklist_id, c.repo, c.sha, c.seq, c.subject,"
+            " c.files_json, c.files_truncated, c.is_merge, c.task_id,"
+            " c.released_run_id,"
+            " COALESCE(NULLIF(r.ended_at, ''), r.created_at, c.created_at)"
+            " AS run_time"
+            " FROM agent_run_commit c LEFT JOIN agent_run r"
+            "   ON r.id = c.run_id"
+            f" WHERE c.checklist_id IN ({marks})"
+            " ORDER BY run_time, c.seq, c.sha", cids)).fetchall()
+        if not commits:
+            return None
+
+        def counts(c) -> bool:
+            return (not c["is_merge"]
+                    and (participating is None or c["repo"] in participating))
+
+        by_stage: dict[str, list] = {}
+        for c in commits:
+            by_stage.setdefault(c["checklist_id"], []).append(c)
+        stages, merges = [], []
+        state_of: dict[str, str] = {}
+        for s in stage_rows:
+            cs = by_stage.get(s["id"], [])
+            required = [c for c in cs if counts(c)]
+            n_released = sum(1 for c in required if c["released_run_id"])
+            state = _pick_stage_state(
+                s["release_skip_reason"], len(required), n_released)
+            state_of[s["id"]] = state
+            repos: dict[str, list] = {}
+            for c in cs:
+                if participating is not None and c["repo"] not in participating:
+                    continue
+                repos.setdefault(c["repo"], []).append({
+                    "sha": c["sha"], "subject": c["subject"],
+                    "is_merge": bool(c["is_merge"]),
+                    "task_id": c["task_id"] or "",
+                    "released": bool(c["released_run_id"])})
+                if c["is_merge"]:
+                    merges.append({"checklist_id": s["id"], "repo": c["repo"],
+                                   "sha": c["sha"], "subject": c["subject"]})
+            stages.append({
+                "checklist_id": s["id"], "title": s["title"], "state": state,
+                "skip_reason": s["release_skip_reason"] or "",
+                # `skipped` 的階段可能是從 `partial` 標過來的：已上版的 commit
+                # 標記保留，靠這兩個數字分得出「不上版但其中有已上版的」
+                "released_count": n_released,
+                "required_count": len(required),
+                "repos": [{"name": n, "commits": repos[n]}
+                          for n in sorted(repos)],
+                "selectable": (state in ("pending", "partial")
+                               and len(required) > 0)})
+        return {
+            "stage_rows": stage_rows, "commits": commits, "stages": stages,
+            "merge_commits": merges,
+            "stage_deps": _pick_stage_deps(stage_rows, by_stage, state_of,
+                                           participating),
+            "remaining": sum(1 for v in state_of.values()
+                             if v in ("pending", "partial"))}
+
+    def _pick_stage_deps(stage_rows, by_stage: dict, state_of: dict,
+                         participating: set[str] | None) -> list[dict]:
+        """依賴提示的邊：`stage` 在同一 repo 裡有一顆**尚未上版**的 commit，
+        晚於 `needs`（另一個階段）某顆尚未上版的 commit，且兩者動到同一個檔。
+
+        只是提示：真正的順序由執行器當下從 git 取。先後以 commit 所屬 run 的
+        時間、再比該 run 內的 `seq`。任一方檔案清單被截斷就視為有重疊
+        （截掉的部分看不到，漏報比多報危險）。已上版的 commit 不產生邊；
+        `stage` 本身要還能被挑（pending／partial），否則提示沒有對象。
+        """
+        order = {s["id"]: i for i, s in enumerate(stage_rows)}
+        per_repo: dict[str, list] = {}
+        for s in stage_rows:
+            for c in by_stage.get(s["id"], []):
+                if c["is_merge"] or c["released_run_id"]:
+                    continue
+                if participating is not None and c["repo"] not in participating:
+                    continue
+                per_repo.setdefault(c["repo"], []).append(
+                    (c["run_time"] or "", c["seq"], c["sha"], s["id"],
+                     set(_pick_files(c["files_json"])),
+                     bool(c["files_truncated"])))
+        edges: dict[tuple, list] = {}
+        for repo, items in per_repo.items():
+            items.sort(key=lambda x: (x[0], x[1], x[2]))
+            for i, later in enumerate(items):
+                if state_of.get(later[3]) not in ("pending", "partial"):
+                    continue
+                for earlier in items[:i]:
+                    if earlier[3] == later[3]:
+                        continue
+                    shared = later[4] & earlier[4]
+                    if not shared and not (later[5] or earlier[5]):
+                        continue
+                    got = edges.setdefault((later[3], earlier[3], repo), [])
+                    for f in sorted(shared):
+                        if f not in got and len(got) < 5:
+                            got.append(f)
+        return [{"stage": st, "needs": nd, "repo": repo, "files": files}
+                for (st, nd, repo), files in sorted(
+                    edges.items(),
+                    key=lambda kv: (order.get(kv[0][0], 0),
+                                    order.get(kv[0][1], 0), kv[0][2]))]
+
+    async def _release_untracked_runs(obj_row, stage_rows) -> dict:
+        """混合情況：週期裡動過 repo、卻沒有任何 commit 紀錄的 run（換版前
+        跑的）。這些變更**不會被挑選上版帶上去**，畫面要講得出來。
+
+        回 `{count, stages: [{checklist_id, title, count}]}`。判準與
+        `_release_touched_repos` 同一道（逐 repo、兩個 head 都非空且不同）。
+        """
+        out = {"count": 0, "stages": []}
+        board_id = (obj_row["board_id"] or "").strip()
+        refs = await _release_objective_refs(obj_row["id"])
+        if not board_id or not refs:
+            return out
+        db = app.state.db
+        cids = [s["id"] for s in stage_rows]
+        marks = ",".join("?" for _ in refs)
+        tmarks = ",".join("?" for _ in cids)
+        task_stage = {r["id"]: r["checklist_id"] for r in await (
+            await db.execute(
+                f"SELECT id, checklist_id FROM board_task"
+                f" WHERE checklist_id IN ({tmarks}) AND deleted=0",
+                cids)).fetchall()}
+        rows = await (await db.execute(
+            "SELECT r.id, r.kind, r.ref, r.repo, r.branch, r.head_before,"
+            " r.head_after, r.git_repos_json FROM agent_run r"
+            " WHERE r.board_id=? AND r.kind IN ('ticket','stage')"
+            f" AND r.ref IN ({marks}) AND r.repo<>''"
+            " AND NOT EXISTS (SELECT 1 FROM agent_run_commit c"
+            "                 WHERE c.run_id = r.id)",
+            (board_id, *refs))).fetchall()
+        per_stage: dict[str, int] = {}
+        for r in rows:
+            entries = _loads_or(r["git_repos_json"] or "", [])
+            if not entries:
+                entries = [{"head_before": r["head_before"],
+                            "head_after": r["head_after"]}]
+            moved = any(
+                isinstance(e, dict) and e.get("head_before")
+                and e.get("head_after")
+                and e["head_before"] != e["head_after"] for e in entries)
+            if not moved:
+                continue
+            sid = r["ref"] if r["kind"] == "stage" else task_stage.get(
+                r["ref"], "")
+            per_stage[sid] = per_stage.get(sid, 0) + 1
+        titles = {s["id"]: s["title"] for s in stage_rows}
+        out["count"] = sum(per_stage.values())
+        out["stages"] = [{"checklist_id": sid, "title": titles.get(sid, ""),
+                          "count": n} for sid, n in per_stage.items()]
+        return out
+
+    async def _objective_released_once(objective_id: str) -> bool:
+        """這個週期是不是**已經有東西上去過**（鎖定的唯一判斷）。
+
+        **只看挑選模式的標記**：週期底下任何一顆 commit 被標成已上版
+        （`released_run_id`）。舊模式（沒有 commit 列）的週期永遠不鎖定，
+        行為與挑選上版出現之前完全相同。能力閘（`release_pick`）保證只有
+        會回報 `picked` 的執行器拿得到挑選 spec，所以標記不會漏。
+        """
+        hit = await (await app.state.db.execute(
+            "SELECT 1 FROM agent_run_commit c JOIN board_checklist k"
+            "  ON k.id = c.checklist_id"
+            " WHERE k.objective_id=? AND c.released_run_id<>'' LIMIT 1",
+            (objective_id,))).fetchone()
+        return hit is not None
+
+    async def _assert_release_unlocked(objective_id: str) -> None:
+        """已上過版的週期不能再回到進行中、也不能在它底下新增階段與任務。
+
+        所有「能讓週期離開 review／verified」或「在非 active 週期底下建東西」
+        的入口都要過這一道（見 `reopen_objective`、`_uncategorised_checklist`）。
+        """
+        if await _objective_released_once(objective_id):
+            raise _err(409, "objective_release_locked",
+                       "這個週期已經有內容上過版，不能再打回，也不能在它底下"
+                       "新增階段或任務。剩下的階段請上版、標成不上版，"
+                       "或延到其他進行中的週期。",
+                       objective_id=objective_id)
+
+    async def _mark_release_picked(row, git, new_status: str) -> dict | None:
+        """release run 終局回報 → 把已推上穩定分支的 commit 標成已上版。
+
+        只認**這筆 run 的 spec 裡有的** `(repo, sha)`（回報多出來的忽略），
+        且只標還沒上版的列（`released_run_id=''`）⇒ 重送同一份回報冪等、
+        後到的 run 不會改寫先前的標記。部分 repo 失敗時，成功的 repo 照標。
+        同一個交易（呼叫端統一 commit）。
+
+        回要放進 run 事件的 detail；非挑選模式的 run 回 None。**舊執行器**
+        不帶 `picked`：不標，`unreported_repos` 讓人從稽核串看得出來，成功
+        收場（done）時另寫 warning。
+        """
+        if row["kind"] not in ("release", "release_fix"):
+            return None
+        spec = _loads_or(row["spec_json"] or "", {})
+        if not isinstance(spec, dict) or spec.get("mode") != "pick":
+            return None
+        allowed: dict[str, set[str]] = {}
+        for e in spec.get("repos") or []:
+            if isinstance(e, dict) and (e.get("name") or "").strip():
+                allowed[e["name"].strip()] = {
+                    s for s in (e.get("commits") or []) if isinstance(s, str)}
+        entries = git.repos if git is not None and git.repos else []
+        db = app.state.db
+        marked = 0
+        touched: set[str] = set()
+        reported: list[str] = []
+        for e in entries:
+            if e.picked is None:
+                continue
+            repo = (e.repo or "").strip()
+            reported.append(repo)
+            sset = allowed.get(repo)
+            if not sset:
+                continue
+            shas = sorted({s for s in e.picked
+                           if isinstance(s, str) and s in sset})
+            for i in range(0, len(shas), 400):
+                chunk = shas[i:i + 400]
+                marks = ",".join("?" for _ in chunk)
+                cur = await db.execute(
+                    "UPDATE agent_run_commit SET released_run_id=?"
+                    f" WHERE repo=? AND sha IN ({marks})"
+                    " AND released_run_id='' RETURNING checklist_id",
+                    (row["id"], repo, *chunk))
+                for r in await cur.fetchall():
+                    marked += 1
+                    touched.add(r["checklist_id"])
+        unreported = sorted(n for n in allowed if n not in reported)
+        if new_status == "done" and unreported:
+            logger.warning(
+                "挑選上版的 release run %s 成功收場，但 repo %s 的回報沒有帶 "
+                "picked（舊執行器？）：這些 commit 沒有被標成已上版",
+                row["id"], "、".join(unreported))
+        bid = (row["board_id"] or "").strip()
+        if touched and bid:
+            seq = await _next_seq_for_board(bid)
+            marks = ",".join("?" for _ in touched)
+            await db.execute(
+                f"UPDATE board_checklist SET board_seq=? WHERE id IN ({marks})",
+                (seq, *sorted(touched)))
+            oid = str(spec.get("objective_id") or "")
+            if oid:
+                await db.execute(
+                    "UPDATE board_objective SET board_seq=? WHERE id=?",
+                    (seq, oid))
+            await _record_board_event(
+                bid, seq, "objective_release_picked",
+                origin_room_id=row["room_id"], item_kind="objective",
+                item_id=oid,
+                payload={"run_id": row["id"], "commits": marked,
+                         "checklists": sorted(touched)})
+        return {"release_pick": {"marked": marked, "picked_repos": reported,
+                                 "unreported_repos": unreported}}
+
+    async def _release_human_gate(obj_row, me, request, host):
+        """上板與挑選上版的兩個出口共用的人類限制，回工作房。
+
+        只有人類。Supervisor 也不行：上板動的是穩定分支，而遠端沒有人
+        看著（艾斯維爾 2026-09-21）。再來呼叫者要是掛著這塊板的工作房人類
+        成員（`_release_room_for`）。
+        """
         if not _is_human(me) or not _is_human_credential(request, host):
             raise _err(403, "release_requires_human",
                        "上板只有人類成員按得下去，"
@@ -8897,6 +9468,44 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(403, "release_requires_ops_room",
                        "上板只能由掛著這塊板的工作房人類成員觸發。",
                        reason=reason)
+        return room
+
+    async def _release_tag_used(board_id: str, tag: str,
+                                repos: list[str]) -> list[str]:
+        """這塊板過去的 release／release_fix run 有沒有對這些 repo 用過這個
+        tag，回用過的 repo 名（依 `repos` 的順序）。
+
+        看 spec 裡的 `tag` 與 `repos`，不看結果：曾因 `release_tag_exists`
+        失敗的 run 也算（tag 已經在 origin 了）。排除還在排隊與已取消的——
+        它們沒機會建 tag。
+        """
+        if not board_id or not tag:
+            return []
+        needle = '"tag": ' + json.dumps(tag, ensure_ascii=False)
+        rows = await (await app.state.db.execute(
+            "SELECT spec_json FROM agent_run WHERE board_id=?"
+            " AND kind IN ('release','release_fix')"
+            " AND status NOT IN ('queued','cancelled')"
+            " AND instr(spec_json, ?) > 0", (board_id, needle))).fetchall()
+        seen: set[str] = set()
+        for r in rows:
+            spec = _loads_or(r["spec_json"] or "", {})
+            if not isinstance(spec, dict) or spec.get("tag") != tag:
+                continue
+            for e in spec.get("repos") or []:
+                if isinstance(e, dict):
+                    seen.add((e.get("name") or "").strip())
+        return [n for n in repos if n in seen]
+
+    async def _release_plan(obj_row, me, request, host, rel,
+                            *, check_status: bool):
+        """把上板請求驗成一份可以直接寫進 `spec_json` 的計畫。
+
+        回 `(room, spec)`。`check_status` 只在 verify 那條路上是 False——
+        那時週期還在 `review`，而它**正要**變成 verified；在那裡檢查狀態
+        等於讓「確認並上板」永遠過不了第一關。
+        """
+        room = await _release_human_gate(obj_row, me, request, host)
         if check_status and obj_row["status"] == "done":
             raise _err(409, "objective_already_done",
                        "這個週期已經完成，不能再上板。要繼續請開新的週期。",
@@ -8944,6 +9553,56 @@ def create_app(config: Config | None = None) -> FastAPI:
         cand = await _release_candidates(obj_row, me, room=room)
         by_name = {r["name"]: r for r in cand["repos"]}
         resume = await _release_resume_heads(obj_row["id"])
+        # 挑選模式（週期底下有 commit 紀錄）：commit 清單由 Hub 依階段 id 從
+        # DB 組，不收 client 給的 sha；舊模式不能帶 stages
+        participating = await _release_participating(
+            (obj_row["board_id"] or "").strip(), room)
+        pick = await _release_pick_view(obj_row["id"], participating)
+        picked_stages: list[dict] = []
+        picks_by_repo: dict[str, list[str]] = {}
+        if pick is not None and not await _release_pick_supported(
+                room["workspace_key"] or ""):
+            raise _err(409, "release_runner_unsupported",
+                       "這個工作區在線的執行器還不支援挑選上版，"
+                       "請先更新執行器。")
+        if pick is None:
+            if rel.stages is not None:
+                raise _err(422, "release_stages_not_applicable",
+                           "這個週期是整條合併上版，不能指定階段。")
+        else:
+            if not rel.stages:
+                raise _err(422, "release_stages_required",
+                           "這個週期是挑選上版，要指定這次上哪些階段（stages）。")
+            wanted = set(rel.stages)
+            known = {s["checklist_id"]: s for s in pick["stages"]}
+            for sid in dict.fromkeys(rel.stages):
+                st = known.get(sid)
+                if st is None:
+                    raise _err(409, "release_stage_not_in_objective",
+                               "指定的階段不屬於這個週期。", stage=sid)
+                if not st["selectable"]:
+                    raise _err(409, "release_stage_not_selectable",
+                               f"階段「{st['title']}」目前是"
+                               f"「{st['state']}」，沒有東西可以上。",
+                               stage=sid, release_state=st["state"],
+                               required_count=st["required_count"])
+            picked_stages = [{"checklist_id": s["checklist_id"],
+                              "title": s["title"]}
+                             for s in pick["stages"]
+                             if s["checklist_id"] in wanted]
+            for c in pick["commits"]:
+                if (c["checklist_id"] in wanted and not c["is_merge"]
+                        and not c["released_run_id"]
+                        and (participating is None
+                             or c["repo"] in participating)):
+                    picks_by_repo.setdefault(c["repo"], []).append(c["sha"])
+            asked = {item.name for item in rel.repos}
+            missing = sorted(n for n in picks_by_repo if n not in asked)
+            if missing:
+                raise _err(409, "release_repo_missing",
+                           "勾選的階段在 " + "、".join(f"`{n}`" for n in missing)
+                           + " 有還沒上版的 commit，請求卻沒有帶這些 repo。"
+                             "不允許只上一半。", repos=missing)
         plan = []
         for item in rel.repos:
             c = by_name.get(item.name)
@@ -8951,6 +9610,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 raise _err(409, "release_repo_not_eligible",
                            f"`{item.name}` 不在這個週期的上板候選裡，"
                            "或它沒有設定穩定分支。", repo=item.name)
+            if (pick is not None and participating is not None
+                    and item.name not in participating):
+                raise _err(409, "release_repo_not_eligible",
+                           f"`{item.name}` 的穩定分支不存在，沒辦法上版。",
+                           repo=item.name)
             if item.source_branch == c["stable_branch"]:
                 raise _err(409, "release_source_is_stable",
                            f"`{item.name}` 的來源分支就是穩定分支"
@@ -8960,9 +9624,37 @@ def create_app(config: Config | None = None) -> FastAPI:
             planned = {"name": item.name,
                        "source_branch": item.source_branch,
                        "stable_branch": c["stable_branch"]}
-            if resume.get(item.name):
+            # 挑選模式一律從 origin/<stable> 起，不帶 resume_head：上次撿好但
+            # 這次沒勾的 commit 會跟著殘局一起被推上去
+            if pick is None and resume.get(item.name):
                 planned["resume_head"] = resume[item.name]
+            if pick is not None:
+                # 這個 repo 沒有任何要撿的 commit 就不放進 spec
+                shas = picks_by_repo.get(item.name)
+                if not shas:
+                    continue
+                planned["commits"] = shas
             plan.append(planned)
+        if pick is not None:
+            if not plan:
+                raise _err(409, "release_nothing_to_pick",
+                           "勾選的階段在請求的 repo 裡沒有還沒上版的 commit。")
+            if rel.tag and not rel.move_tag:
+                used = await _release_tag_used(
+                    (obj_row["board_id"] or "").strip(), rel.tag,
+                    [x["name"] for x in plan])
+                if used:
+                    raise _err(409, "release_tag_exists",
+                               f"tag「{rel.tag}」在這塊板過去的上板裡用過"
+                               f"（{'、'.join(used)}）。要移動它請確認後再送出，"
+                               "否則請換一個名字。",
+                               tag=rel.tag, repos=used)
+            return room, {"objective_id": obj_row["id"],
+                          "objective_title": obj_row["title"],
+                          "room_id": room["id"], "tag": rel.tag,
+                          "move_tag": bool(rel.move_tag),
+                          "mode": "pick", "stages": picked_stages,
+                          "repos": plan}
         spec = {"objective_id": obj_row["id"],
                 "objective_title": obj_row["title"],
                 # 上板跑在**板現在掛著的那間工作房**，不是建卡那間
@@ -9003,6 +9695,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             "tag": spec["tag"],
             "release_run_id": release_run_id,
         }
+        if spec.get("mode") == "pick":
+            # 挑選上版：repos 裡已經帶著各自的 commits，fix 需要知道這是
+            # 挑選、以及這次挑了哪些階段（舊模式的 fix spec 不變）
+            fix_spec["mode"] = "pick"
+            fix_spec["stages"] = spec["stages"]
+            fix_spec["move_tag"] = bool(spec.get("move_tag"))
         try:
             return await _enqueue_run(
                 room, me, kind="release_fix", project=room["workspace_key"],
@@ -9083,6 +9781,209 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"run": _run_public(await _run_or_404(run_id)),
                 "fix_run": _run_public(await _run_or_404(fix_id))}
 
+    # ---------- 挑選上版：週期鎖定後的兩個出口（人類專用）----------
+    #
+    # 週期一旦有東西上去過（`_objective_released_once`）就不能打回，沒上完的
+    # 階段只剩兩條路：標成「不上版」（附理由），或整個延到同一塊板的另一個
+    # 進行中週期。兩者都**不放寬** `_assert_objective_writable`——它們是各自
+    # 專屬的端點，只動這一件事。
+
+    async def _release_exit_context(checklist_id: str, x_participant_id,
+                                    x_session_key, request, host):
+        """兩個出口共用的前置檢查，回 `(row, me, obj, stage)`。
+
+        順序：階段存在 → 人類＋工作房身分（403）→ 週期是 verified → 週期已
+        鎖定 → 沒有進行中的上板 → 是挑選模式 → 取得階段的上版狀態。
+        """
+        row = await _board_item_or_404("checklist", checklist_id)
+        me = await _board_item_writer(row, x_participant_id, x_session_key)
+        obj = await _board_item_or_404("objective", row["objective_id"])
+        room = await _release_human_gate(obj, me, request, host)
+        if obj["status"] in ("done", "cancelled"):
+            raise _err(409, "objective_closed",
+                       "這個週期已經結束，不能再處理它的階段",
+                       objective_id=obj["id"], objective_status=obj["status"])
+        if obj["status"] != "verified":
+            raise _err(409, "objective_not_verified",
+                       f"週期要是「確認無誤」才有這個操作，目前是"
+                       f"「{obj['status']}」",
+                       from_status=obj["status"])
+        if not await _objective_released_once(obj["id"]):
+            raise _err(409, "release_not_locked",
+                       "這個週期還沒上過版，不需要標成不上版或延期；"
+                       "沒上過版的週期可以直接打回。",
+                       objective_id=obj["id"])
+        marks = ",".join("?" for _ in _RUN_ACTIVE)
+        live = await (await app.state.db.execute(
+            "SELECT id FROM agent_run WHERE status IN (" + marks + ")"
+            " AND ((kind='release' AND ref=?)"
+            "      OR (kind='release_fix' AND ref=?)) LIMIT 1",
+            (*_RUN_ACTIVE, obj["id"], f"{obj['id']}:fix"))).fetchone()
+        if live is not None:
+            raise _err(409, "release_in_progress",
+                       "這個週期的上板還沒結束，結束後才能處理階段。",
+                       run_id=live["id"])
+        participating = await _release_participating(
+            (obj["board_id"] or "").strip(), room)
+        pick = await _release_pick_view(obj["id"], participating)
+        stage = None
+        if pick is not None:
+            stage = next((s for s in pick["stages"]
+                          if s["checklist_id"] == checklist_id), None)
+        if stage is None:
+            raise _err(409, "release_not_pick_mode",
+                       "這個階段沒有 commit 紀錄，沒有挑選上版的狀態可言。")
+        return row, me, obj, stage
+
+    async def _release_stage_touch(row, obj, me, seq: int, event: str,
+                                   payload: dict) -> None:
+        """出口的共同收尾：階段與週期卡一起進增量（週期的
+        `release_remaining` 變了），留一筆 event。**不 commit**。"""
+        await app.state.db.execute(
+            "UPDATE board_objective SET board_seq=? WHERE id=?",
+            (seq, obj["id"]))
+        await _record_board_event(
+            _row_board_id(row), seq, event,
+            actor=actor_key(me["session_key"]),
+            actor_name=me["display_name"], origin_room_id=row["room_id"],
+            item_kind="checklist", item_id=row["id"],
+            payload={"objective_id": obj["id"], **payload})
+
+    @app.post("/api/board/checklists/{checklist_id}/release-skip",
+              dependencies=[Depends(require_auth)])
+    async def release_skip_stage(
+        checklist_id: str,
+        body: ReleaseSkip,
+        request: Request,
+        x_participant_id: str | None = Header(default=None),
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        host: bool = Depends(host_view),
+    ):
+        """把階段標成**不上版**（週期已鎖定、階段 `pending` 或 `partial`）。
+
+        錯誤碼：403 `release_requires_human`／`release_requires_ops_room`
+        （同上板）；409 `objective_closed`／`objective_not_verified`／
+        `release_not_locked`／`release_in_progress`／`release_not_pick_mode`／
+        `release_stage_not_pending`（`release_state` 帶目前狀態）。`partial`
+        標下去是「剩下的不上」，已上版的標記保留，狀態變 `skipped`。理由必填、非空白、至多 500 字，否則 422。
+        """
+        row, me, obj, stage = await _release_exit_context(
+            checklist_id, x_participant_id, x_session_key, request, host)
+        if stage["state"] not in ("pending", "partial"):
+            raise _err(409, "release_stage_not_pending",
+                       f"階段目前是「{stage['state']}」，只有尚未上版或部分"
+                       "上版的階段可以標成不上版。",
+                       release_state=stage["state"])
+        db = app.state.db
+        now = _now()
+        # `partial` 標成不上版＝「剩下的不上」：已上版的 commit 標記保留，
+        # 階段之後視為已處理（state 是 skipped，`released_count` 說明有幾顆
+        # 已經上去）
+        cur = await db.execute(
+            "UPDATE board_checklist SET release_skip_reason=?,"
+            " release_skipped_at=?, release_skipped_by=?,"
+            " release_skipped_by_name=? WHERE id=?"
+            " AND release_skip_reason='' RETURNING id",
+            (body.reason, now, actor_key(me["session_key"]),
+             me["display_name"] or "", checklist_id))
+        if await cur.fetchone() is None:
+            raise _err(409, "release_stage_not_pending",
+                       "階段的上版狀態在你送出的同時變了，請重新整理。")
+        seq = await _item_seq(row)
+        await db.execute("UPDATE board_checklist SET board_seq=? WHERE id=?",
+                         (seq, checklist_id))
+        await _release_stage_touch(row, obj, me, seq,
+                                   "checklist_release_skipped",
+                                   {"reason": body.reason})
+        await _commit_with_retry(db)
+        await _item_notify(row)
+        return {"ok": True, "id": checklist_id, "board_seq": seq,
+                "release_state": "skipped",
+                "release_skip_reason": body.reason,
+                "released_count": stage["released_count"],
+                "required_count": stage["required_count"]}
+
+    @app.delete("/api/board/checklists/{checklist_id}/release-skip",
+                dependencies=[Depends(require_auth)])
+    async def release_unskip_stage(
+        checklist_id: str,
+        request: Request,
+        x_participant_id: str | None = Header(default=None),
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        host: bool = Depends(host_view),
+    ):
+        """取消「不上版」標記，階段回到 `pending`。前置條件同標記；階段
+        現在不是 `skipped` ⇒ 409 `release_stage_not_skipped`。"""
+        row, me, obj, stage = await _release_exit_context(
+            checklist_id, x_participant_id, x_session_key, request, host)
+        if stage["state"] != "skipped":
+            raise _err(409, "release_stage_not_skipped",
+                       f"階段目前是「{stage['state']}」，沒有不上版的標記可以取消。",
+                       release_state=stage["state"])
+        db = app.state.db
+        cur = await db.execute(
+            "UPDATE board_checklist SET release_skip_reason='',"
+            " release_skipped_at='', release_skipped_by='',"
+            " release_skipped_by_name='' WHERE id=?"
+            " AND release_skip_reason<>'' RETURNING id", (checklist_id,))
+        if await cur.fetchone() is None:
+            raise _err(409, "release_stage_not_skipped",
+                       "階段的標記在你送出的同時被取消了，請重新整理。")
+        seq = await _item_seq(row)
+        await db.execute("UPDATE board_checklist SET board_seq=? WHERE id=?",
+                         (seq, checklist_id))
+        await _release_stage_touch(row, obj, me, seq,
+                                   "checklist_release_unskipped",
+                                   {"reason": row["release_skip_reason"]})
+        await _commit_with_retry(db)
+        await _item_notify(row)
+        # 取消後回到 pending 或 partial（看有沒有已上版的 commit）
+        back = "partial" if stage["released_count"] else "pending"
+        return {"ok": True, "id": checklist_id, "board_seq": seq,
+                "release_state": back, "release_skip_reason": "",
+                "released_count": stage["released_count"],
+                "required_count": stage["required_count"]}
+
+    @app.post("/api/board/checklists/{checklist_id}/release-defer",
+              dependencies=[Depends(require_auth)])
+    async def release_defer_stage(
+        checklist_id: str,
+        body: ReleaseDefer,
+        request: Request,
+        x_participant_id: str | None = Header(default=None),
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        host: bool = Depends(host_view),
+    ):
+        """把階段整個延到同一塊板的另一個 `active` 週期（放到目標最後）。
+
+        搬移用的就是 `move_checklist` 那一份（`_move_checklist`），只是繞過
+        **來源**週期的凍結；階段底下的卡與 `agent_run_commit` 以階段 id
+        跟著走。錯誤碼同 `release-skip`（階段要是 `pending`），另加：
+        409 `release_defer_target_not_active`、`move_cross_board`、
+        `checklist_has_active_run`；400 `move_same_objective`。回搬移後的
+        階段（同 `move`）。
+        """
+        row, me, obj, stage = await _release_exit_context(
+            checklist_id, x_participant_id, x_session_key, request, host)
+        if stage["state"] != "pending":
+            raise _err(409, "release_stage_not_pending",
+                       f"階段目前是「{stage['state']}」，只有還完全沒上版的"
+                       "階段可以延到別的週期。",
+                       release_state=stage["state"])
+        target = await _board_item_or_404("objective", body.objective_id)
+        if target["id"] == obj["id"]:
+            raise _err(400, "move_same_objective", "階段已經在這個週期底下")
+        if _row_board_id(target) != _row_board_id(obj):
+            raise _err(409, "move_cross_board",
+                       "階段只能在同一塊板的週期之間搬動")
+        if target["status"] != "active":
+            raise _err(409, "release_defer_target_not_active",
+                       f"目標週期目前是「{target['status']}」，"
+                       "只能延到進行中的週期。",
+                       objective_id=target["id"],
+                       objective_status=target["status"])
+        return await _move_checklist(row, me, target["id"], via_defer=True)
+
     @app.post("/api/board/objectives/{objective_id}/complete",
               dependencies=[Depends(require_auth)])
     async def complete_objective(
@@ -9102,15 +10003,40 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 🔒 週期若上過板，最近一次必須成功才能完成（艾斯維爾 2026-11-11）。
         # 從沒上板過的週期不受影響。「成功」含重新上板時 release_fix 修好的
         state = await _release_state(objective_id)
-        if state is not None and state["status"] != "done":
+        # 🔒 挑選上版：已經有東西上去過的週期，每個有必要集合的階段都要是
+        # 已上版或不上版才能完成（沒上過版的週期不受這條限制）
+        gate = await _release_pick_gate(row)
+        if (gate is not None and gate["remaining"] > 0
+                and not (state is not None and state["active"])):
+            raise _err(409, "release_stages_pending",
+                       f"這個週期還有 {gate['remaining']} 個階段沒有上版"
+                       f"（尚未上版 {gate['pending']}、部分上版 "
+                       f"{gate['partial']}）。請上版、標成不上版，"
+                       "或延到其他進行中的週期。",
+                       remaining=gate["remaining"],
+                       pending=gate["pending"], partial=gate["partial"])
+        # 挑選模式且所有階段都已上版／不上版時，最近一次 release 即使失敗也
+        # 放行：`release_not_done` 防的是「完成一個其實沒上成的週期」，而這
+        # 時每個階段的 commit 都已被執行器確認推上穩定分支（或人類明確放棄）；
+        # 擋下來的話重新上板會因為沒有東西可撿而 409，週期就永遠完成不了。
+        # 還在進行中的 run 仍照舊擋
+        waived = (gate is not None and state is not None
+                  and not state["active"])
+        if state is not None and state["status"] != "done" and not waived:
             run = state["run"]
             if state["active"]:
                 msg = "這個週期的上板還在進行中，需要先上板成功才能完成。"
             else:
                 why = run["reason"] or run["status"]
-                msg = (f"這個週期最近一次上板沒有成功（{state['status']}／"
-                       f"{state['reason'] or why}），"
-                       "需要先打回再送審、確認時重新上板成功才能完成。")
+                if await _objective_released_once(objective_id):
+                    # 已上過版的週期不能打回，那條路不存在
+                    msg = (f"這個週期最近一次上板沒有成功（{state['status']}／"
+                           f"{state['reason'] or why}），"
+                           "需要重新上板成功才能完成。")
+                else:
+                    msg = (f"這個週期最近一次上板沒有成功（{state['status']}／"
+                           f"{state['reason'] or why}），"
+                           "需要先打回再送審、確認時重新上板成功才能完成。")
             raise _err(409, "release_not_done", msg,
                        release_status=state["status"],
                        release_run_id=state["run_id"])
@@ -9129,6 +10055,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 做過事的人——含已經離開的、含 agent、跨掛接房——走收件匣
         await _settlement_notices(row, "objective_done", seq,
                                   me["session_key"], me["display_name"])
+        # 已完成週期的附件自動清理：失敗不能讓「完成週期」失敗，sweeper
+        # 下一輪會補
+        try:
+            await app.state.cleanup_board_files(_row_board_id(row))
+        except Exception:  # noqa: BLE001
+            logger.exception("完成週期後的附件自動清理失敗 objective=%s",
+                             objective_id)
         # 規則二：**全部**，完成者也在內——他確認的是整個週期，不是自己那張卡
         await _objective_trace(
             row,
@@ -9136,6 +10069,25 @@ def create_app(config: Config | None = None) -> FastAPI:
             "board_objective_done")
         return {"ok": True, "id": objective_id, "status": "done",
                 "board_seq": seq}
+
+    async def _release_pick_gate(obj_row) -> dict | None:
+        """完成閘用：挑選模式**且已上過版**才回東西，否則 None。
+
+        回 `{remaining, pending, partial}`。工作區要靠板現在掛著的工作房
+        找（完成沒有「呼叫者所在的房」），查不出參與的 repo 時所有 repo
+        都算，見 `_release_participating`。
+        """
+        if not await _objective_released_once(obj_row["id"]):
+            return None
+        participating = await _release_participating(
+            (obj_row["board_id"] or "").strip())
+        pick = await _release_pick_view(obj_row["id"], participating)
+        if pick is None:
+            return None
+        states = [s["state"] for s in pick["stages"]]
+        return {"remaining": pick["remaining"],
+                "pending": states.count("pending"),
+                "partial": states.count("partial")}
 
     async def _is_release_fix_of(obj_row, me) -> bool:
         """這個身分是不是「這個週期」進行中的上板修復（release_fix）run。
@@ -9189,6 +10141,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "invalid_transition",
                        f"「{row['status']}」的週期沒有東西可以打回",
                        from_status=row["status"])
+        # 🔒 上過版的週期不能打回：人類與 release_fix agent 一律 409。
+        # 上去的東西收不回來，打回之後在它底下加階段、重新送審只會讓
+        # 板上寫的與穩定分支上的不是同一件事
+        await _assert_release_unlocked(objective_id)
         seq = await _objective_set(row, {
             "status": "active", "reviewed_by": None, "reviewed_at": None,
             "verified_by": None, "verified_at": None,
@@ -10594,6 +11550,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                             is not None else "")
         await _annotate_release(objectives, scope_sql, scope_params,
                                 after_board_seq)
+        await _annotate_release_pick(
+            objectives, checklists,
+            attached["id"] if attached is not None else "")
         # 階段素材**兩軸都要有**：房裡的 agent 多半是拿 room_id 讀板的，
         # 只加在板軸的話，它讀得到階段卻永遠看不到掛在上面的素材——而那
         # 正是「這輪的附件」要問的東西
@@ -10680,7 +11639,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                             if attached is not None else []),
             **(_digest_fields(attached) if attached is not None
                else {"digest_interval_sec": None,
-                     "digest_interval_default": int(cfg.board_digest_interval)}),
+                     "digest_interval_default": int(cfg.board_digest_interval),
+                     "file_cleanup_enabled": False,
+                     "file_cleanup_keep_cycles": 2}),
             # 房軸也要有——從聊天室進板的人看不出這塊板已經收尾的話，
             # 他會在一塊「結束了」的板上繼續加卡
             "outcome": (attached["outcome"]
@@ -10958,7 +11919,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/boards", dependencies=[Depends(require_auth)])
     async def create_board(
-        body: BoardCreate,
+        body: BoardCreate, request: Request,
         session_key: str = "",
         x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
         x_participant_id: str | None = Header(default=None),
@@ -10994,7 +11955,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         bid = uuid.uuid4().hex
         await db.execute(
             "INSERT INTO board (id, name, description, owner_actor_key,"
-            " visibility, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            " visibility, created_at, updated_at, file_cleanup_enabled)"
+            " VALUES (?,?,?,?,?,?,?,1)",
             (bid, body.name.strip(), body.description, actor,
              body.visibility, now, now))
         member_name = ""
@@ -11027,6 +11989,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             # `_ensure_board_for_room` 一直有帶，只有這條路漏了：兩條路建出
             # 來的板不一樣，而那個差別要等到權限出問題才看得見
             member_kind = p["kind"] if p else ""
+        if not member_kind:
+            # 查不到 participant（沒有任何房內身分）也不能存空字串：空的 kind
+            # 會讓人類在自己的板上被當成 agent。依請求憑證的種類決定——
+            # 人類憑證（含主持人）是 human，其餘寫 other（kind 的值域是
+            # human／claude／codex／other，agent 的細分查不到）
+            member_kind = ("human" if _is_human_credential(request, host)
+                           else "other")
         await db.execute(
             "INSERT INTO board_member (board_id, actor_key, role,"
             " display_name, actor_kind, added_at) VALUES (?,?,'owner',?,?,?)",
@@ -11397,6 +12366,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _dep_annotate(tasks, board_id)
         await _annotate_release(objectives, "board_id=?", [board_id],
                                 after_board_seq)
+        await _annotate_release_pick(objectives, checklists, board_id)
         # 階段素材跟著階段一起回，**不是只給一個數字**：agent 讀板就要看得到
         # 這個階段有哪些素材，否則它得為每一個階段再打一次 files 端點，而它
         # 多半不會——沒有人會為了一個計數去猜那裡面是什麼
@@ -12120,12 +13090,20 @@ def create_app(config: Config | None = None) -> FastAPI:
         """該板的 supervisor 摘要間隔：`digest_interval_sec` 為 null 代表用
         Hub 預設，預設值一起回，client 才畫得出「預設是多久」。"""
         raw = board["digest_interval_sec"] if "digest_interval_sec" in board.keys() else None
+        keys = board.keys()
         return {"digest_interval_sec": raw,
-                "digest_interval_default": int(cfg.board_digest_interval)}
+                "digest_interval_default": int(cfg.board_digest_interval),
+                # 已完成週期的附件自動清理（舊板為關，新板為開）
+                "file_cleanup_enabled": bool(
+                    board["file_cleanup_enabled"]
+                    if "file_cleanup_enabled" in keys else 0),
+                "file_cleanup_keep_cycles": int(
+                    board["file_cleanup_keep_cycles"]
+                    if "file_cleanup_keep_cycles" in keys else 2)}
 
     @app.patch("/api/boards/{board_id}", dependencies=[Depends(require_auth)])
     async def patch_board(
-        board_id: str, body: BoardPatch,
+        board_id: str, body: BoardPatch, request: Request,
         session_key: str = "",
         x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
         x_participant_id: str | None = Header(default=None),
@@ -12154,6 +13132,23 @@ def create_app(config: Config | None = None) -> FastAPI:
                            f"摘要間隔需介於 {_DIGEST_INTERVAL_MIN} 到 "
                            f"{_DIGEST_INTERVAL_MAX} 秒")
             sets["digest_interval_sec"] = sec
+        cleanup_touched = False
+        if (body.file_cleanup_keep_cycles is not None
+                or body.file_cleanup_enabled is not None):
+            # 清理設定會**刪人類的檔**：agent 一律不行，即使牠是板 owner
+            # （agent 寫第一張卡就會成為 owner）。主持人視角不在此限
+            if not await _is_human_actor(board_id, actor, request, host):
+                raise _err(403, "human_only",
+                           "只有人類成員可以改附件自動清理的設定")
+        if body.file_cleanup_keep_cycles is not None:
+            if not (1 <= body.file_cleanup_keep_cycles <= 20):
+                raise _err(400, "invalid_file_cleanup_keep_cycles",
+                           "保留的週期數需介於 1 到 20")
+            sets["file_cleanup_keep_cycles"] = body.file_cleanup_keep_cycles
+            cleanup_touched = True
+        if body.file_cleanup_enabled is not None:
+            sets["file_cleanup_enabled"] = 1 if body.file_cleanup_enabled else 0
+            cleanup_touched = True
         if not sets:
             return {"ok": True, "board_id": board_id, "changed": []}
         seq = await _next_seq_for_board(board_id)
@@ -12181,13 +13176,21 @@ def create_app(config: Config | None = None) -> FastAPI:
                     f"原本是「{board['name']}」",
                     kind="system", system_event="rename")
         await _notify_board_rooms(board_id)
+        if cleanup_touched:
+            # 設定剛改過：開著就立刻檢查一次（不等 sweeper）。失敗不影響設定
+            try:
+                await app.state.cleanup_board_files(board_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("改完自動清理設定後的清理失敗 board=%s",
+                                 board_id)
         # `name` 一起回：改名的 client 要拿它更新畫面，而它已經知道自己送了
         # 什麼——回傳生效後的值才分得出「送出去的」與「真的存下來的」
         return {"ok": True, "board_id": board_id, "board_seq": seq,
                 "name": sets.get("name", board["name"]),
                 "changed": sorted(sets),
                 **_digest_fields(
-                    {**dict(board), **sets} if digest_changed else board)}
+                    {**dict(board), **sets}
+                    if (digest_changed or cleanup_touched) else board)}
 
     @app.post("/api/boards/{board_id}/outcome",
               dependencies=[Depends(require_auth)])
@@ -12273,6 +13276,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                            "board_watch_notice", "board_watch",
                            "board_scratchpad_revision", "board_scratchpad_note",
                            "board_scratchpad_block", "board_scratchpad",
+                           "board_file",
                            "board_event", "board_member", "board_room")
 
     @app.delete("/api/boards/{board_id}", dependencies=[Depends(require_auth)])
@@ -12332,6 +13336,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         #    在那之前，能做的是讓「漏了一張帶 board_id 的表」這個**最可能的
         #    觸發原因**被測試擋在門外——那條對帳測試在 test_board_v2_schema。
         counts: dict[str, int] = {}
+        # 階段素材掛接沒有 board_id 欄，要經階段反查；它指著 board_checklist，
+        # 排在 `_BOARD_OWNED_TABLES` 逐表刪除**之前**，不然刪階段時撞外鍵
+        cur = await db.execute(
+            "DELETE FROM board_checklist_file WHERE checklist_id IN"
+            " (SELECT id FROM board_checklist WHERE board_id=?)", (board_id,))
+        counts["board_checklist_file"] = cur.rowcount
         for table in _BOARD_OWNED_TABLES:
             cur = await db.execute(
                 f"DELETE FROM {table} WHERE board_id=?", (board_id,))
@@ -14405,6 +15415,108 @@ def create_app(config: Config | None = None) -> FastAPI:
         for o in objectives:
             o["release"] = latest.get(o["id"])
 
+    async def _annotate_release_pick(objectives: list, checklists: list,
+                                     board_id: str) -> None:
+        """板讀取：週期補 `release_mode`／`release_locked`／`release_remaining`，
+        階段補 `release_state`（`release_skip_reason` 本來就是欄位）。
+
+        App 的上版鈕與完成鈕靠它們決定要不要顯示，而這份回應會被頻繁讀取，
+        所以全用聚合查詢（每塊板固定幾次，不隨週期數成長）：階段一次、
+        commit 依 `(階段, repo)` 聚合一次、已上版與成功的 run 各一次；
+        參與上版的 repo（要查執行器儀表板）只在真的有挑選模式的週期時才查。
+        標記已上版、標成不上版、搬走階段都會推進階段與週期的 `board_seq`
+        （見 `_mark_release_picked`、出口端點），這些欄位跟著那些列進增量。
+        ⚠️ 唯一的例外：**第一顆 commit 入庫**（`_record_run_commits`）刻意
+        不推 `board_seq`，所以週期從 `merge` 變 `pick` 的那一刻增量 client
+        可能還看著舊值——要做決定時以 `GET …/release/candidates` 為準。
+
+        舊模式的週期：`release_mode="merge"`、`release_remaining=0`，階段的
+        `release_state` 是 None。
+        """
+        for o in objectives:
+            o["release_mode"] = "merge"
+            o["release_locked"] = False
+            o["release_remaining"] = 0
+        for c in checklists:
+            c["release_state"] = None
+            c["release_released_count"] = None
+            c["release_required_count"] = None
+        oids = {o["id"] for o in objectives} | {
+            c["objective_id"] for c in checklists if c.get("objective_id")}
+        if not oids:
+            return
+        db = app.state.db
+        oid_list = sorted(oids)
+        stage_rows: list = []
+        for i in range(0, len(oid_list), 400):
+            chunk = oid_list[i:i + 400]
+            marks = ",".join("?" for _ in chunk)
+            stage_rows += await (await db.execute(
+                "SELECT id, objective_id, release_skip_reason"
+                f" FROM board_checklist WHERE objective_id IN ({marks})"
+                " AND deleted=0", chunk)).fetchall()
+        obj_of = {r["id"]: r["objective_id"] for r in stage_rows}
+        # (階段, repo) → [全部顆數, 非 merge 顆數, 非 merge 已上版顆數, 任何已上版顆數]
+        agg: dict[tuple, list] = {}
+        sids = sorted(obj_of)
+        for i in range(0, len(sids), 400):
+            chunk = sids[i:i + 400]
+            marks = ",".join("?" for _ in chunk)
+            for r in await (await db.execute(
+                    "SELECT checklist_id, repo, COUNT(*) AS n_all,"
+                    " SUM(CASE WHEN is_merge=0 THEN 1 ELSE 0 END) AS n_req,"
+                    " SUM(CASE WHEN is_merge=0 AND released_run_id<>''"
+                    "     THEN 1 ELSE 0 END) AS n_rel,"
+                    " SUM(CASE WHEN released_run_id<>'' THEN 1 ELSE 0 END)"
+                    " AS n_any FROM agent_run_commit"
+                    f" WHERE checklist_id IN ({marks})"
+                    " GROUP BY checklist_id, repo", chunk)).fetchall():
+                agg[(r["checklist_id"], r["repo"])] = [
+                    r["n_all"], r["n_req"] or 0, r["n_rel"] or 0,
+                    r["n_any"] or 0]
+        pick_objs: set[str] = set()
+        locked: set[str] = set()
+        agg_by_stage: dict[str, list] = {}
+        for (sid, repo), v in agg.items():
+            agg_by_stage.setdefault(sid, []).append((repo, v))
+            oid = obj_of.get(sid)
+            if oid is None:
+                continue
+            pick_objs.add(oid)
+            if v[3]:
+                locked.add(oid)
+        participating = (await _release_participating(board_id)
+                         if pick_objs else None)
+        state_of: dict[str, str] = {}
+        count_of: dict[str, tuple] = {}
+        remaining: dict[str, int] = {}
+        for r in stage_rows:
+            sid, oid = r["id"], r["objective_id"]
+            if oid not in pick_objs:
+                continue
+            req = rel = 0
+            for repo, v in agg_by_stage.get(sid, []):
+                if participating is None or repo in participating:
+                    req += v[1]
+                    rel += v[2]
+            st = _pick_stage_state(r["release_skip_reason"], req, rel)
+            state_of[sid] = st
+            count_of[sid] = (rel, req)
+            if st in ("pending", "partial"):
+                remaining[oid] = remaining.get(oid, 0) + 1
+        for o in objectives:
+            if o["id"] in pick_objs:
+                o["release_mode"] = "pick"
+                o["release_remaining"] = remaining.get(o["id"], 0)
+            o["release_locked"] = o["id"] in locked
+        for c in checklists:
+            if c.get("objective_id") in pick_objs:
+                if c["id"] in state_of:
+                    c["release_state"] = state_of[c["id"]]
+                    rel_n, req_n = count_of[c["id"]]
+                    c["release_released_count"] = rel_n
+                    c["release_required_count"] = req_n
+
     async def _annotate_watches(board_id: str, actor: str,
                                 *groups: list) -> None:
         """把 `watcher_count` 與 `watching` 補到卡上（原地改）。
@@ -15149,6 +16261,37 @@ def create_app(config: Config | None = None) -> FastAPI:
         files = await _stage_files([checklist_id])
         return {"files": files.get(checklist_id, [])}
 
+    @app.get("/api/boards/{board_id}/checklists/{checklist_id}/commits",
+             dependencies=[Depends(require_auth)])
+    async def list_stage_commits(
+        board_id: str, checklist_id: str,
+        session_key: str = "",
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """這個階段底下的 commit（含歸到卡的與只歸到階段的）。讀取門檻與讀板
+        相同。依 repo、run（建立時間）、run 內順序排。"""
+        await _board_or_404(board_id)
+        actor = await _actor_from_headers(x_session_key, x_participant_id,
+                                          session_key)
+        await _board_member_or_403(board_id, actor, host=host)
+        await _stage_checklist_or_404(board_id, checklist_id)
+        rows = await (await app.state.db.execute(
+            "SELECT c.* FROM agent_run_commit c"
+            " LEFT JOIN agent_run r ON r.id=c.run_id"
+            " WHERE c.checklist_id=?"
+            " ORDER BY c.repo, COALESCE(r.created_at, c.created_at),"
+            " c.run_id, c.seq", (checklist_id,))).fetchall()
+        return {"commits": [{
+            "repo": r["repo"], "sha": r["sha"], "subject": r["subject"],
+            "is_merge": bool(r["is_merge"]), "task_id": r["task_id"],
+            "run_id": r["run_id"], "released_run_id": r["released_run_id"],
+            "files": _loads_or(r["files_json"], []),
+            "files_truncated": bool(r["files_truncated"]),
+            "created_at": r["created_at"],
+        } for r in rows]}
+
     @app.post("/api/boards/{board_id}/checklists/{checklist_id}/files",
               dependencies=[Depends(require_auth)])
     async def add_stage_file(
@@ -15163,10 +16306,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         掛接分開，理由與訊息附件一樣：上傳會因為檔案大而失敗，綁在一起的話
         重試就會掛出兩份。
 
-        ⚠️ 附件的房**必須是這塊板的掛接房之一**（400
-        `stage_file_room_mismatch`）。不驗的話，任何拿得到 attachment id 的
+        ⚠️ 附件的房**必須是這塊板的掛接房之一**，**或附件已在這塊板的檔案
+        庫裡**（含隱藏的；別塊板的檔案庫不算），否則 400
+        `stage_file_room_mismatch`。不驗的話，任何拿得到 attachment id 的
         人可以把別間房的檔案掛到這塊板上，而板成員讀得到它——附件的房間
-        邊界會從這裡整條漏掉。
+        邊界會從這裡整條漏掉。檔案庫那一條讓卸除過、或來源房已解除掛接的
+        素材可以重新掛回階段。成功時檔案庫 upsert 一列（更新 last_used_at）。
         """
         _board, _room, me = await _board_writer_v2(
             board_id, x_session_key, x_participant_id, host=host)
@@ -15174,17 +16319,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _assert_objective_writable(checklist_id, "checklist")
         db = app.state.db
         att = await (await db.execute(
-            "SELECT id, room_id FROM attachment WHERE id=?",
-            (body.attachment_id,))).fetchone()
+            "SELECT id, room_id FROM attachment WHERE id=?"
+            " AND deleted_at=''", (body.attachment_id,))).fetchone()
         if att is None:
             raise _err(404, "attachment_not_found", "找不到這個附件")
-        attached = await (await db.execute(
-            "SELECT 1 FROM board_room WHERE board_id=? AND room_id=?"
-            " AND detached_at IS NULL LIMIT 1",
-            (board_id, att["room_id"]))).fetchone()
-        if attached is None:
+        if not await _board_file_attachable(board_id, att):
             raise _err(400, "stage_file_room_mismatch",
-                       "這個附件不屬於任何掛著這塊板的聊天室")
+                       "這個附件不屬於任何掛著這塊板的聊天室，"
+                       "也不在這塊板的檔案庫裡")
         dup = await (await db.execute(
             "SELECT id FROM board_checklist_file WHERE checklist_id=?"
             " AND attachment_id=?",
@@ -15193,12 +16335,33 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "stage_file_exists", "這份素材已經掛在這個階段上",
                        file_id=dup["id"])
         fid = _uid()
-        await db.execute(
+        now = _now()
+        # 「附件未刪」寫進 SQL 而不是先查再插：檢查與 INSERT 之間有 await，
+        # 刪檔可以插進來，留下指向墓碑的掛接
+        ins = await db.execute(
             "INSERT INTO board_checklist_file (id, checklist_id,"
             " attachment_id, added_by, added_by_name, note, created_at)"
-            " VALUES (?,?,?,?,?,?,?)",
+            " SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM attachment"
+            "   WHERE id=? AND deleted_at='') RETURNING id",
             (fid, checklist_id, body.attachment_id, me["session_key"],
-             me["display_name"], body.note.strip(), _now()))
+             me["display_name"], body.note.strip(), now,
+             body.attachment_id))
+        if await ins.fetchone() is None:
+            raise _err(404, "attachment_not_found", "找不到這個附件")
+        # 檔案庫記住「這塊板用過這個檔」：新增或更新 last_used_at。不另發事件
+        # ——下面的 `stage_file_added` 已經涵蓋這次動作；hidden 不動
+        lib = await db.execute(
+            "INSERT INTO board_file (board_id, attachment_id, added_by,"
+            " added_by_name, first_added_at, last_used_at)"
+            " SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM attachment"
+            "   WHERE id=? AND deleted_at='')"
+            " ON CONFLICT(board_id, attachment_id)"
+            " DO UPDATE SET last_used_at=excluded.last_used_at RETURNING 1",
+            (board_id, body.attachment_id, me["session_key"],
+             me["display_name"], now, now, body.attachment_id))
+        if await lib.fetchone() is None:
+            # 兩句之間附件被刪了：刪檔已經把剛插的掛接一起摘掉
+            raise _err(404, "attachment_not_found", "找不到這個附件")
         # 素材掛在 `board_checklist_file`，不是 `board_checklist` 本體——不領
         # 新水位的話，這個階段不會出現在下一次的增量讀取（`board_seq>after`）
         # 裡，剛掛上去的素材對只做增量讀的 agent 等於不存在（除非牠又整份
@@ -15299,6 +16462,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not (me["role"] == "human" or row["added_by"] == me["session_key"]):
             raise _err(403, "human_only",
                        "只有掛上它的人或人類成員可以卸除這份素材")
+        # ⚠️ 只刪階段掛接，**不動 `board_file`**：卸除是「這個階段不用了」，
+        # 板的檔案庫仍記得這份檔，之後可以再掛回來
         await db.execute("DELETE FROM board_checklist_file WHERE id=?",
                          (file_id,))
         # 同 `add_stage_file`：卸除也要讓這個階段重新出現在下一次增量讀取裡，
@@ -15315,6 +16480,569 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _commit_with_retry(db)
         await _notify_board_rooms(board_id)
         return {"removed": True}
+
+    # ---------- 板的檔案庫（board files）----------
+    #
+    # 一塊板「用過哪些檔」要記得住：素材從階段卸除後仍留在檔案庫，可以再掛到
+    # 別的階段。檔案庫是**板層級**的東西，不屬於任何週期——所以登記與改名／
+    # 備註／隱藏不受週期凍結（`objective_closed`）限制；板本身唯讀或已刪除時
+    # 照 `_board_writer_v2` 的板層規則擋。重新掛回階段走既有的 `add_stage_file`，
+    # 週期凍結對它的限制不變。
+
+    async def _board_file_attachable(board_id: str, att) -> bool:
+        """這個附件能不能放進這塊板（登記進檔案庫，或掛上階段）。
+
+        附件的房是這塊板**目前**掛接的房之一，**或**附件已在這塊板自己的
+        `board_file` 裡（含隱藏的）。別塊板的 `board_file` 不算。
+        """
+        db = app.state.db
+        attached = await (await db.execute(
+            "SELECT 1 FROM board_room WHERE board_id=? AND room_id=?"
+            " AND detached_at IS NULL LIMIT 1",
+            (board_id, att["room_id"]))).fetchone()
+        if attached is not None:
+            return True
+        return await (await db.execute(
+            "SELECT 1 FROM board_file WHERE board_id=? AND attachment_id=?"
+            " LIMIT 1", (board_id, att["id"]))).fetchone() is not None
+
+    async def _board_files_view(board_id: str, include_hidden: bool = False,
+                                only: str = "") -> list[dict]:
+        """檔案庫清單（`last_used_at` 新到舊）。`only` 指定時只回那一個附件。
+
+        階段資訊一次查整塊板，不逐檔查（與 `_stage_files` 同一個理由：共用
+        連線，N 次查詢會拖慢 long-poll）。
+        """
+        db = app.state.db
+        sql = (
+            "SELECT bf.attachment_id, bf.added_by, bf.added_by_name,"
+            " bf.first_added_at, bf.last_used_at, bf.hidden, bf.display_name,"
+            " bf.note, a.filename, a.mime, a.size, a.room_id AS src_room_id,"
+            " r.name AS room_name, r.status AS room_status,"
+            " r.visibility AS room_visibility,"
+            " EXISTS (SELECT 1 FROM board_room br"
+            "   WHERE br.board_id=bf.board_id AND br.room_id=a.room_id"
+            "   AND br.detached_at IS NULL) AS room_attached"
+            " FROM board_file bf JOIN attachment a ON a.id = bf.attachment_id"
+            " LEFT JOIN room r ON r.id = a.room_id"
+            " WHERE bf.board_id=?")
+        args: list = [board_id]
+        if only:
+            sql += " AND bf.attachment_id=?"
+            args.append(only)
+        if not include_hidden and not only:
+            sql += " AND bf.hidden=0"
+        sql += " ORDER BY bf.last_used_at DESC, bf.rowid DESC"
+        rows = await (await db.execute(sql, tuple(args))).fetchall()
+        stages: dict[str, list[dict]] = {}
+        for s in await (await db.execute(
+                "SELECT f.id AS file_id, f.attachment_id AS att,"
+                " c.id AS cid, c.title AS title"
+                " FROM board_checklist_file f"
+                " JOIN board_checklist c ON c.id = f.checklist_id"
+                " WHERE c.board_id=? AND c.deleted=0"
+                " ORDER BY f.created_at, f.rowid", (board_id,))).fetchall():
+            stages.setdefault(s["att"], []).append({
+                "checklist_id": s["cid"], "title": s["title"],
+                "file_id": s["file_id"]})
+        others: dict[str, int] = {}
+        if rows:
+            amarks = ",".join("?" for _ in rows)
+            for o in await (await db.execute(
+                    "SELECT attachment_id, COUNT(DISTINCT board_id) AS n"
+                    f" FROM board_file WHERE attachment_id IN ({amarks})"
+                    " AND board_id<>? GROUP BY attachment_id",
+                    (*[r["attachment_id"] for r in rows],
+                     board_id))).fetchall():
+                others[o["attachment_id"]] = o["n"]
+        return [{
+            "attachment_id": r["attachment_id"],
+            "filename": r["filename"], "mime": r["mime"], "size": r["size"],
+            "display_name": r["display_name"], "note": r["note"],
+            "hidden": bool(r["hidden"]),
+            "added_by": r["added_by"], "added_by_name": r["added_by_name"],
+            "first_added_at": r["first_added_at"],
+            "last_used_at": r["last_used_at"],
+            "source_room": {
+                "id": r["src_room_id"], "name": r["room_name"] or "",
+                "status": r["room_status"] or "",
+                "archived": r["room_status"] == "archived",
+                "visibility": r["room_visibility"] or "",
+                "attached": bool(r["room_attached"]),
+            },
+            "stages": stages.get(r["attachment_id"], []),
+            # 目前掛在幾個階段（給刪檔確認視窗用）與還有幾塊別的板的檔案庫
+            # 也放著它（刪檔連那些一起清）
+            "link_count": len(stages.get(r["attachment_id"], [])),
+            "also_used_by_boards": others.get(r["attachment_id"], 0),
+            # 列在檔案庫裡的檔，依 `_board_file_attachable` 的第二條一定放得
+            # 回階段（含隱藏的）；附件列沒了的檔案庫列已隨來源房一起摘掉
+            "reusable": True,
+        } for r in rows]
+
+    @app.get("/api/boards/{board_id}/files",
+             dependencies=[Depends(require_auth)])
+    async def list_board_files(
+        board_id: str,
+        include_hidden: bool = False,
+        session_key: str = "",
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """這塊板的檔案庫。讀取門檻與 `list_stage_files`（讀板）相同。
+
+        預設不含隱藏的；`include_hidden=1` 才含。
+        """
+        await _board_or_404(board_id)
+        actor = await _actor_from_headers(x_session_key, x_participant_id,
+                                          session_key)
+        await _board_member_or_403(board_id, actor, host=host)
+        return {"board_id": board_id,
+                "files": await _board_files_view(board_id, include_hidden)}
+
+    @app.post("/api/boards/{board_id}/files",
+              dependencies=[Depends(require_auth)])
+    async def register_board_file(
+        board_id: str, body: BoardFileRegister,
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """把一個已上傳到掛接房的附件登記進檔案庫，不掛階段。
+
+        App 先走 `POST /api/rooms/{room_id}/attachments` 上傳，再呼叫這裡。
+        房的檢查與 `add_stage_file` 相同（400 `stage_file_room_mismatch`）。
+        已在檔案庫就冪等回現況（`created: false`，不領水位、不記事件）。
+        不受週期凍結限制。
+        """
+        _board, _room, me = await _board_writer_v2(
+            board_id, x_session_key, x_participant_id, host=host)
+        db = app.state.db
+        att = await (await db.execute(
+            "SELECT id, room_id FROM attachment WHERE id=?"
+            " AND deleted_at=''", (body.attachment_id,))).fetchone()
+        if att is None:
+            raise _err(404, "attachment_not_found", "找不到這個附件")
+        if not await _board_file_attachable(board_id, att):
+            raise _err(400, "stage_file_room_mismatch",
+                       "這個附件不屬於任何掛著這塊板的聊天室，"
+                       "也不在這塊板的檔案庫裡")
+        existing = await (await db.execute(
+            "SELECT 1 FROM board_file WHERE board_id=? AND attachment_id=?",
+            (board_id, body.attachment_id))).fetchone()
+        if existing is not None:
+            files = await _board_files_view(board_id, only=body.attachment_id)
+            return {"file": files[0] if files else None, "created": False,
+                    "board_seq": None}
+        now = _now()
+        ins = await db.execute(
+            "INSERT INTO board_file (board_id, attachment_id, added_by,"
+            " added_by_name, first_added_at, last_used_at)"
+            " SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM attachment"
+            "   WHERE id=? AND deleted_at='') RETURNING 1",
+            (board_id, body.attachment_id, me["session_key"],
+             me["display_name"], now, now, body.attachment_id))
+        if await ins.fetchone() is None:
+            raise _err(404, "attachment_not_found", "找不到這個附件")
+        seq = await _next_board_seq(_room, board_id)
+        await _record_board_event(
+            board_id, seq, "board_file_added", actor=me["session_key"],
+            actor_name=me["display_name"], origin_room_id=_room,
+            item_kind="board_file", item_id=body.attachment_id,
+            payload={"attachment_id": body.attachment_id})
+        await _commit_with_retry(db)
+        await _notify_board_rooms(board_id)
+        files = await _board_files_view(board_id, only=body.attachment_id)
+        return {"file": files[0] if files else None, "created": True,
+                "board_seq": seq}
+
+    async def _is_human_actor(board_id: str, actor: str, request: Request,
+                              host: bool) -> bool:
+        """這個請求的人是不是人類（清理設定、預覽、刪檔共用的唯一判斷）。
+
+        依序：主持人視角 → `board_member.actor_kind`（有值就信它）→ 他在
+        任何房的成員身分（有人類身分就是人類，有身分卻沒有人類就不是）→
+        session 名錄的 kind → **請求憑證的種類**（`_is_human_credential`）。
+        最後一步是為「只帶 session key、沒有任何房內身分」的人類（從 Board
+        Library 建板的人，以及線上 `actor_kind` 已經是空字串的舊成員列）：
+        不退回憑證的話他在自己的板上永遠是 agent。
+
+        ⚠️ 憑證那一步在**沒有設 `CHATROOM_HUMAN_TOKEN`** 的部署裡一律為真
+        （見 `_is_human_credential`）：那種部署沒有任何憑證被審視過該不該
+        當人類用，能分辨的只有前面幾步查得到的身分。
+        """
+        if _host_ctx_on(host):
+            return True
+        ident = await _board_identity(board_id, actor)
+        kind = ((ident["actor_kind"] if ident else "") or "").strip().lower()
+        if kind:
+            return kind == "human"
+        db = app.state.db
+        rows = await (await db.execute(
+            "SELECT DISTINCT role FROM participant WHERE session_key=?",
+            (actor_key(actor),))).fetchall()
+        if rows:
+            return any(r["role"] == "human" for r in rows)
+        sess = await (await db.execute(
+            "SELECT kind FROM session WHERE session_key=?",
+            (actor_key(actor),))).fetchone()
+        if sess is not None and sess["kind"]:
+            return sess["kind"] == "human"
+        return _is_human_credential(request, host)
+
+    async def _destroy_attachment(attachment_id: str, *, actor: str,
+                                  actor_name: str, reason: str,
+                                  auto: bool = False,
+                                  guard: tuple[str, list[str]] | None = None
+                                  ) -> dict | None:
+        """刪除附件本體，連同**所有**指著它的東西（手動刪檔與自動清理共用
+        的唯一一條路）。附件已刪或不存在回 None。
+
+        附件列留成墓碑（`deleted_at`），而不是整列刪掉：聊天訊息裡那份要顯示
+        「已刪除」，整列刪掉的話它只會無聲消失。除了訊息，指著它的還有——
+
+        - 所有板的階段掛接（`board_checklist_file`，**含已凍結、已完成週期
+          的階段**，這是刻意的：凍結管的是人改週期，不是回收空間）
+        - 所有板的檔案庫（`board_file`）：附件是聊天室的，別塊板也可能放了
+          同一個附件 id；本體沒了，它們只剩空殼，一併清掉
+
+        每一個被摘掉的掛接與庫項目各領一個號、各留一筆 event（階段掛接
+        `stage_file_removed`、庫項目 `board_file_removed`；自動清理改用
+        `*_auto_cleaned` 並以 actor `system` 與 `reason`=`auto_cleanup` 標示，
+        且不發通知）。
+
+        🚨 **這裡不碰實體檔。** 實體只由 `_sweep_orphan_blobs` 依寬限期回收
+        （內容定址：同一份實體可能正被一筆剛上傳、row 還沒寫進去的新附件
+        去重命中，這裡 unlink 會讓那筆新附件永遠下載不到；commit 失敗時也
+        不會有「DB 還在、實體沒了」）。
+
+        **搶佔**：一開始就以 `UPDATE … WHERE deleted_at=''` 把附件標成已刪，
+        搶不到（rowcount 0）回 None——並發的同一個刪除只有一個成功，事件
+        各只一筆。`guard=(board_id, 到期週期 id 清單)`（自動清理用）把「所有
+        掛接都在這塊板的到期週期、別塊板的庫沒放它」寫進同一句 UPDATE：驗
+        證與搶佔之間沒有 await 空檔，使用者剛把它掛到進行中週期就不會被刪。
+
+        回 `{removed_links, removed_library, boards}`。DB 部分單一提交。
+        """
+        db = app.state.db
+        if guard is None:
+            claimed = await db.execute(
+                "UPDATE attachment SET deleted_at=? WHERE id=?"
+                " AND deleted_at='' RETURNING id", (_now(), attachment_id))
+        else:
+            gboard, gexpired = guard
+            claimed = await db.execute(
+                "UPDATE attachment SET deleted_at=? WHERE id=?"
+                " AND deleted_at=''"
+                # 至少要有一筆掛接（掛接被拿掉的檔不是清理的對象）
+                " AND EXISTS (SELECT 1 FROM board_checklist_file f0"
+                "   WHERE f0.attachment_id = attachment.id)"
+                " AND NOT EXISTS (SELECT 1 FROM board_checklist_file f"
+                "   JOIN board_checklist c ON c.id = f.checklist_id"
+                "   LEFT JOIN board_objective o ON o.id = c.objective_id"
+                "   WHERE f.attachment_id = attachment.id AND NOT"
+                "   (c.board_id=? AND o.status='done' AND o.deleted=0"
+                "    AND o.id IN (SELECT value FROM json_each(?))))"
+                " AND NOT EXISTS (SELECT 1 FROM board_file bf"
+                "   WHERE bf.attachment_id = attachment.id AND bf.board_id<>?)"
+                " RETURNING id",
+                (_now(), attachment_id, gboard,
+                 json.dumps(gexpired), gboard))
+        if await claimed.fetchone() is None:
+            return None
+        att = await (await db.execute(
+            "SELECT * FROM attachment WHERE id=?",
+            (attachment_id,))).fetchone()
+        links = await (await db.execute(
+            "SELECT f.id AS fid, f.checklist_id AS cid, c.board_id AS bid,"
+            " c.room_id AS rid FROM board_checklist_file f"
+            " JOIN board_checklist c ON c.id = f.checklist_id"
+            " WHERE f.attachment_id=? ORDER BY f.rowid",
+            (attachment_id,))).fetchall()
+        libs = await (await db.execute(
+            "SELECT board_id FROM board_file WHERE attachment_id=?"
+            " ORDER BY board_id", (attachment_id,))).fetchall()
+        await db.execute("DELETE FROM board_checklist_file"
+                         " WHERE attachment_id=?", (attachment_id,))
+        await db.execute("DELETE FROM board_file WHERE attachment_id=?",
+                         (attachment_id,))
+        suffix = "_auto_cleaned" if auto else "_removed"
+        who = {"actor": actor, "actor_name": actor_name}
+        boards: set[str] = set()
+        for ln in links:
+            bid = (ln["bid"] or "").strip()
+            if not (bid or ln["rid"]):
+                continue   # 沒有板也沒有房的孤兒階段：沒有水位可領
+            seq = await _next_board_seq(ln["rid"] or "", bid)
+            await db.execute(
+                "UPDATE board_checklist SET board_seq=? WHERE id=?",
+                (seq, ln["cid"]))
+            await _record_board_event(
+                bid, seq, "stage_file" + suffix, **who,
+                item_kind="checklist", item_id=ln["cid"],
+                payload={"file_id": ln["fid"], "attachment_id": attachment_id,
+                         "filename": att["filename"], "reason": reason})
+            if bid:
+                boards.add(bid)
+        for lb in libs:
+            bid = lb["board_id"]
+            seq = await _next_seq_for_board(bid)
+            await _record_board_event(
+                bid, seq, "board_file" + suffix, **who,
+                item_kind="board_file", item_id=attachment_id,
+                payload={"attachment_id": attachment_id,
+                         "filename": att["filename"], "reason": reason})
+            boards.add(bid)
+        await _commit_with_retry(db)
+        if att["message_id"]:
+            # 讓訊息重新入流：訂閱端（App）會把那份附件換成「已刪除」。kind
+            # 不是 edit／delete，所以不會喚醒 watcher
+            await _touch_message(att["message_id"], att["room_id"],
+                                 "attachment_deleted")
+        for bid in boards:
+            await _notify_board_rooms(bid)
+        return {"removed_links": len(links), "removed_library": len(libs),
+                "boards": sorted(boards)}
+
+    @app.delete("/api/boards/{board_id}/files/{attachment_id}",
+                dependencies=[Depends(require_auth)])
+    async def delete_board_file(
+        board_id: str, attachment_id: str, request: Request,
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """從檔案庫刪檔：**本體一律刪除**（艾斯維爾 2026-12-22）。
+
+        人類且對這塊板有寫入權（與新增階段素材同一道，`_board_writer_v2`）；
+        agent 一律 403 `human_only`。不在這塊板的庫裡 ⇒ 404
+        `board_file_not_found`。行為見 `_destroy_attachment`：所有板的階段
+        掛接（含已凍結週期）與檔案庫項目都摘掉，聊天訊息裡那份顯示已刪除，
+        實體檔回收。不受週期凍結限制。回
+        `{ok, attachment_id, removed_links, removed_library, board_seq}`。
+        """
+        _board, _room, me = await _board_writer_v2(
+            board_id, x_session_key, x_participant_id, host=host)
+        if not await _is_human_actor(board_id, me["session_key"], request,
+                                     host):
+            raise _err(403, "human_only", "只有人類成員可以從檔案庫刪檔")
+        row = await (await app.state.db.execute(
+            "SELECT 1 FROM board_file WHERE board_id=? AND attachment_id=?",
+            (board_id, attachment_id))).fetchone()
+        if row is None:
+            raise _err(404, "board_file_not_found", "檔案庫裡沒有這份檔")
+        res = await _destroy_attachment(
+            attachment_id, actor=me["session_key"],
+            actor_name=me["display_name"], reason="manual_delete")
+        if res is None:
+            raise _err(404, "board_file_not_found", "檔案庫裡沒有這份檔")
+        seq = (await (await app.state.db.execute(
+            "SELECT board_seq FROM board WHERE id=?",
+            (board_id,))).fetchone())["board_seq"]
+        return {"ok": True, "attachment_id": attachment_id,
+                "removed_links": res["removed_links"],
+                "removed_library": res["removed_library"],
+                "board_seq": seq}
+
+    async def _cleanup_expired_objectives(board_id: str,
+                                          keep: int) -> list[str]:
+        """到期的週期 id：已完成（`done`）、有完成時間、不是「未分類」分頁的
+        週期依 `completed_at` 新到舊排，**最近 `keep` 個以外**都算到期。
+
+        完成時間為 NULL 或空的（資料有缺）既不到期、也不計入「之後完成了
+        幾個」：算不出先後的東西不該被拿來決定刪誰。手動預覽與真正清理共用
+        這一份，兩邊不會各算各的。
+        """
+        done = [r["id"] for r in await (await app.state.db.execute(
+            "SELECT id FROM board_objective WHERE board_id=? AND deleted=0"
+            " AND status='done' AND kind<>'inbox'"
+            " AND COALESCE(completed_at,'')<>''"
+            " ORDER BY completed_at DESC, rowid DESC",
+            (board_id,))).fetchall()]
+        return done[max(1, keep):]
+
+    async def _cleanup_candidates(board_id: str,
+                                  expired: list[str]) -> list[str]:
+        """到期週期的階段掛著、且**所有掛接都落在這塊板到期週期**的附件，
+        排除別塊板的檔案庫也放著的。只是快照（預覽與挑出要處理的清單用）；
+        真正動手時條件會再寫進搶佔的 SQL（見 `_destroy_attachment`）。"""
+        if not expired:
+            return []
+        eset = set(expired)
+        rows = await (await app.state.db.execute(
+            "SELECT f.attachment_id AS aid, c.objective_id AS oid,"
+            " c.board_id AS bid FROM board_checklist_file f"
+            " JOIN board_checklist c ON c.id = f.checklist_id"
+            " WHERE f.attachment_id IN (SELECT f1.attachment_id FROM"
+            "   board_checklist_file f1 JOIN board_checklist c1"
+            "   ON c1.id = f1.checklist_id WHERE c1.board_id=?)",
+            (board_id,))).fetchall()
+        ok: dict[str, bool] = {}
+        for r in rows:
+            fine = r["bid"] == board_id and r["oid"] in eset
+            ok[r["aid"]] = ok.get(r["aid"], True) and fine
+        out = []
+        for aid, fine in ok.items():
+            if not fine:
+                continue
+            other = await (await app.state.db.execute(
+                "SELECT 1 FROM board_file WHERE attachment_id=?"
+                " AND board_id<>? LIMIT 1", (aid, board_id))).fetchone()
+            if other is None:
+                out.append(aid)
+        return out
+
+    async def _cleanup_board_files(board_id: str) -> int:
+        """已完成週期的附件自動清理：回清掉幾個附件。冪等。
+
+        規則見 `_cleanup_expired_objectives`／`_cleanup_candidates`。已收尾
+        （有結局、唯讀）的板一律跳過。**每個附件動手前都重新讀設定與到期
+        清單**，並把條件寫進搶佔的 SQL：清理進行中使用者把檔掛到進行中週期
+        的階段，那個檔就不會被刪。與手動刪檔同一個函式
+        （`_destroy_attachment`），事件分得出是自動清理。
+        """
+        db = app.state.db
+
+        async def _board():
+            return await (await db.execute(
+                "SELECT file_cleanup_enabled, file_cleanup_keep_cycles,"
+                " status, outcome FROM board WHERE id=?",
+                (board_id,))).fetchone()
+
+        def _off(b) -> bool:
+            return (b is None or b["status"] == "deleted"
+                    or bool(b["outcome"]) or not b["file_cleanup_enabled"])
+
+        board = await _board()
+        if _off(board):
+            return 0
+        expired = await _cleanup_expired_objectives(
+            board_id, int(board["file_cleanup_keep_cycles"] or 2))
+        removed = 0
+        for aid in await _cleanup_candidates(board_id, expired):
+            board = await _board()
+            if _off(board):
+                break
+            expired = await _cleanup_expired_objectives(
+                board_id, int(board["file_cleanup_keep_cycles"] or 2))
+            res = await _destroy_attachment(
+                aid, actor="system", actor_name="系統",
+                reason="auto_cleanup", auto=True,
+                guard=(board_id, expired))
+            if res is not None:
+                removed += 1
+        if removed:
+            logger.info("自動清理：板 %s 清掉 %d 個已完成週期的附件",
+                        board_id, removed,
+                        extra={"event": "file_cleanup", "board_id": board_id,
+                               "count": removed})
+        return removed
+
+    @app.get("/api/boards/{board_id}/files/cleanup-preview",
+             dependencies=[Depends(require_auth)])
+    async def cleanup_preview(
+        board_id: str, request: Request,
+        keep_cycles: int | None = None,
+        session_key: str = "",
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """「現在開啟／改成這個保留數會清掉幾個附件」。**只讀、不動任何東西。**
+
+        人類板成員可讀，agent 403 `human_only`。`keep_cycles` 省略＝板現在
+        的設定；範圍 1–20，否則 400 `invalid_file_cleanup_keep_cycles`。
+        不管板上現在開沒開（那正是預覽要回答的），已收尾的板回 0（真的
+        清理會跳過它）。計算與真正清理共用到期判斷。回
+        `{count, keep_cycles, enabled}`。
+        """
+        board = await _board_or_404(board_id)
+        actor = await _actor_from_headers(x_session_key, x_participant_id,
+                                          session_key)
+        await _board_member_or_403(board_id, actor, host=host)
+        if not await _is_human_actor(board_id, actor, request, host):
+            raise _err(403, "human_only", "只有人類成員可以預覽自動清理")
+        keep = (board["file_cleanup_keep_cycles"]
+                if keep_cycles is None else keep_cycles)
+        if not (1 <= int(keep) <= 20):
+            raise _err(400, "invalid_file_cleanup_keep_cycles",
+                       "保留的週期數需介於 1 到 20")
+        count = 0
+        if not _board_locked(board):
+            expired = await _cleanup_expired_objectives(board_id, int(keep))
+            count = len(await _cleanup_candidates(board_id, expired))
+        return {"count": count, "keep_cycles": int(keep),
+                "enabled": bool(board["file_cleanup_enabled"])}
+
+    app.state.cleanup_board_files = _cleanup_board_files
+
+    async def _sweep_file_cleanup() -> None:
+        """sweeper 上掛一個：所有開著自動清理的板各檢查一次（設定剛打開、
+        或完成週期時的那次檢查失敗過，這裡補上）。單塊板失敗不影響別塊。"""
+        rows = await (await app.state.db.execute(
+            "SELECT id FROM board WHERE file_cleanup_enabled=1"
+            " AND status<>'deleted'")).fetchall()
+        for r in rows:
+            try:
+                await app.state.cleanup_board_files(r["id"])
+            except Exception:  # noqa: BLE001
+                logger.exception("自動清理失敗 board=%s", r["id"])
+
+    @app.patch("/api/boards/{board_id}/files/{attachment_id}",
+               dependencies=[Depends(require_auth)])
+    async def update_board_file(
+        board_id: str, attachment_id: str, body: BoardFilePatch,
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """改檔案庫裡一份檔的 `display_name`／`note`／`hidden`（沒帶的不動）。
+
+        寫入權限與新增階段素材同一條（板的寫入者）。不受週期凍結限制。
+        值與現況完全相同時不領水位、不記事件（`changed: false`）。
+        """
+        _board, _room, me = await _board_writer_v2(
+            board_id, x_session_key, x_participant_id, host=host)
+        sent = body.model_fields_set & {"display_name", "note", "hidden"}
+        if not sent or any(getattr(body, f) is None for f in sent):
+            raise _err(422, "board_file_patch_empty",
+                       "至少要帶 display_name、note、hidden 其中一個，且不能是 null")
+        db = app.state.db
+        row = await (await db.execute(
+            "SELECT * FROM board_file WHERE board_id=? AND attachment_id=?",
+            (board_id, attachment_id))).fetchone()
+        if row is None:
+            raise _err(404, "board_file_not_found", "檔案庫裡沒有這份檔")
+        new = {}
+        if "display_name" in sent:
+            new["display_name"] = body.display_name.strip()
+        if "note" in sent:
+            new["note"] = body.note.strip()
+        if "hidden" in sent:
+            new["hidden"] = 1 if body.hidden else 0
+        changed = [f for f, v in new.items() if row[f] != v]
+        seq = None
+        if changed:
+            sets = ", ".join(f"{f}=?" for f in changed)
+            await db.execute(
+                f"UPDATE board_file SET {sets}"
+                " WHERE board_id=? AND attachment_id=?",
+                (*[new[f] for f in changed], board_id, attachment_id))
+            seq = await _next_board_seq(_room, board_id)
+            payload: dict = {"attachment_id": attachment_id, "fields": changed}
+            if "hidden" in changed:
+                payload["hidden"] = bool(new["hidden"])
+            await _record_board_event(
+                board_id, seq, "board_file_updated", actor=me["session_key"],
+                actor_name=me["display_name"], origin_room_id=_room,
+                item_kind="board_file", item_id=attachment_id,
+                payload=payload)
+            await _commit_with_retry(db)
+            await _notify_board_rooms(board_id)
+        files = await _board_files_view(board_id, only=attachment_id)
+        return {"file": files[0] if files else None,
+                "changed": bool(changed), "board_seq": seq}
 
     @app.get("/api/rooms/{room_id}/updates", dependencies=[Depends(require_auth)])
     async def wait_updates(
@@ -16218,7 +17946,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         marks = ",".join("?" for _ in message_ids)
         rows = await (
             await db.execute(
-                f"SELECT id, message_id, filename, mime, size FROM attachment"
+                f"SELECT id, message_id, filename, mime, size, deleted_at"
+                f" FROM attachment"
                 f" WHERE message_id IN ({marks}) ORDER BY created_at",
                 message_ids,
             )
@@ -16229,6 +17958,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "id": r["id"], "filename": r["filename"],
                 "mime": r["mime"], "size": r["size"],
                 "is_image": r["mime"].startswith("image/"),
+                # 本體已刪（檔案庫刪檔或自動清理）：訊息顯示「已刪除」
+                "deleted": bool(r["deleted_at"]),
             })
         return out
 
@@ -16268,6 +17999,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             target = _blob_path(sha)
             if target.exists():
                 tmp.unlink()          # 內容已存在，共用同一份實體
+                # 更新 mtime：這份實體可能正要被孤兒回收（舊附件剛被刪），
+                # 寬限期要從「剛被重新引用」算起，不然新附件的 row 還沒寫進
+                # 去，實體就先被收走了
+                with contextlib.suppress(OSError):
+                    target.touch(exist_ok=True)
             else:
                 tmp.replace(target)
         finally:
@@ -16293,7 +18029,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     async def _attachment_reader_or_403(
         room_id: str, participant_id: str | None, host: bool,
-        session_key: str | None,
+        session_key: str | None, attachment_id: str | None = None,
     ) -> None:
         """誰讀得到一個附件：房內成員，**或掛接房的板成員**。
 
@@ -16304,6 +18040,10 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         擴的是**讀取**，而且只擴到「這個附件的房掛著的板」的成員：附件的
         房間邊界仍然在，只是多認一種在場證明。
+
+        檔案庫（`board_file`）同理：附件在某塊板的檔案庫裡，那塊板的成員也
+        讀得到——來源房解除掛接後，檔案庫仍列得出那份檔，卻打不開的話等於
+        沒有檔案庫。
         """
         try:
             await _member_or_403(room_id, participant_id, host)
@@ -16318,6 +18058,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             for r in rows:
                 if await _board_role(r["board_id"], actor, host):
                     return
+            if attachment_id:
+                libs = await (await app.state.db.execute(
+                    "SELECT board_id FROM board_file WHERE attachment_id=?",
+                    (attachment_id,))).fetchall()
+                for r in libs:
+                    if await _board_role(r["board_id"], actor, host):
+                        return
             raise
 
     @app.get("/api/attachments/{attachment_id}/meta",
@@ -16332,7 +18079,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         row = await (
             await db.execute(
                 "SELECT a.id, a.room_id, a.message_id, a.filename, a.mime,"
-                " a.size, a.created_at, p.display_name AS uploader_name"
+                " a.size, a.created_at, a.deleted_at,"
+                " p.display_name AS uploader_name"
                 " FROM attachment a LEFT JOIN participant p ON p.id=a.uploader_id"
                 " WHERE a.id=?",
                 (attachment_id,),
@@ -16342,8 +18090,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         # 附件跟著訊息走，門檻就跟著訊息一樣：非成員讀不到房內的檔案
         await _attachment_reader_or_403(row["room_id"], x_participant_id,
-                                        host, x_session_key)
+                                        host, x_session_key, row["id"])
+        if row["deleted_at"]:
+            raise _err(410, "attachment_deleted", "這個附件已經被刪除了")
         meta = dict(row)
+        meta.pop("deleted_at", None)
         meta["is_image"] = meta["mime"].startswith("image/")
         return {"attachment": meta}
 
@@ -16362,7 +18113,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         if row is None:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         await _attachment_reader_or_403(row["room_id"], x_participant_id,
-                                        host, x_session_key)
+                                        host, x_session_key, row["id"])
+        if row["deleted_at"]:
+            raise _err(410, "attachment_deleted", "這個附件已經被刪除了")
         path = _blob_path(row["sha256"])
         if not path.exists():
             # metadata 在、實體不在：備份只帶走 db 沒帶 attachments/ 就會這樣，
@@ -16882,7 +18635,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             marks = ",".join("?" for _ in body.attachment_ids)
             rows_a = await (
                 await db.execute(
-                    f"SELECT id FROM attachment WHERE id IN ({marks}) AND room_id=?",
+                    f"SELECT id FROM attachment WHERE id IN ({marks}) AND room_id=?"
+                    f" AND deleted_at=''",
                     (*body.attachment_ids, row["room_id"]),
                 )
             ).fetchall()
@@ -18403,9 +20157,23 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         回傳 run_id。**不 commit、不 notify**：呼叫端可能還要在同一段裡做
         別的事（verify 順手上板），收尾由它決定。
+
+        🔒 ticket／stage 的 `ref` 所屬週期已上過版就擋（409
+        `objective_release_locked`）：鎖定後不該再有新 commit 進這個週期，
+        否則階段會從 released 變回 partial。investigate／release／
+        release_fix／push 不受影響；`ref` 查不到所屬週期的照舊放行。
         """
         db = app.state.db
         room_id = room["id"]
+        if kind in ("ticket", "stage") and (ref or "").strip():
+            owner = await (await db.execute(
+                "SELECT o.id FROM board_objective o"
+                " JOIN board_checklist c ON c.objective_id = o.id"
+                " WHERE c.id=? OR c.id = (SELECT checklist_id FROM"
+                "   board_task WHERE id=?) LIMIT 1",
+                (ref.strip(), ref.strip()))).fetchone()
+            if owner is not None:
+                await _assert_release_unlocked(owner["id"])
         # project 要有人服務。沒有任何非 offline 的執行器宣告過這個 key 的
         # 話，這筆 run 會安靜地排在佇列裡等一台永遠不會來的執行器——打錯一個
         # 字與「執行器還沒開機」在畫面上長得一模一樣
@@ -19082,7 +20850,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             "    SELECT 1 FROM agent_run p WHERE p.kind='release'"
             "    AND p.ref = substr(q.ref, 1, length(q.ref) - 4)"
             "    AND p.status IN ('queued','claimed','running','limited')))"
-            "  ORDER BY q.priority DESC, q.position ASC LIMIT 1"
+            # 🔒 挑選上版的 spec 只發給宣告了 release_pick 的執行器：舊執行器
+            # 會把它當整條合併全推上穩定分支。沒能力的領不到，run 留在佇列
+            + ("" if _runner_can_pick(row["dashboard_json"]) else
+               "  AND NOT (q.kind IN ('release','release_fix')"
+               "    AND instr(q.spec_json, '\"mode\": \"pick\"') > 0)")
+            + "  ORDER BY q.priority DESC, q.position ASC LIMIT 1"
             ") RETURNING *",
             (runner_id, now, now, *projects))
         got = await cur.fetchone()
@@ -19123,7 +20896,212 @@ def create_app(config: Config | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001
                 logger.warning("run %s 的提問對象查不出來", got["id"],
                                exc_info=True)
+        if got["kind"] == "investigate":
+            # 執行器從「卡標題＋簡述」抽票號決定這一輪能不能留言，所以要
+            # 把標題帶過去；已留過言的票號讓 agent 避免重複。**查不出來
+            # 不能讓領單失敗**（同上）：標題給空字串，執行器仍會從 brief
+            # 抽票號；已留言清單給空，代價只是 agent 看不到重複提醒
+            run["card_title"] = ""
+            run["jira_comments_posted"] = []
+            try:
+                _kind, title, _bid = await _run_ref_item(got["ref"])
+                run["card_title"] = title
+                run["jira_comments_posted"] = await _jira_comments_posted(
+                    got["ref"])
+            except Exception:  # noqa: BLE001
+                logger.warning("run %s 的卡標題與留言紀錄查不出來", got["id"],
+                               exc_info=True)
         return {"run": run}
+
+    async def _run_ref_item(ref: str) -> tuple[str, str, str]:
+        """run 的 ref 指到什麼：(item_kind, 標題, board_id)。
+
+        ref 先當卡（task）查，再當階段（checklist）查；都不是回空字串。
+        """
+        ref = (ref or "").strip()
+        if not ref:
+            return "", "", ""
+        db = app.state.db
+        task = await (await db.execute(
+            "SELECT title, board_id FROM board_task WHERE id=?",
+            (ref,))).fetchone()
+        if task is not None:
+            return "task", task["title"] or "", task["board_id"] or ""
+        stage = await (await db.execute(
+            "SELECT title, board_id FROM board_checklist WHERE id=?",
+            (ref,))).fetchone()
+        if stage is not None:
+            return "checklist", stage["title"] or "", stage["board_id"] or ""
+        return "", "", ""
+
+    async def _jira_comments_posted(ref: str) -> list[str]:
+        """這個 ref 先前已經發過 Jira 留言的票號（去重、保序）。"""
+        rows = await (await app.state.db.execute(
+            "SELECT payload_json FROM board_event WHERE item_id=?"
+            " AND event_type='jira_comment_posted' ORDER BY board_seq",
+            (ref,))).fetchall()
+        keys: list[str] = []
+        for r in rows:
+            data = _loads_or(r["payload_json"] or "", {})
+            key = data.get("jira_key") if isinstance(data, dict) else ""
+            if isinstance(key, str) and key and key not in keys:
+                keys.append(key)
+        return keys
+
+    @app.post("/api/runs/{run_id}/jira-comments",
+              dependencies=[Depends(require_auth)])
+    async def record_jira_comment(
+        run_id: str,
+        body: JiraCommentRecord,
+        x_participant_id: str | None = Header(default=None),
+    ):
+        """investigate 的 agent 發完 Jira 留言後記一筆（防止下一輪重複發）。
+
+        身分只認 `participant.run_id`（join 時已驗過 `claude-run-<id>` 屬於
+        本房一筆 run）：呼叫者必須就是這筆 run 的成員，而且 run 要是
+        `investigate`、還在跑。記在 run 自己的 `ref` 上——body 只有票號，
+        沒有任何欄位能指到別張卡。
+
+        這裡**不驗證**留言真的發出去了，也不驗證票號在名單內（名單在執行器
+        端，由守衛強制）；它只是一筆紀錄。記成 `board_event`（照規矩領
+        `board_seq`），agent 發的事件不會觸發收件匣通知。
+        """
+        db = app.state.db
+        row = await _run_or_404(run_id)
+        me = None
+        if x_participant_id:
+            me = await (await db.execute(
+                "SELECT * FROM participant WHERE id=? AND status='active'",
+                (x_participant_id,))).fetchone()
+        if (me is None or (me["run_id"] or "") != run_id
+                or me["room_id"] != row["room_id"]):
+            raise _err(403, "run_identity_required",
+                       "只有這筆派工自己的 agent 可以記它的 Jira 留言"
+                       "（要帶這筆 run 在房裡的身分）")
+        if row["kind"] != "investigate":
+            raise _err(403, "investigate_only",
+                       "只有調查（investigate）派工會發 Jira 留言，"
+                       "其他種類的派工不能記這個")
+        if row["status"] not in ("claimed", "running", "limited", "handoff"):
+            raise _err(409, "run_not_active",
+                       f"這筆派工已經是「{row['status']}」，不再收留言紀錄")
+        ref = (row["ref"] or "").strip()
+        item_kind, _title, item_board = await _run_ref_item(ref)
+        board_id = (row["board_id"] or "").strip() or item_board
+        if not board_id:
+            attached = await _board_for_room(row["room_id"])
+            board_id = attached["id"] if attached is not None else ""
+        if not board_id:
+            raise _err(409, "board_required",
+                       "這間房還沒有任務板，留言紀錄沒有地方記。"
+                       "留言本身不受影響，請在回房報告裡寫明發到哪張票")
+        seq = await _next_seq_for_board(board_id)
+        await _record_board_event(
+            board_id, seq, "jira_comment_posted",
+            actor=actor_key(me["session_key"]),
+            actor_name=me["display_name"] or "",
+            origin_room_id=row["room_id"], item_kind=item_kind,
+            item_id=ref,
+            payload={"jira_key": body.jira_key, "run_id": run_id})
+        await _commit_with_retry(db)
+        await _notify_board_rooms(board_id)
+        return {"ok": True, "run_id": run_id, "ref": ref,
+                "jira_key": body.jira_key, "board_seq": seq}
+
+    def _normalize_run_commits(raw) -> list[dict]:
+        """回報裡的 commit 清單 → 乾淨的 dict 清單。不合格的整筆略過。
+
+        合格＝是物件、`sha` 符合 `^[0-9a-f]{7,64}$`；標題截到上限，檔案清單
+        截到上限（超過標 `files_truncated`），`card` 不合格當沒有。
+        """
+        out: list[dict] = []
+        if not isinstance(raw, list):
+            return out
+        for item in raw[:_RUN_COMMIT_MAX]:
+            if not isinstance(item, dict):
+                continue
+            sha = item.get("sha")
+            if not isinstance(sha, str) or not _COMMIT_SHA_PATTERN.match(sha):
+                continue
+            subject = item.get("subject")
+            subject = subject if isinstance(subject, str) else ""
+            files_raw = item.get("files")
+            files = [f[:_RUN_COMMIT_PATH_MAX] for f in files_raw
+                     if isinstance(f, str) and f
+                     ] if isinstance(files_raw, list) else []
+            truncated = (item.get("files_truncated") is True
+                         or len(files) > _RUN_COMMIT_FILES_MAX)
+            card = item.get("card")
+            out.append({
+                "sha": sha,
+                "subject": subject.splitlines()[0][:_RUN_COMMIT_SUBJECT_MAX]
+                if subject.strip() else "",
+                "files": files[:_RUN_COMMIT_FILES_MAX],
+                "files_truncated": truncated,
+                "is_merge": item.get("is_merge") is True,
+                "card": (card if isinstance(card, str)
+                         and _COMMIT_CARD_PATTERN.match(card) else ""),
+            })
+        return out
+
+    async def _record_run_commits(row, git: "RunGit", now: str) -> None:
+        """把這筆 run 回報的 commit 記進 `agent_run_commit`。
+
+        只對 ticket／stage run 記：ticket 的 `ref` 是卡（`task_id`），所屬階段
+        查得到就填；stage 的 `ref` 是階段，commit 的 `card` 前綴在**該階段底下**
+        恰好對上一張卡才填 `task_id`，零張或多張留空（歸到階段）。`ref` 查
+        不到對應的卡／階段（已刪除等）仍記錄，能填多少填多少。
+
+        `INSERT OR IGNORE` 主鍵 `(repo, sha)`：同一顆 sha 先到的 run 贏；重送
+        同一份回報也因此冪等。不寫 board_event、不推 board_seq——這是 run 的
+        附帶資料，不是板的變動。與終局回報在同一個交易（呼叫端統一 commit）。
+        """
+        if row["kind"] not in ("ticket", "stage") or not git.repos:
+            return
+        db = app.state.db
+        ref = row["ref"] or ""
+        board_id = row["board_id"] or ""
+        checklist_id = ""
+        task_id = ""
+        stage_cards: list[str] = []
+        if row["kind"] == "ticket":
+            task_id = ref
+            t = await (await db.execute(
+                "SELECT checklist_id, board_id FROM board_task WHERE id=?",
+                (ref,))).fetchone()
+            if t is not None:
+                checklist_id = t["checklist_id"] or ""
+                board_id = board_id or (t["board_id"] or "")
+        else:
+            checklist_id = ref
+            c = await (await db.execute(
+                "SELECT board_id FROM board_checklist WHERE id=?",
+                (ref,))).fetchone()
+            if c is not None:
+                board_id = board_id or (c["board_id"] or "")
+                stage_cards = [r["id"] for r in await (await db.execute(
+                    "SELECT id FROM board_task WHERE checklist_id=?"
+                    " AND deleted=0", (ref,))).fetchall()]
+        for entry in git.repos:
+            repo_name = (entry.repo or "").strip()[:_RUN_COMMIT_REPO_MAX]
+            if not repo_name or entry.commits is None:
+                continue
+            for seq, c in enumerate(_normalize_run_commits(entry.commits)):
+                card_task = task_id
+                if row["kind"] == "stage":
+                    hits = ([i for i in stage_cards
+                             if i.startswith(c["card"])] if c["card"] else [])
+                    card_task = hits[0] if len(hits) == 1 else ""
+                await db.execute(
+                    "INSERT OR IGNORE INTO agent_run_commit (run_id, repo,"
+                    " sha, seq, subject, files_json, files_truncated,"
+                    " is_merge, board_id, checklist_id, task_id,"
+                    " released_run_id, created_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (row["id"], repo_name, c["sha"], seq, c["subject"],
+                     json.dumps(c["files"], ensure_ascii=False),
+                     int(c["files_truncated"]), int(c["is_merge"]),
+                     board_id, checklist_id, card_task, "", now))
 
     @app.post("/api/runs/{run_id}/report", dependencies=[Depends(require_auth)])
     async def report_run(
@@ -19217,8 +21195,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         if body.git is not None:
             # 逐 repo 清單跟著同一組寫：沒帶＝空字串（舊執行器），不留上一次
             # 回報的清單配這一次的主 repo
+            # 帶 `picked` 的是「已成功推上穩定分支」的 repo（挑選上版），不是
+            # 失敗留下的殘局：不寫進 `git_repos_json`，否則下一次重試的
+            # `_release_resume_heads` 會把成功的 repo 也當成要補推的
             repos_json = ("" if body.git.repos is None else json.dumps(
-                [g.model_dump() for g in body.git.repos],
+                [g.model_dump(exclude=_RUN_GIT_REPO_EXTRA)
+                 for g in body.git.repos if g.picked is None],
                 ensure_ascii=False))
             sets.extend(["repo=?", "branch=?", "head_before=?",
                          "head_after=?", "git_repos_json=?"])
@@ -19249,8 +21231,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "run_bad_transition",
                        f"派工不能從 {fresh['status']} 變成 {new}。",
                        from_status=fresh["status"], to_status=new)
+        if body.git is not None:
+            await _record_run_commits(row, body.git, now)
+        pick_detail = None
+        if new in ("done", "failed", "cancelled"):
+            pick_detail = await _mark_release_picked(row, body.git, new)
         await _record_run_event(run_id, row["room_id"], old, new,
-                                row["runner_id"], "", body.reason or "report")
+                                row["runner_id"], "", body.reason or "report",
+                                pick_detail)
         # 還沒收場的回報＝這一輪仍在進行。收場的那幾個不用續：
         # `_depart_run_participants` 會把人帶走
         if new not in _RUN_TERMINAL:
@@ -19938,6 +21926,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 不經過 sweeper，但一樣會把實體留成孤兒
         await _purge_expired_rooms()
         await _sweep_orphan_blobs()
+        await _sweep_file_cleanup()
         # 逾時未 heartbeat 的執行器標 offline 並在房內講一句（§5.7）
         await _sweep_runners()
         # 過期 pending 指派
@@ -20120,12 +22109,23 @@ def create_app(config: Config | None = None) -> FastAPI:
                     continue
                 used = await (
                     await db.execute(
-                        "SELECT 1 FROM attachment WHERE sha256=? LIMIT 1", (blob.name,)
+                        "SELECT 1 FROM attachment WHERE sha256=?"
+                        " AND deleted_at='' LIMIT 1", (blob.name,)
                     )
                 ).fetchone()
                 if used is not None:
                     continue
                 try:
+                    # 🚨 上面那句 SELECT 有 await：這段時間裡一次同內容上傳
+                    # 可能已經完成（去重命中、touch 實體、寫入新 row），而
+                    # 上面讀的 mtime 是 await 之前的舊值。**unlink 之前同步
+                    # 重讀**，且重讀與 unlink 之間沒有 await——上傳那段
+                    # （exists → touch）也是同步的，所以不是整段在我們之前
+                    # （這裡看得到新 mtime），就是整段在我們之後（它會發現
+                    # 實體不在而重寫）。DB 的引用檢查沒辦法放進同步區（要
+                    # await），由這個 mtime 重讀頂替
+                    if blob.stat().st_mtime > cutoff:
+                        continue
                     blob.unlink()
                     removed += 1
                 except OSError:
@@ -20269,6 +22269,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                        f"區間不能超過 {DIGEST_MAX_DAYS} 天")
         return start_u, end_u
 
+    def _require_digest_reader(request: Request) -> None:
+        """每日彙總與「我的活動」共用的讀取權限：唯讀權杖或人類憑證。"""
+        is_ro = getattr(request.state, "readonly_token", False)
+        if not is_ro and not (
+                getattr(request.state, "is_root_token", False)
+                and _is_human_credential(request)):
+            raise _err(403, "digest_forbidden",
+                       "每日彙總需要人類憑證或唯讀權杖")
+
     @app.get("/api/ops/digest", dependencies=[Depends(require_auth)])
     async def ops_digest(
         request: Request,
@@ -20288,12 +22297,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         私人房規則：只列主持人本人建立的、且不回房名；別人建立的私人房
         完全不出現（連數量都不洩漏）。私人板同理。
         """
-        is_ro = getattr(request.state, "readonly_token", False)
-        if not is_ro and not (
-                getattr(request.state, "is_root_token", False)
-                and _is_human_credential(request)):
-            raise _err(403, "digest_forbidden",
-                       "每日彙總需要人類憑證或唯讀權杖")
+        _require_digest_reader(request)
         start, end = _digest_range(date.strip(), tz, since.strip(),
                                    until.strip())
         lo, hi = start.isoformat(), end.isoformat()
@@ -20399,6 +22403,193 @@ def create_app(config: Config | None = None) -> FastAPI:
             "cycles": cycles,
             "tasks_completed": tasks_completed,
         }
+
+    @app.get("/api/ops/my-activity", dependencies=[Depends(require_auth)])
+    async def ops_my_activity(
+        request: Request,
+        date: str = "",
+        tz: str = "UTC",
+        since: str = "",
+        until: str = "",
+    ):
+        """「我在的房間」活動，只回數量與房名、板名（私人的也回名稱）；
+        訊息內容、卡片標題、成員名字都不回。
+
+        權限與區間解析同 `/api/ops/digest`。「我」＝`session.party='host'` 的
+        所有 session（`.env` 的兩把憑證，不比對名字）；開放模式沒有身分，
+        一律視為沒有「我」。「我在的房間」＝區間內有任一「我」的成員在房：
+        `joined_at < 區間結束` 且（`left_at IS NULL` 或 `left_at >= 區間開始`）。
+        """
+        _require_digest_reader(request)
+        start, end = _digest_range(date.strip(), tz, since.strip(),
+                                   until.strip())
+        lo, hi = start.isoformat(), end.isoformat()
+        db = app.state.db
+        zero_runs = {"done": 0, "failed": 0, "cancelled": 0, "active": 0}
+
+        def _out(rooms_present=0, rooms=None, agents=None, runs=None,
+                 boards=None):
+            boards = boards or []
+            return {
+                "data_version": DATA_VERSION,
+                "app_version": app.version,
+                "range": {"since": lo, "until": hi, "tz": tz or "UTC",
+                          "date": date.strip() or None},
+                "rooms_present": rooms_present,
+                "rooms": rooms or [],
+                "agents": agents or {
+                    "joined": 0,
+                    "by_route": {"run": 0, "assignment": 0, "self": 0},
+                    "by_kind": {}},
+                "runs": runs or zero_runs,
+                "boards": boards,
+                "tasks_completed": sum(b["tasks_done"] for b in boards),
+            }
+
+        # 開放模式沒有身分：沒有「我」，也就沒有「我在的房間」
+        if not cfg.api_token:
+            return _out()
+
+        host_actor_keys = await _host_actor_keys()
+        mine_join = (" JOIN session s ON s.session_key=p.session_key"
+                     " AND s.party=?")
+
+        # 我在的房間（含沒有訊息的；私人房只要是成員就算）
+        cur = await db.execute(
+            "SELECT r.id, r.name, r.kind, r.visibility FROM room r"
+            " WHERE r.id IN (SELECT p.room_id FROM participant p"
+            + mine_join +
+            "   WHERE p.joined_at<? AND (p.left_at IS NULL OR p.left_at>=?))",
+            (HOST_PARTY, hi, lo))
+        my_rooms = {r["id"]: r for r in await cur.fetchall()}
+
+        # 訊息：只算 chat、未刪除。my＝「我」的人類成員；agent＝其餘 agent
+        # （不分是不是我的）；其他人類只進 message_count
+        cur = await db.execute(
+            "SELECT m.room_id AS rid, COUNT(*) AS n,"
+            " SUM(CASE WHEN p.role='human' AND s.party=? THEN 1 ELSE 0 END)"
+            "   AS mine,"
+            " SUM(CASE WHEN p.role IS NOT NULL AND p.role!='human'"
+            "     THEN 1 ELSE 0 END) AS agents"
+            " FROM message m"
+            " LEFT JOIN participant p ON p.id=m.sender_id"
+            " LEFT JOIN session s ON s.session_key=p.session_key"
+            " WHERE m.kind='chat' AND m.deleted=0"
+            "   AND m.created_at>=? AND m.created_at<?"
+            " GROUP BY m.room_id", (HOST_PARTY, lo, hi))
+        msg_stats = {r["rid"]: r for r in await cur.fetchall()
+                     if r["rid"] in my_rooms}
+
+        # 派出的 agent：區間內加入的「我」這一群 agent，session_key 去重。
+        # route：run（participant.run_id）> assignment（同房、對象是它、
+        # accepted）> self
+        cur = await db.execute(
+            "SELECT room_id, target_session_key FROM assignment"
+            " WHERE status='accepted'")
+        accepted = {(r["room_id"], r["target_session_key"])
+                    for r in await cur.fetchall()}
+        cur = await db.execute(
+            "SELECT p.room_id, p.session_key, p.kind, p.run_id"
+            " FROM participant p" + mine_join +
+            " WHERE p.role!='human' AND p.joined_at>=? AND p.joined_at<?"
+            " ORDER BY p.joined_at, p.id", (HOST_PARTY, lo, hi))
+        rank = {"run": 2, "assignment": 1, "self": 0}
+        agent_route: dict[str, str] = {}
+        agent_kind: dict[str, str] = {}
+        room_agents: dict[str, set[str]] = {}
+        for r in await cur.fetchall():
+            if r["room_id"] not in my_rooms:
+                continue
+            key = r["session_key"]
+            if r["run_id"]:
+                route = "run"
+            elif (r["room_id"], key) in accepted:
+                route = "assignment"
+            else:
+                route = "self"
+            if key not in agent_route or rank[route] > rank[agent_route[key]]:
+                agent_route[key] = route
+            agent_kind.setdefault(key, r["kind"])
+            room_agents.setdefault(r["room_id"], set()).add(key)
+        by_route = {"run": 0, "assignment": 0, "self": 0}
+        for route in agent_route.values():
+            by_route[route] += 1
+        by_kind: dict[str, int] = {}
+        for kind in agent_kind.values():
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+
+        rooms = []
+        for rid, st in msg_stats.items():
+            room = my_rooms[rid]
+            private = room["visibility"] == "private"
+            rooms.append({
+                "id": rid,
+                "name": room["name"],
+                "kind": room["kind"],
+                "is_private": private,
+                "message_count": st["n"],
+                "my_messages": st["mine"] or 0,
+                "agent_messages": st["agents"] or 0,
+                "agents_joined": len(room_agents.get(rid, ())),
+            })
+        rooms.sort(key=lambda r: (-r["message_count"], r["id"]))
+
+        # 派工：結束時間落在區間內依結果計數；active＝目前未結束
+        # （handoff 已有 ended_at，屬於結束，不算 active）。只在區間涵蓋
+        # 「現在」時回報，其餘為 0
+        # 只算派在「我在的房間」的派工
+        runs = dict(zero_runs)
+        cur = await db.execute(
+            "SELECT room_id, status FROM agent_run"
+            " WHERE status IN ('done','failed','cancelled')"
+            "   AND ended_at>=? AND ended_at<?", (lo, hi))
+        for r in await cur.fetchall():
+            if r["room_id"] in my_rooms:
+                runs[r["status"]] += 1
+        if end >= datetime.now(timezone.utc) - timedelta(minutes=1):
+            cur = await db.execute(
+                "SELECT room_id FROM agent_run"
+                " WHERE status IN ('queued','claimed','running','limited')")
+            runs["active"] = sum(1 for r in await cur.fetchall()
+                                 if r["room_id"] in my_rooms)
+
+        # 板：區間內有卡完成，且掛在我在的房間或擁有者是「我」
+        cur = await db.execute(
+            "SELECT board_id, COUNT(*) AS n FROM board_task"
+            " WHERE deleted=0 AND status='done'"
+            "   AND completed_at>=? AND completed_at<? GROUP BY board_id",
+            (lo, hi))
+        boards = []
+        for r in await cur.fetchall():
+            board = await (await db.execute(
+                "SELECT id, name, status, visibility, owner_actor_key"
+                " FROM board WHERE id=?", (r["board_id"],))).fetchone()
+            if board is None or board["status"] == "deleted":
+                continue
+            mine = board["owner_actor_key"] in host_actor_keys
+            if not mine:
+                cur2 = await db.execute(
+                    "SELECT room_id FROM board_room"
+                    " WHERE board_id=? AND detached_at IS NULL",
+                    (board["id"],))
+                mine = any(x["room_id"] in my_rooms
+                           for x in await cur2.fetchall())
+            if not mine:
+                continue
+            private = board["visibility"] == "private"
+            boards.append({
+                "id": board["id"],
+                "name": board["name"],
+                "is_private": private,
+                "tasks_done": r["n"],
+            })
+        boards.sort(key=lambda b: (-b["tasks_done"], b["id"]))
+
+        return _out(
+            rooms_present=len(my_rooms), rooms=rooms,
+            agents={"joined": len(agent_route), "by_route": by_route,
+                    "by_kind": by_kind},
+            runs=runs, boards=boards)
 
     @app.get("/api/health")
     async def health():
