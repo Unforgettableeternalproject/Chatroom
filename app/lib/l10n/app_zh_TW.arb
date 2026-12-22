@@ -10103,5 +10103,77 @@
   "boardReleaseTagTaken": "這個 tag 已用過，請換一個名稱",
   "@boardReleaseTagTaken": {
     "description": "tag 欄旁的錯誤；也是 release_tag_exists 的結果訊息"
+  },
+  "helpSecV131Label": "新版",
+  "@helpSecV131Label": {
+    "description": "說明頁分節小標：v1.3.1 新增"
+  },
+  "helpSecV131Title": "v1.3.1 新增與變動",
+  "@helpSecV131Title": {
+    "description": "說明頁分節標題：v1.3.1"
+  },
+  "helpV131SoundLead": "通知音效。",
+  "@helpV131SoundLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131SoundBody": "通知改由 App 播放提示音；到設定的「個人化」頁可開關，並按「試聽」。",
+  "@helpV131SoundBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131DropLead": "拖進階段。",
+  "@helpV131DropLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131DropBody": "桌面版可把檔案直接拖到階段上，附加成素材。",
+  "@helpV131DropBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131FilesLead": "檔案庫。",
+  "@helpV131FilesLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131FilesBody": "任務板頁首的資料夾圖示開啟「檔案庫」，板上附加過的檔案都在這裡；按「掛到階段」可再附到其他階段。",
+  "@helpV131FilesBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131PickLead": "挑選上板。",
+  "@helpV131PickLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131PickBody": "上板對話框列出週期的階段，可勾選要上的；已上板的會標記並排除，沒有 commit 的階段不能勾。",
+  "@helpV131PickBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131ExitLead": "不上板與鎖定。",
+  "@helpV131ExitLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131ExitBody": "還沒上板的階段可「標成不上板」（要寫理由）或「移到其他週期」。週期內現存的階段都處理完才能結束週期。第一次上板後週期就鎖定，不能再加卡或打回。",
+  "@helpV131ExitBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131TagLead": "同名 tag。",
+  "@helpV131TagLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131TagBody": "上板填的 tag 以前用過時，會問要不要移動；不移動就請換一個名稱。",
+  "@helpV131TagBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131JiraLead": "Jira 留言。",
+  "@helpV131JiraLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131JiraBody": "調查型派工可在 Jira 單子上留言，發出前會先把草稿給你確認。",
+  "@helpV131JiraBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131CommitsLead": "階段的 commit。",
+  "@helpV131CommitsLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131CommitsBody": "階段會記錄 agent 做出的 commit，在上板對話框展開階段就看得到。",
+  "@helpV131CommitsBody": {
+    "description": "v1.3.1 說明"
   }
 }

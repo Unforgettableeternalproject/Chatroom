@@ -35,7 +35,7 @@
 ```json
 {
   "data_version": 14,
-  "app_version": "1.3.0",
+  "app_version": "1.3.1",
   "range": {"since": "...UTC", "until": "...UTC", "tz": "Asia/Taipei", "date": "2026-12-11"},
   "rooms": [{"id": "...", "name": "房名或 null", "kind": "chat", "is_private": false,
              "creator_is_host": true, "message_count": 12,
