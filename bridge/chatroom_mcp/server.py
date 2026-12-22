@@ -2513,7 +2513,9 @@ def chatroom_board_files(board_id: str = "", room_id: str = "",
     ``reusable``。依 ``last_used_at`` 新到舊。要拿檔案本體用
     ``chatroom_get_file(attachment_id)``。
 
-    ⚠️ 來源房被永久刪除時，那間房的檔會從檔案庫消失。
+    ⚠️ 來源房被永久刪除時，那間房的檔會從檔案庫消失。檔案庫刪檔只有人類在
+    介面上做得到（本體一併刪除），agent 沒有刪除工具；``link_count`` 是目前
+    掛在幾個階段。
     """
     bid = _resolve_board_id(room_id, board_id)
     out = _board_scoped_request(

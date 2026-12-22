@@ -10132,7 +10132,7 @@
   "@helpV131FilesLead": {
     "description": "v1.3.1 說明"
   },
-  "helpV131FilesBody": "任務板頁首的資料夾圖示開啟「檔案庫」，板上附加過的檔案都在這裡；按「掛到階段」可再附到其他階段。",
+  "helpV131FilesBody": "任務板頁首的資料夾圖示開啟「檔案庫」，板上附加過的檔案都在這裡；按「掛到階段」可再附到其他階段，按「刪除」可刪掉檔案（聊天訊息裡的那份也會刪，無法復原）。板設定可開「自動清理舊週期的附件」。",
   "@helpV131FilesBody": {
     "description": "v1.3.1 說明"
   },
@@ -10175,5 +10175,94 @@
   "helpV131CommitsBody": "階段會記錄 agent 做出的 commit，在上板對話框展開階段就看得到。",
   "@helpV131CommitsBody": {
     "description": "v1.3.1 說明"
+  },
+  "boardFilesDelete": "刪除",
+  "@boardFilesDelete": {
+    "description": "檔案庫項目的刪除動作"
+  },
+  "boardFilesDeleteTitle": "刪除檔案",
+  "@boardFilesDeleteTitle": {
+    "description": "刪檔確認視窗標題"
+  },
+  "boardFilesDeleteLinks": "會從 {count} 個階段移除。",
+  "@boardFilesDeleteLinks": {
+    "description": "刪檔確認：掛在幾個階段",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardFilesDeleteMessages": "聊天訊息裡的這個檔案也會一併刪除，無法復原。",
+  "@boardFilesDeleteMessages": {
+    "description": "刪檔確認：本體一律刪除"
+  },
+  "boardFilesDeleteOtherBoards": "其他 {count} 塊板的檔案庫也會一起移除。",
+  "@boardFilesDeleteOtherBoards": {
+    "description": "刪檔確認：別塊板也放著",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardFilesDeleted": "已刪除",
+  "@boardFilesDeleted": {
+    "description": "刪檔成功的回饋"
+  },
+  "msgAttachDeleted": "已刪除",
+  "@msgAttachDeleted": {
+    "description": "訊息附件：本體已刪的標示"
+  },
+  "errorAttachmentDeleted": "這個檔案已被刪除",
+  "@errorAttachmentDeleted": {
+    "description": "410 attachment_deleted"
+  },
+  "boardSettingsCleanupToggle": "自動清理舊週期的附件",
+  "@boardSettingsCleanupToggle": {
+    "description": "任務板設定：附件自動清理開關"
+  },
+  "boardSettingsCleanupKeep": "保留幾個週期",
+  "@boardSettingsCleanupKeep": {
+    "description": "任務板設定：保留的週期數"
+  },
+  "boardSettingsCleanupKeepOption": "{count} 個週期",
+  "@boardSettingsCleanupKeepOption": {
+    "description": "保留週期數的選項",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardSettingsCleanupHint": "週期完成後，再完成 {count} 個週期就刪除它的附件，聊天訊息裡的也會刪除。",
+  "@boardSettingsCleanupHint": {
+    "description": "自動清理的一句說明",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardSettingsCleanupConfirmTitle": "立即清理附件",
+  "@boardSettingsCleanupConfirmTitle": {
+    "description": "自動清理確認視窗標題"
+  },
+  "boardSettingsCleanupConfirmBody": "會立刻刪除 {count} 個附件，聊天訊息裡的也會刪除，無法復原。",
+  "@boardSettingsCleanupConfirmBody": {
+    "description": "自動清理確認視窗內文",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardSettingsCleanupConfirmAction": "儲存並刪除",
+  "@boardSettingsCleanupConfirmAction": {
+    "description": "自動清理確認視窗的主要鈕（破壞性）"
+  },
+  "chatSendAttachmentGone": "附件已被刪除或不存在，請移除後再送出",
+  "@chatSendAttachmentGone": {
+    "description": "送出訊息 422 attachment_not_available"
   }
 }

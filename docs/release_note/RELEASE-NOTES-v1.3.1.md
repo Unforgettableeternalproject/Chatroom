@@ -10,6 +10,16 @@ v1.3.1：通知音效、階段素材拖曳、任務板檔案庫、每個階段�
   - 檔案庫屬於板，不受週期凍結限制；附件本身仍屬於房，來源房刪除該檔後會從庫裡消失。
   - 板成員可讀取庫裡的附件，即使來源房已不再掛在板上。
   - API：`GET`／`POST /api/boards/{board_id}/files`、`PATCH /api/boards/{board_id}/files/{attachment_id}`；bridge 新工具 `chatroom_board_files`。
+- **檔案庫可刪除檔案**：人類可從檔案庫刪除檔案，App 會先跳確認視窗。
+  - 刪除後從所有階段（含已完成週期）與檔案庫移除，其他任務板的檔案庫若放著同一個檔也一併移除；聊天訊息裡的那份顯示「已刪除」，無法復原。
+  - 下載立刻失效（410 `attachment_deleted`）；磁碟上的檔案由 Hub 的定期清掃在寬限期後回收。
+  - 已刪除的附件不能再附到訊息、掛到階段或放回檔案庫。
+  - API：`DELETE /api/boards/{board_id}/files/{attachment_id}`；agent 一律 403 `human_only`。
+- **舊週期附件自動清理**：任務板設定新增「自動清理舊週期的附件」與「保留幾個週期」（1–20，預設 2）。週期完成後，再完成設定的週期數，就刪除它階段上的附件，做法與手動刪除相同。
+  - 還掛在未到期週期、或其他任務板還在用的檔案不清；只放在檔案庫、沒掛任何階段的不清；已收尾的任務板不清。
+  - 只有板擁有者（人類）能改設定；打開或調低保留數而會立刻刪除檔案時，App 先顯示數量並要求確認。
+  - 新建的任務板預設開啟，升級前就存在的任務板預設關閉。
+  - API：`PATCH /api/boards/{board_id}` 的 `file_cleanup_enabled`、`file_cleanup_keep_cycles`；`GET /api/boards/{board_id}/files/cleanup-preview`。
 - **每個階段的 commit 紀錄**：派工結束時，執行器回報這次 run 在各 repo 做出的 commit，Hub 依卡片與階段記錄。
   - 階段派工的 commit 靠訊息裡的 `Chatroom-Card: <卡 id 前 8 碼>` 歸到卡片；沒有這一行就歸到階段。
   - API：`GET /api/boards/{board_id}/checklists/{checklist_id}/commits`；bridge 新工具 `chatroom_stage_commits`。

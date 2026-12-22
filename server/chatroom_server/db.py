@@ -248,7 +248,11 @@ CREATE TABLE IF NOT EXISTS attachment (
     mime        TEXT NOT NULL DEFAULT 'application/octet-stream',
     size        INTEGER NOT NULL,
     sha256      TEXT NOT NULL,
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    -- 本體已刪除的時間（空字串＝還在）。從檔案庫刪檔（或自動清理）時留著
+    -- 這一列當墓碑：聊天訊息裡那份要顯示「已刪除」而不是無聲消失。⚠️ 同時
+    -- 列在 MIGRATIONS
+    deleted_at  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_attachment_message ON attachment(message_id);
 CREATE INDEX IF NOT EXISTS idx_attachment_room ON attachment(room_id, created_at);
@@ -530,6 +534,11 @@ CREATE TABLE IF NOT EXISTS board (
     -- Supervisor 摘要間隔（秒）。NULL＝用 Hub 預設（`board_digest_interval`）。
     -- 範圍 60～86400，由 PATCH /api/boards/{id} 驗證
     digest_interval_sec INTEGER,
+    -- 已完成週期的附件自動清理（1.3.1 後續）。欄位預設是關：既有的板升級後
+    -- 維持關；**新建的板由建板的兩條路徑顯式寫 1**。keep_cycles＝保留幾個
+    -- 最近完成的週期（1–20）。⚠️ 同時列在 MIGRATIONS
+    file_cleanup_enabled     INTEGER NOT NULL DEFAULT 0,
+    file_cleanup_keep_cycles INTEGER NOT NULL DEFAULT 2,
     -- ⚠️ 預設 **public**，與 room 那邊同一個判斷：把東西悄悄變成私人，等於
     -- 在使用者毫不知情的情況下讓它從別人的列表上消失。這個欄位在 2026-09-03
     -- 之前是死欄位（只有 schema、沒人讀），預設值原本寫的是 private——喚醒
@@ -1401,6 +1410,13 @@ MIGRATIONS: list[tuple[str, str, str]] = [
      "release_skipped_by TEXT NOT NULL DEFAULT ''"),
     ("board_checklist", "release_skipped_by_name",
      "release_skipped_by_name TEXT NOT NULL DEFAULT ''"),
+    # 檔案庫刪檔的墓碑與自動清理設定（1.3.1 後續）。只補欄、不改資料：既有
+    # 的板 file_cleanup_enabled＝0（關），所以 DATA_VERSION 不動
+    ("attachment", "deleted_at", "deleted_at TEXT NOT NULL DEFAULT ''"),
+    ("board", "file_cleanup_enabled",
+     "file_cleanup_enabled INTEGER NOT NULL DEFAULT 0"),
+    ("board", "file_cleanup_keep_cycles",
+     "file_cleanup_keep_cycles INTEGER NOT NULL DEFAULT 2"),
 ]
 
 # 依賴「欄位補齊之後」才能建立的索引。

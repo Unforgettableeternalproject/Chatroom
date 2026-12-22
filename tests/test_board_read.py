@@ -201,6 +201,8 @@ async def test_response_shape_is_pinned(tmp_path):
             "directives", "directives_has_more",
             # 板的摘要間隔（null＝用 Hub 預設）與 Hub 預設值
             "digest_interval_sec", "digest_interval_default",
+            # 已完成週期的附件自動清理設定（1.3.1 後續）
+            "file_cleanup_enabled", "file_cleanup_keep_cycles",
         }
         assert set(body["objectives"][0]) == {
             "id", "room_id", "title", "description", "status", "order_index",

@@ -88,6 +88,7 @@ class BoardFileRow extends ConsumerWidget {
     this.onEdit,
     this.onToggleHidden,
     this.onAttach,
+    this.onDelete,
   });
 
   final BoardFile file;
@@ -98,6 +99,7 @@ class BoardFileRow extends ConsumerWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onToggleHidden;
   final VoidCallback? onAttach;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -106,7 +108,10 @@ class BoardFileRow extends ConsumerWidget {
     final config = ref.watch(appConfigProvider);
     final dim = file.hidden;
     final hasActions =
-        onEdit != null || onToggleHidden != null || onAttach != null;
+        onEdit != null ||
+        onToggleHidden != null ||
+        onAttach != null ||
+        onDelete != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -217,6 +222,15 @@ class BoardFileRow extends ConsumerWidget {
                               size: 16,
                               color: s.inkMute),
                         ),
+                      if (onDelete != null)
+                        IconButton(
+                          key: const ValueKey('board-file-delete'),
+                          tooltip: l10n.boardFilesDelete,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onDelete,
+                          icon: Icon(Icons.delete_outline,
+                              size: 16, color: s.inkMute),
+                        ),
                     ],
                   ),
                 ),
@@ -226,6 +240,65 @@ class BoardFileRow extends ConsumerWidget {
       ],
     );
   }
+}
+
+// ---------- 刪檔 ----------
+
+/// 從檔案庫刪檔的確認視窗。回 true＝確認刪除。
+///
+/// 三件事各一句：從幾個階段移除（有才講）、聊天訊息裡的也刪且無法復原、
+/// 其他幾塊板的檔案庫也一起移除（有才講）。主要鈕是破壞性樣式。
+Future<bool> confirmDeleteBoardFile(BuildContext context, BoardFile file) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) {
+      final s = ctx.uep;
+      final l10n = AppLocalizations.of(ctx);
+      final body = UepText.serif(size: 14, color: s.inkSoft, height: 1.6);
+      return AlertDialog(
+        backgroundColor: s.bgCard,
+        title: Text(l10n.boardFilesDeleteTitle,
+            style: UepText.sectionTitle(color: s.inkTitle)),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(file.label,
+                    style: UepText.sans(
+                        size: 13.5, weight: FontWeight.w600, color: s.ink)),
+                const SizedBox(height: 8),
+                if (file.stageLinkCount > 0)
+                  Text(l10n.boardFilesDeleteLinks(file.stageLinkCount),
+                      style: body),
+                Text(l10n.boardFilesDeleteMessages, style: body),
+                if (file.alsoUsedByBoards > 0)
+                  Text(l10n.boardFilesDeleteOtherBoards(file.alsoUsedByBoards),
+                      style: body),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          UepButton(
+            label: l10n.commonCancel,
+            variant: UepButtonVariant.outline,
+            small: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          UepButton(
+            label: l10n.commonDelete,
+            variant: UepButtonVariant.danger,
+            small: true,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      );
+    },
+  );
+  return ok == true;
 }
 
 // ---------- 上傳進庫（不掛階段）----------

@@ -43,7 +43,9 @@ String _formatMessage(Message m) {
 
   final body = StringBuffer(head.toString())..write(m.content);
   for (final a in m.attachments) {
-    body.write('\n    📎 ${a.filename}（${a.readableSize}）');
+    body.write(a.deleted
+        ? '\n    📎 ${a.filename}（${L10n.current.msgAttachDeleted}）'
+        : '\n    📎 ${a.filename}（${a.readableSize}）');
   }
   return body.toString();
 }

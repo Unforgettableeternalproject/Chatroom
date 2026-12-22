@@ -159,7 +159,11 @@ class AttachmentView extends StatelessWidget {
           for (final a in attachments)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
+              // 本體已刪：只畫灰掉的一列。不載縮圖、不給預覽／存檔／加到階段，
+              // 任何一條都會換來 410
+              child: a.deleted
+                  ? _DeletedAttachment(attachment: a)
+                  : Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -361,6 +365,44 @@ class _ImagePlaceholder extends StatelessWidget {
   }
 }
 
+
+/// 本體已刪的附件：檔名保留、整列灰掉、標「已刪除」，不可點。
+class _DeletedAttachment extends StatelessWidget {
+  const _DeletedAttachment({required this.attachment});
+
+  final Attachment attachment;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.uep;
+    return Container(
+      key: ValueKey('attachment-deleted-${attachment.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: s.bgSunken,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: s.line),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.attach_file, size: 15, color: s.inkMute),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            attachment.filename,
+            style: UepText.sans(size: 13.5, color: s.inkMute).copyWith(
+                decoration: TextDecoration.lineThrough),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          AppLocalizations.of(context).msgAttachDeleted,
+          style: UepText.mono(size: 10.5, color: s.inkMute, letterSpacing: 1.1),
+        ),
+      ]),
+    );
+  }
+}
 
 class _FileAttachment extends StatelessWidget {
   const _FileAttachment({required this.attachment, this.note});

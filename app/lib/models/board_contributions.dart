@@ -17,6 +17,8 @@ class BoardContributions {
     this.ownerName = '',
     this.digestIntervalSec,
     this.digestIntervalDefault = 900,
+    this.fileCleanupEnabled = false,
+    this.fileCleanupKeepCycles = 2,
     this.entries = const [],
     this.total = 0,
     this.hasMore = false,
@@ -42,6 +44,10 @@ class BoardContributions {
   /// Hub 預設的摘要間隔（秒），舊 Hub 沒說時當 900。
   final int digestIntervalDefault;
 
+  /// 已完成週期的附件自動清理。缺鍵（舊 Hub）視為關、保留 2 個週期。
+  final bool fileCleanupEnabled;
+  final int fileCleanupKeepCycles;
+
   /// 這一頁的紀錄，新的在前。
   final List<ContributionEntry> entries;
 
@@ -66,6 +72,8 @@ class BoardContributions {
     ownerName: next.ownerName,
     digestIntervalSec: next.digestIntervalSec,
     digestIntervalDefault: next.digestIntervalDefault,
+    fileCleanupEnabled: next.fileCleanupEnabled,
+    fileCleanupKeepCycles: next.fileCleanupKeepCycles,
     entries: [...entries, ...next.entries],
     total: next.total,
     hasMore: next.hasMore,
@@ -84,6 +92,9 @@ class BoardContributions {
       ownerName: (board['owner_name'] as String?) ?? '',
       digestIntervalSec: board['digest_interval_sec'] as int?,
       digestIntervalDefault: (board['digest_interval_default'] as int?) ?? 900,
+      fileCleanupEnabled: board['file_cleanup_enabled'] == true,
+      fileCleanupKeepCycles:
+          (board['file_cleanup_keep_cycles'] as num?)?.toInt() ?? 2,
       entries: [
         for (final e in (json['entries'] as List?) ?? const [])
           ContributionEntry.fromJson(e as Map<String, dynamic>),
@@ -96,6 +107,25 @@ class BoardContributions {
       ],
     );
   }
+}
+
+/// `GET /api/boards/{id}/files/cleanup-preview` 的回應：現在開啟或改成這個
+/// 保留數，會立刻清掉幾個附件。只讀。
+@immutable
+class FileCleanupPreview {
+  const FileCleanupPreview(
+      {this.count = 0, this.keepCycles = 2, this.enabled = false});
+
+  final int count;
+  final int keepCycles;
+  final bool enabled;
+
+  factory FileCleanupPreview.fromJson(Map<String, dynamic> json) =>
+      FileCleanupPreview(
+        count: (json['count'] as num?)?.toInt() ?? 0,
+        keepCycles: (json['keep_cycles'] as num?)?.toInt() ?? 2,
+        enabled: json['enabled'] == true,
+      );
 }
 
 /// 一筆「誰做了什麼」。

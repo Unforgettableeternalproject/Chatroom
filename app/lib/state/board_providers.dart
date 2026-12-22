@@ -710,6 +710,28 @@ class BoardActions {
     return r;
   }
 
+  /// 從檔案庫刪檔（本體一併刪除）。成功與 404（已不在庫裡）都重抓清單。
+  Future<BoardFileDeleted?> deleteBoardFile(
+    String boardId,
+    String attachmentId,
+  ) async {
+    final pid = await _pid();
+    if (pid == null && _sk == null) return null;
+    try {
+      final r = await _ref.read(boardsApiProvider).deleteBoardFile(
+            boardId,
+            attachmentId,
+            participantId: pid,
+            sessionKey: _sk,
+          );
+      _reloadFiles(boardId);
+      return r;
+    } on ApiException catch (e) {
+      if (e.code == 'board_file_not_found') _reloadFiles(boardId);
+      rethrow;
+    }
+  }
+
   /// 改檔案庫裡一份檔的顯示名／備註／隱藏。只送有給的欄位。
   Future<BoardFileUpdated?> updateBoardFile(
     String boardId,
