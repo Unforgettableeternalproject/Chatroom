@@ -111,6 +111,8 @@ String boardActionMessage(BuildContext context, ApiException e) =>
       // 挑選上板的出口、鎖定、完成閘
       'objective_release_locked' ||
       'release_stages_pending' ||
+      'release_tag_exists' ||
+      'release_runner_unsupported' ||
       'release_not_locked' ||
       'release_not_pick_mode' ||
       'release_stage_not_pending' ||
@@ -148,6 +150,7 @@ String? releaseCodeMessage(AppLocalizations l10n, ApiException e) =>
       'release_stage_not_selectable' =>
         l10n.boardErrorReleaseStageNotSelectable,
       'release_repo_missing' => l10n.boardErrorReleaseRepoMissing,
+      'release_tag_exists' => l10n.boardReleaseTagTaken,
       'release_runner_unsupported' => l10n.boardReleaseRunnerUnsupported,
       'release_nothing_to_pick' => l10n.boardErrorReleaseNothingToPick,
       'release_stages_required' => l10n.boardReleaseNoStage,

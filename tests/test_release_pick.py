@@ -240,7 +240,10 @@ async def test_mixed_cycle_is_pick_mode_and_reports_untracked_runs(tmp_path):
                 "stages": [{"checklist_id": w["cids"][0], "title": "Hub 端",
                             "count": 1}]}
             by = {s["checklist_id"]: s for s in body["stages"]}
-            assert by[w["cids"][0]]["state"] == "none"
+            # 沒有 commit 紀錄的階段也是 pending（必要集合為 0，不可勾選）
+            assert by[w["cids"][0]]["state"] == "pending"
+            assert by[w["cids"][0]]["required_count"] == 0
+            assert by[w["cids"][0]]["selectable"] is False
             assert by[w["cids"][1]]["state"] == "pending"
 
 
@@ -249,7 +252,8 @@ async def test_mixed_cycle_is_pick_mode_and_reports_untracked_runs(tmp_path):
 async def test_candidate_stages_required_set_merge_and_nonparticipating(
         tmp_path):
     """必要集合＝參與上版的 repo 裡的非 merge commit。merge 照列但不計入、
-    另列警示；沒有穩定分支的 repo 不列也不計；只有 merge 的階段是 none。"""
+    另列警示；沒有穩定分支的 repo 不列也不計；只有 merge 或沒有 commit 的
+    階段是 pending（必要集合為 0），但不可勾選。"""
     app, human, agent = await _world(tmp_path, "cand")
     async with human, agent:
         async with app.router.lifespan_context(app):
@@ -276,7 +280,8 @@ async def test_candidate_stages_required_set_merge_and_nonparticipating(
             assert body["mode"] == "pick"
             s1, s2, s3 = body["stages"]
             assert (s1["state"], s2["state"], s3["state"]) == (
-                "pending", "none", "none")
+                "pending", "pending", "pending")
+            assert (s2["required_count"], s3["required_count"]) == (0, 0)
             assert s1["selectable"] is True and s2["selectable"] is False
             assert [r["name"] for r in s1["repos"]] == ["docs", "hub"]
             hub = next(r for r in s1["repos"] if r["name"] == "hub")
@@ -291,7 +296,7 @@ async def test_candidate_stages_required_set_merge_and_nonparticipating(
                  "sha": _sha(2), "subject": "merge it"},
                 {"checklist_id": w["cids"][1], "repo": "hub",
                  "sha": _sha(5), "subject": "only merge"}]
-            assert body["remaining"] == 1
+            assert body["remaining"] == 3
             assert body["untracked_runs"] == {"count": 0, "stages": []}
 
 
@@ -381,7 +386,7 @@ async def test_release_spec_shape_matches_the_contract(tmp_path):
             assert spec.pop("room_id") == w["rid"]
             assert spec == {
                 "objective_id": w["oid"], "objective_title": "週期一",
-                "tag": "v1", "mode": "pick",
+                "tag": "v1", "mode": "pick", "move_tag": False,
                 "stages": [{"checklist_id": w["cids"][0], "title": "Hub 端"},
                            {"checklist_id": w["cids"][1], "title": "階段2"}]}
             assert repos["hub"] == {
@@ -417,7 +422,7 @@ async def test_repo_without_picks_is_left_out_of_the_spec(tmp_path):
             assert _code(r) == "release_repo_missing"
 
 
-async def test_released_skipped_and_none_stages_are_not_selectable(tmp_path):
+async def test_released_skipped_and_empty_stages_are_not_selectable(tmp_path):
     app, human, agent = await _world(tmp_path, "notsel")
     async with human, agent:
         async with app.router.lifespan_context(app):
@@ -436,7 +441,7 @@ async def test_released_skipped_and_none_stages_are_not_selectable(tmp_path):
                 "UPDATE board_checklist SET release_skip_reason='不要'"
                 " WHERE id=?", (w["cids"][1],))
             await db.commit()
-            for i, state in ((0, "released"), (1, "skipped"), (2, "none")):
+            for i, state in ((0, "released"), (1, "skipped"), (2, "pending")):
                 r = await _post_release(human, w, _rel(w, [i]))
                 assert r.status_code == 409, r.text
                 d = r.json()["detail"]
@@ -1258,3 +1263,201 @@ async def test_merge_mode_released_objective_is_not_locked(tmp_path):
             r = await human.post(
                 f"/api/board/objectives/{w['oid']}/reopen", headers=w["hdr"])
             assert r.status_code == 200, r.text
+
+
+# ── 完成條件：週期內現存的每個階段 ───────────────────────────────────
+
+async def _lock_with_empty_stage(human, agent, app):
+    """標準場景＋第三個沒有任何 commit 的階段；階段2（h3）上版成功 ⇒ 鎖定。"""
+    w = await _std(human, agent)
+    c = (await human.post(f"/api/board/objectives/{w['oid']}/checklists",
+                          json={"title": "空階段"},
+                          headers=w["hdr"])).json()["id"]
+    t = (await human.post(f"/api/board/checklists/{c}/tasks",
+                          json={"title": "卡3"}, headers=w["hdr"])).json()["id"]
+    w["cids"].append(c)
+    w["tids"].append(t)
+    await _verify(human, agent, w)
+    r = await _post_release(human, w, _rel(w, [1], repos=("hub",)))
+    assert r.status_code == 200, r.text
+    await _run_release(agent, w, r.json()["run"]["id"], "done",
+                       picked={"hub": [_sha(4)]})
+    await _set_run(app, r.json()["fix_run"]["id"], "done")
+    return w
+
+
+async def test_a_stage_without_commits_blocks_completion_until_handled(
+        tmp_path):
+    app, human, agent = await _world(tmp_path, "emptystage")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            w = await _lock_with_empty_stage(human, agent, app)
+            hdr, empty = w["hdr"], w["cids"][2]
+            body = await _cands(human, w)
+            st = body["stages"][2]
+            assert (st["state"], st["required_count"], st["released_count"],
+                    st["selectable"], st["repos"]) == (
+                "pending", 0, 0, False, [])
+            assert body["remaining"] == 2
+            # 勾選它：維持既有的拒絕（release_stage_not_selectable）
+            r = await _post_release(human, w, _rel(w, [2]))
+            assert r.status_code == 409
+            assert _code(r) == "release_stage_not_selectable"
+            snap = (await human.get(f"/api/rooms/{w['rid']}/board",
+                                    headers=hdr)).json()
+            o = next(x for x in snap["objectives"] if x["id"] == w["oid"])
+            assert o["release_remaining"] == 2
+            ch = next(c for c in snap["checklists"] if c["id"] == empty)
+            assert (ch["release_state"], ch["release_required_count"]) == (
+                "pending", 0)
+            # 階段1 處理掉還不夠：空階段也得處理
+            await human.post(
+                f"/api/board/checklists/{w['cids'][0]}/release-skip",
+                json={"reason": "不上"}, headers=hdr)
+            r = await human.post(f"/api/board/objectives/{w['oid']}/complete",
+                                 headers=hdr)
+            assert r.status_code == 409
+            d = r.json()["detail"]
+            assert (d["code"], d["remaining"], d["pending"]) == (
+                "release_stages_pending", 1, 1)
+            # 鎖定後 skip 空階段可用
+            r = await human.post(
+                f"/api/board/checklists/{empty}/release-skip",
+                json={"reason": "沒東西"}, headers=hdr)
+            assert r.status_code == 200, r.text
+            r = await human.post(f"/api/board/objectives/{w['oid']}/complete",
+                                 headers=hdr)
+            assert r.status_code == 200, r.text
+
+
+async def test_an_empty_stage_can_be_deferred_while_locked(tmp_path):
+    app, human, agent = await _world(tmp_path, "emptydefer")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            w = await _lock_with_empty_stage(human, agent, app)
+            hdr = w["hdr"]
+            target = (await human.post(
+                f"/api/rooms/{w['rid']}/board/objectives",
+                json={"title": "下一輪"}, headers=hdr)).json()["id"]
+            r = await human.post(
+                f"/api/board/checklists/{w['cids'][2]}/release-defer",
+                json={"objective_id": target}, headers=hdr)
+            assert r.status_code == 200, r.text
+            assert r.json()["objective_id"] == target
+            snap = (await human.get(f"/api/rooms/{w['rid']}/board",
+                                    headers=hdr)).json()
+            o = next(x for x in snap["objectives"] if x["id"] == w["oid"])
+            assert o["release_remaining"] == 1  # 只剩階段1
+            # 被移走的不算：階段1 也處理掉就能完成
+            await human.post(
+                f"/api/board/checklists/{w['cids'][0]}/release-skip",
+                json={"reason": "不上"}, headers=hdr)
+            r = await human.post(f"/api/board/objectives/{w['oid']}/complete",
+                                 headers=hdr)
+            assert r.status_code == 200, r.text
+
+
+# ── 同名 tag ─────────────────────────────────────────────────────────
+
+async def test_reusing_a_tag_needs_move_tag(tmp_path):
+    app, human, agent = await _world(tmp_path, "tagreuse")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            w = await _std(human, agent)
+            await _verify(human, agent, w)
+            r1 = await _post_release(human, w, _rel(
+                w, [1], repos=("hub",), tag="v1.0"))
+            assert r1.status_code == 200, r1.text
+            assert (await _spec(app, r1.json()["run"]["id"]))[
+                "move_tag"] is False
+            await _run_release(agent, w, r1.json()["run"]["id"], "failed",
+                               reason="release_tag_exists", repos=[])
+            await _set_run(app, r1.json()["fix_run"]["id"], "failed")
+
+            def n_runs():
+                return app.state.db.execute(
+                    "SELECT COUNT(*) AS n FROM agent_run WHERE kind='release'")
+            before = (await (await n_runs()).fetchone())["n"]
+            r = await _post_release(human, w, _rel(
+                w, [0], repos=("hub", "docs"), tag="v1.0"))
+            assert r.status_code == 409, r.text
+            d = r.json()["detail"]
+            assert d["code"] == "release_tag_exists"
+            assert d["tag"] == "v1.0" and d["repos"] == ["hub"]
+            assert (await (await n_runs()).fetchone())["n"] == before
+            # 別的 tag、或沒有 tag：不擋
+            r = await _post_release(human, w, _rel(
+                w, [1], repos=("hub",), tag="v1.1"))
+            assert r.status_code == 200, r.text
+            await _run_release(agent, w, r.json()["run"]["id"], "failed",
+                               reason="release_partial", repos=[])
+            await _set_run(app, r.json()["fix_run"]["id"], "failed")
+            # 確認過要移動：放行，spec 帶 move_tag
+            r = await _post_release(human, w, _rel(
+                w, [0], repos=("hub", "docs"), tag="v1.0", move_tag=True))
+            assert r.status_code == 200, r.text
+            spec = await _spec(app, r.json()["run"]["id"])
+            assert spec["move_tag"] is True and spec["tag"] == "v1.0"
+            fix = await _spec(app, r.json()["fix_run"]["id"])
+            assert fix["move_tag"] is True
+
+
+async def test_tag_check_covers_verify_and_leaves_no_half_state(tmp_path):
+    app, human, agent = await _world(tmp_path, "tagverify")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            w = await _std(human, agent)
+            await _verify(human, agent, w)
+            r1 = await _post_release(human, w, _rel(
+                w, [1], repos=("hub",), tag="v2.0"))
+            await _run_release(agent, w, r1.json()["run"]["id"], "done",
+                               picked={"hub": [_sha(4)]})
+            await _set_run(app, r1.json()["fix_run"]["id"], "done")
+            # 同一塊板的第二個週期，確認並上板時撞到同名 tag
+            oid2, cid2, tids2 = await _tree(human, w["rid"], w["hdr"],
+                                            title="週期二", tasks=1)
+            w2 = dict(w, oid=oid2, cids=[cid2], tids=[tids2[0]])
+            await _commit_run(human, agent, w2, 0, [
+                _repo("hub", commits=[_c(_sha(50), "n1")], before="s2",
+                      after="s3")])
+            for tid in w2["tids"]:
+                for st in ("in_progress", "done"):
+                    await human.post(f"/api/board/tasks/{tid}/status",
+                                     json={"status": st}, headers=w["hdr"])
+            await human.post(f"/api/board/checklists/{cid2}/status",
+                             json={"status": "done"}, headers=w["hdr"])
+            sender = await _join_agent(agent, w["rid"], "claude-w9", "工九")
+            await agent.post(f"/api/board/objectives/{oid2}/review",
+                             headers=sender)
+            r = await human.post(
+                f"/api/board/objectives/{oid2}/verify",
+                json={"release": _rel(w2, [0], repos=("hub",),
+                                      tag="v2.0")}, headers=w["hdr"])
+            assert r.status_code == 409, r.text
+            assert _code(r) == "release_tag_exists"
+            row = await (await app.state.db.execute(
+                "SELECT status FROM board_objective WHERE id=?",
+                (oid2,))).fetchone()
+            assert row["status"] == "review"
+            assert (await (await app.state.db.execute(
+                "SELECT COUNT(*) AS n FROM agent_run WHERE kind='release'"
+                " AND ref=?", (oid2,))).fetchone())["n"] == 0
+
+
+async def test_merge_mode_ignores_tag_reuse_and_move_tag(tmp_path):
+    app, human, agent = await _world(tmp_path, "mergetag")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            w = await _setup(human, agent, stages=1)
+            await _run_with(human, agent, w["rid"], w["hdr"], w["runner"],
+                            ref=w["tids"][0], board_id=w["bid"],
+                            repos=[_repo("hub", before="s0", after="s1")])
+            await _verify(human, agent, w)
+            r1 = await _post_release(human, w, _rel(w, None, tag="v9"))
+            assert r1.status_code == 200, r1.text
+            await _run_release(agent, w, r1.json()["run"]["id"], "failed",
+                               reason="release_partial", repos=[])
+            await _set_run(app, r1.json()["fix_run"]["id"], "failed")
+            r2 = await _post_release(human, w, _rel(w, None, tag="v9"))
+            assert r2.status_code == 200, r2.text
+            assert "move_tag" not in await _spec(app, r2.json()["run"]["id"])

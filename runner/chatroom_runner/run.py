@@ -812,9 +812,11 @@ class RepoReleaseResult:
     # 內容已存在而略過的）。只在「已成功推上穩定分支」時才有值；舊模式恆空
     picked: list[str] = field(default_factory=list)
     # 內部旗標，不進 to_dict：挑選模式（收尾對齊本機穩定分支要更保守）、
-    # 以及 tag 是沿用較早的既有 tag 而不是這次打的
+    # 以及使用者是否確認過「origin 上同名 tag 可以移動」（spec 的 move_tag）
     pick_mode: bool = False
-    tag_reused: bool = False
+    move_tag: bool = False
+    tag_moved: bool = False
+    tag_at_result: bool = False
 
     def to_dict(self) -> dict:
         data = {"name": self.name, "stable": self.stable,
@@ -1437,10 +1439,14 @@ class RunExecutor:
                     detail=f"{name} 不在工作區 {project.key} 的專案清單裡。"))
                 continue
             commits = entry.get("commits")
+            # move_tag：repo 項目內與 spec 頂層任一為 true 即算（缺鍵＝false）
+            move_tag = (spec.get("move_tag") is True
+                        or entry.get("move_tag") is True)
             results.append(await self._release_repo(
                 repo, entry, project, tag, objective, run, cancel,
                 pick=((list(commits) if isinstance(commits, list) else [])
-                      if pick_mode else None)))
+                      if pick_mode else None),
+                move_tag=move_tag))
 
         failed = [r for r in results if r.status == "failed"]
         lines = [self._release_line(r) for r in results]
@@ -1826,7 +1832,8 @@ class RunExecutor:
                             project: WorkspaceConfig, tag: str,
                             objective: str, run: dict | None = None,
                             cancel: asyncio.Event | None = None,
-                            pick: list | None = None
+                            pick: list | None = None,
+                            move_tag: bool = False
                             ) -> RepoReleaseResult:
         """一個 repo 的上板。``pick`` 不是 None ＝ 挑選模式（要撿的完整 sha
         清單，順序不具意義）。**切回原分支放在 finally**：中途失敗時工作樹
@@ -1882,6 +1889,7 @@ class RunExecutor:
             # 去），也不採用本機穩定分支（可能領先使用者沒推的 commit）。
             # 重按的冪等靠「已在起點」的判斷，不靠 resume
             res.pick_mode = True
+            res.move_tag = move_tag
             resume_head = ""
             base = await gitops.rev_parse(repo.path, f"origin/{stable}")
         else:
@@ -2411,6 +2419,25 @@ class RunExecutor:
                 return
             (present if state else todo).append(sha)
 
+        # 🚨 同名 tag：在撿任何 commit、推任何東西之前先查 origin。已存在而
+        # 使用者沒有確認過移動（move_tag）就整個 repo 失敗、origin 完全不動
+        remote_tag = ""  # origin 上這個 tag 目前指到的 commit（空＝不存在）
+        if tag:
+            exists = await gitops.remote_tag_exists(path, tag, cred)
+            if exists is None:
+                return await fail("release_tag_check_failed",
+                                  f"查不到 origin 的 tag {tag}（網路？）")
+            if exists:
+                remote_tag = await gitops.remote_tag_target(
+                    path, tag, cred) or ""
+                at_result = bool(remote_tag) and not todo and remote_tag == head0
+                if not at_result and not res.move_tag:
+                    return await fail(
+                        "release_tag_exists",
+                        f"tag {tag} 已經在 origin 上（指在 "
+                        f"{(remote_tag or '?')[:8]}），沒有上板。重新上板時"
+                        "選擇移動 tag 或換一個名稱")
+
         emptied: list[str] = []
         for sha in todo:
             pre = await gitops.head_sha(path)
@@ -2518,9 +2545,8 @@ class RunExecutor:
             res.detail = landed + "。"
             if not tag:
                 return
-            if await self._release_tag(repo, project, res, tag, values,
-                                       objective, cred, landed,
-                                       allow_older=True):
+            if await self._pick_tag(repo, project, res, tag, values, objective,
+                                    cred, landed, remote_tag):
                 res.detail = f"{landed}，{self._pick_tag_text(res, tag)}。"
             else:
                 res.status = "failed"
@@ -2542,15 +2568,64 @@ class RunExecutor:
         if not tag:
             res.status = "ok"
             return
-        if await self._release_tag(repo, project, res, tag, values, objective,
-                                   cred, landed, allow_older=True):
+        if await self._pick_tag(repo, project, res, tag, values, objective,
+                                cred, landed, remote_tag):
             res.status = "ok"
             res.detail = f"{landed}，{self._pick_tag_text(res, tag)}。"
 
     @staticmethod
     def _pick_tag_text(res: RepoReleaseResult, tag: str) -> str:
-        return (f"沿用既有 tag {tag}，未指向本次結果" if res.tag_reused
+        return (f"tag {tag} 已指在本次結果" if res.tag_at_result
+                else f"已移動 tag {tag}" if res.tag_moved
                 else f"已打 tag {tag}")
+
+    async def _pick_tag(self, repo: ProjectConfig, project: WorkspaceConfig,
+                        res: RepoReleaseResult, tag: str, values: dict,
+                        objective: str, cred: list[str], landed: str,
+                        remote_tag: str) -> bool:
+        """挑選模式的 tag。``remote_tag`` 是事前查到、origin 上這個 tag 指到
+        的 commit（空＝origin 沒有）。
+
+        - origin 沒有：與整支合併相同（`_release_tag`）。
+        - origin 有、而且已經指在這次結果：什麼都不做。
+        - origin 有、指在別處：只有 ``move_tag`` 確認過才會走到這裡（事前
+          檢查已擋掉其餘）；本機 ``tag -f``、只強推這一個 ``refs/tags/<tag>``。
+        """
+        if not remote_tag:
+            return await self._release_tag(repo, project, res, tag, values,
+                                           objective, cred, landed)
+        head = await gitops.rev_parse(repo.path, "HEAD")
+        if remote_tag == head:
+            res.tag = tag
+            res.tag_at_result = True
+            return True
+        if not res.move_tag:
+            # 事前檢查已擋過；這裡是第二道，絕不在沒確認時強推
+            res.reason = "release_tag_exists"
+            res.detail = f"{landed}，但 tag {tag} 已存在，沒有移動。"
+            return False
+        message = render_template(project.release.tag_message,
+                                  values) or objective
+        tagged = await gitops.tag_annotated(
+            repo.path, tag, message, self._signing_args(), force=True)
+        if not tagged.ok:
+            res.reason = "release_tag_failed"
+            res.detail = (f"{landed}，但移動 tag 失敗："
+                          f"{tagged.err or tagged.out}")
+            return False
+        pushed = await gitops.push_tag_force(repo.path, tag, cred)
+        if not pushed.ok:
+            res.tag = tag
+            res.reason = "release_tag_push_failed"
+            res.detail = (f"{landed}，tag {tag} 在本機移動了，但強推 tag 失敗："
+                          f"{pushed.err or pushed.out}")
+            return False
+        res.tag = tag
+        res.tag_moved = True
+        res.actions.append(
+            f"已把 tag {tag} 從 {remote_tag[:8]} 移到 {head[:8]}"
+            "（使用者確認過移動 tag，只強推這一個 tag）")
+        return True
 
     async def _already_picked(self, path, target: str,
                               sha: str) -> bool | None:
@@ -3059,14 +3134,8 @@ class RunExecutor:
     async def _release_tag(self, repo: ProjectConfig,
                            project: WorkspaceConfig, res: RepoReleaseResult,
                            tag: str, values: dict, objective: str,
-                           cred: list[str], landed: str,
-                           allow_older: bool = False) -> bool:
+                           cred: list[str], landed: str) -> bool:
         """打 tag 並推 tag。成功回 ``True``，失敗把原因寫進 ``res`` 回 False。
-
-        ``allow_older``（只有挑選模式給）：同一個週期會上版好幾次、tag 名不變，
-        第二次起 tag 已經存在而且指在**較早**的一顆（HEAD 的祖先）——這是正常
-        的，不重打、不移動（那會變成改寫 tag），只補推既有的那個並在 actions
-        註明。指到的不是 HEAD 的祖先（來歷不明）照舊算撞名。
 
         ``landed`` 是「git 這邊已經做完什麼」的一句話：tag 的失敗要**如實**
         寫出穩定分支被動過了沒，只報「失敗」的話，看報告的人會以為什麼都
@@ -3077,17 +3146,10 @@ class RunExecutor:
             # 不重打、只補推（對 origin 已有的同一顆是 no-op）。指到別處才
             # 是真的撞名
             head = await gitops.rev_parse(repo.path, "HEAD")
-            at = await gitops.rev_parse(repo.path, tag)
-            if not head or at != head:
-                if not (allow_older and head and at
-                        and await gitops.is_ancestor(repo.path, at, head)):
-                    res.reason = "release_tag_exists"
-                    res.detail = f"{landed}，但 tag {tag} 早就存在，沒有重打。"
-                    return False
-                res.tag_reused = True
-                res.actions.append(
-                    f"沿用既有 tag {tag}，未指向本次結果（它指在較早的 "
-                    f"{at[:8]}，是本次結果的祖先；挑選模式不移動也不重打）")
+            if not head or await gitops.rev_parse(repo.path, tag) != head:
+                res.reason = "release_tag_exists"
+                res.detail = f"{landed}，但 tag {tag} 早就存在，沒有重打。"
+                return False
         else:
             tag_message = render_template(
                 project.release.tag_message, values) or objective

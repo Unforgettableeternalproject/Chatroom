@@ -133,6 +133,17 @@ void main() {
       expect(j['tag'], 'v1');
     });
 
+    test('move_tag 只在確認強推時才送', () {
+      expect(const ReleaseRequest(repos: repos).toJson().containsKey('move_tag'),
+          isFalse);
+      final j = const ReleaseRequest(repos: repos, stages: ['s1'], tag: 'v1')
+          .withMoveTag()
+          .toJson();
+      expect(j['move_tag'], isTrue);
+      expect(j['stages'], ['s1']);
+      expect(j['tag'], 'v1');
+    });
+
     test('🔴 舊模式不送 stages 這個鍵', () {
       final j = const ReleaseRequest(repos: repos).toJson();
       expect(j.containsKey('stages'), isFalse);
@@ -324,6 +335,8 @@ void main() {
       const cases = {
         'objective_release_locked': '週期已上板，不能再改動',
         'release_not_locked': '週期還沒上過板',
+        'release_tag_exists': '這個 tag 已用過，請換一個名稱',
+        'release_runner_unsupported': '執行器需要更新才能上板',
         'release_not_pick_mode': '這個階段沒有 commit 紀錄',
         'release_stage_not_pending': '階段已經不是待上板',
         'release_stage_not_skipped': '階段沒有不上板的標記',
@@ -342,7 +355,7 @@ void main() {
     testWidgets('release_stages_pending：帶 remaining 說還有幾個', (tester) async {
       const e = ConflictException('release_stages_pending', 'HUB 原話',
           detail: {'remaining': 3});
-      expect(await say(tester, e), '還有 3 個階段待上板');
+      expect(await say(tester, e), '還有 3 個階段待處理');
     });
 
     testWidgets('release_stages_pending 沒帶 remaining：退回 Hub 原話', (tester) async {

@@ -2166,6 +2166,8 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
       'partial' => l10n.boardReleaseStatePartial,
       'skipped' when done > 0 => l10n.boardReleaseStateSkippedReleased(done),
       'skipped' => l10n.boardReleaseStateSkipped,
+      // 沒有 commit 的階段：不是「待上板」，沒東西可上，只能不上板或移走
+      _ when c.releaseRequiredCount == 0 => l10n.boardReleaseStateNoCommit,
       _ => l10n.boardReleaseStatePending,
     };
     final tone = switch (state) {

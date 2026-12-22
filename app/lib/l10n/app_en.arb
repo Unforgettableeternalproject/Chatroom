@@ -2083,7 +2083,7 @@
   "boardReleaseStageUnskip": "Undo skip",
   "boardReleaseNoDeferTarget": "No other active objective",
   "boardReleaseSkipReasonLabel": "Reason (required)",
-  "boardCompleteStagesPending": "{count} stages still to release",
+  "boardCompleteStagesPending": "{count} stages still to handle",
   "boardObjectiveFrozenLocked": "Released objectives can't be reopened",
   "boardErrorObjectiveReleaseLocked": "This objective is released and can't change",
   "boardErrorReleaseNotLocked": "This objective hasn't been released yet",
@@ -2098,5 +2098,10 @@
   "boardErrorReleaseStagesNotApplicable": "This objective doesn't take stages",
   "boardReleaseRunnerUnsupported": "The runner needs an update to release",
   "boardReleaseStateSkippedReleased": "Skipped ({count} already released)",
-  "boardReleaseStatePartialCount": "Partly released ({released}/{required})"
+  "boardReleaseStatePartialCount": "Partly released ({released}/{required})",
+  "boardReleaseStateNoCommit": "No commits",
+  "boardReleaseTagExistsTitle": "Tag already used",
+  "boardReleaseTagExistsBody": "Tag \"{tag}\" was used before. Move it to this release?",
+  "boardReleaseTagMove": "Move tag",
+  "boardReleaseTagTaken": "This tag is already used, pick another name"
 }

@@ -26,6 +26,11 @@ class _FakeBoardApi extends BoardApi {
   int createCalls = 0;
   ApiException? createError;
 
+  /// 依序丟出的錯誤（用完就成功）。
+  List<ApiException> createErrors = [];
+  List<ApiException> verifyErrors = [];
+  final sentAll = <ReleaseRequest>[];
+
   @override
   Future<ReleaseCandidates> releaseCandidates(String objectiveId,
           {String? participantId, String? sessionKey}) async =>
@@ -38,6 +43,8 @@ class _FakeBoardApi extends BoardApi {
       ReleaseRequest? release}) async {
     verifyCalls++;
     sent = release;
+    if (release != null) sentAll.add(release);
+    if (verifyErrors.isNotEmpty) throw verifyErrors.removeAt(0);
   }
 
   @override
@@ -47,6 +54,8 @@ class _FakeBoardApi extends BoardApi {
       required ReleaseRequest release}) async {
     createCalls++;
     sent = release;
+    sentAll.add(release);
+    if (createErrors.isNotEmpty) throw createErrors.removeAt(0);
     final e = createError;
     if (e != null) throw e;
   }
@@ -474,6 +483,113 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '上板').first);
       await tester.pumpAndSettle();
       expect(find.text('勾選的階段還有 repo 沒帶到，重開對話框'), findsOneWidget);
+    });
+  });
+
+  group('沒有 commit 的階段', () {
+    testWidgets('列出、不可勾（看 selectable）、標「沒有 commit」，不影響送出', (tester) async {
+      final c = _pickCandidates(stages: [
+        _stage('s1', 'Hub 端', 'pending', repos: [
+          {
+            'name': 'Chatroom',
+            'commits': [_commit('aaaaaaa1111', 'a')]
+          }
+        ]),
+        {
+          ..._stage('s9', '空階段', 'pending'),
+          'required_count': 0,
+          'released_count': 0,
+          'selectable': false,
+        },
+      ]);
+      final api = _FakeBoardApi(c);
+      await open(tester, api, releaseOnly: true);
+      expect(find.text('空階段'), findsOneWidget);
+      expect(find.text('沒有 commit'), findsOneWidget);
+      expect(enabled(tester, 's9'), isFalse);
+      expect(checked(tester, 's9'), isFalse);
+      await tester.tap(find.widgetWithText(FilledButton, '上板').first);
+      await tester.pumpAndSettle();
+      expect(api.sent!.stages, ['s1']);
+    });
+  });
+
+  group('同名 tag', () {
+    const exists = ConflictException('release_tag_exists', 'HUB',
+        detail: {'tag': 'v1', 'repos': ['Chatroom']});
+
+    testWidgets('🔴 確認強推：同一份請求加 move_tag 重送，成功後關閉', (tester) async {
+      final api = _FakeBoardApi(_pickCandidates())..createErrors = [exists];
+      await open(tester, api, releaseOnly: true);
+      await tester.enterText(find.byKey(const ValueKey('release-tag')), 'v1');
+      await tester.tap(find.widgetWithText(FilledButton, '上板').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('這個 tag 已用過'), findsOneWidget);
+      expect(find.textContaining('tag「v1」之前上板用過'), findsOneWidget);
+      await tester.tap(find.text('移動 TAG'));
+      await tester.pumpAndSettle();
+
+      expect(api.createCalls, 2);
+      expect(api.sentAll[0].moveTag, isFalse);
+      expect(api.sentAll[0].toJson().containsKey('move_tag'), isFalse);
+      expect(api.sentAll[1].moveTag, isTrue);
+      expect(api.sentAll[1].tag, 'v1');
+      expect(api.sentAll[1].stages, api.sentAll[0].stages);
+      expect(api.sentAll[1].repos.length, api.sentAll[0].repos.length);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('取消：回到對話框，tag 欄旁有錯誤，改 tag 後清掉；不重送', (tester) async {
+      final api = _FakeBoardApi(_pickCandidates())..createErrors = [exists];
+      await open(tester, api, releaseOnly: true);
+      await tester.enterText(find.byKey(const ValueKey('release-tag')), 'v1');
+      await tester.tap(find.widgetWithText(FilledButton, '上板').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消').last);
+      await tester.pumpAndSettle();
+
+      expect(api.createCalls, 1);
+      expect(find.text('這個 tag 已用過，請換一個名稱'), findsOneWidget);
+      // 仍在上板對話框、可以再按
+      expect(submitEnabled(tester, '上板'), isTrue);
+
+      await tester.enterText(find.byKey(const ValueKey('release-tag')), 'v2');
+      await tester.pumpAndSettle();
+      expect(find.text('這個 tag 已用過，請換一個名稱'), findsNothing);
+    });
+
+    testWidgets('verify 夾帶上板也走同一條：確認後 verify 帶 move_tag', (tester) async {
+      final api = _FakeBoardApi(_pickCandidates())..verifyErrors = [exists];
+      await open(tester, api);
+      await switchOn(tester);
+      await tester.enterText(find.byKey(const ValueKey('release-tag')), 'v1');
+      await tester.tap(find.text('確認'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移動 TAG'));
+      await tester.pumpAndSettle();
+
+      expect(api.verifyCalls, 2);
+      expect(api.sent!.moveTag, isTrue);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('強推重送又失敗：走一般錯誤處理，留在對話框', (tester) async {
+      final api = _FakeBoardApi(_pickCandidates())
+        ..createErrors = [
+          exists,
+          const ConflictException('release_in_progress', 'HUB'),
+        ];
+      await open(tester, api, releaseOnly: true);
+      await tester.enterText(find.byKey(const ValueKey('release-tag')), 'v1');
+      await tester.tap(find.widgetWithText(FilledButton, '上板').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移動 TAG'));
+      await tester.pumpAndSettle();
+
+      expect(api.createCalls, 2);
+      expect(find.text('這個週期已經有一筆上板在跑'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsOneWidget);
     });
   });
 

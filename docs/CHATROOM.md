@@ -595,7 +595,8 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
   沒有 commit 紀錄的週期維持整條合併，帶 `stages` 會 422
   `release_stages_not_applicable`；挑選模式漏帶則 422 `release_stages_required`。
   `GET .../release/candidates` 在挑選模式多帶 `mode=pick`、`stages`（每個階段
-  的 `state`：`released`／`partial`／`pending`／`skipped`／`none`）、
+  的 `state`：`released`／`partial`／`pending`／`skipped`；沒有 commit 的階段
+  也是 `pending`，`selectable` 為 false，只能不上版或延期）、
   `merge_commits`（merge commit 只警示，不可選、不計入）、`stage_deps`
   （依賴提示）、`remaining`、`untracked_runs`（換版前跑的、沒有 commit 紀錄
   所以不會被帶上去的 run）。勾的階段在某個 repo 有 commit、請求卻沒帶那個
@@ -612,8 +613,12 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
   的標記保留，`released_count` 說明有幾顆已上去），或 `POST
   .../release-defer`（`objective_id`）整個延到同一塊板的另一個進行中週期
   （只給 `pending`）。挑選上版需要執行器宣告 `release_pick`，否則上版請求
-  409 `release_runner_unsupported`，候選的 `pick_supported` 是 false。鎖定且挑選模式的週期，`complete` 還要每個階段都是 `released` 或
-  `skipped`，否則 409 `release_stages_pending`。
+  409 `release_runner_unsupported`，候選的 `pick_supported` 是 false。
+  鎖定且挑選模式的週期，`complete` 還要週期內每個現存的階段（含沒有
+  commit 的；已延走的不算）都是 `released` 或 `skipped`，否則 409
+  `release_stages_pending`。tag 在這塊板過去的上板裡對同一 repo 用過時，
+  請求要帶 `move_tag: true`（人類確認過要移動）才放行，否則 409
+  `release_tag_exists`（`tag`、`repos`）。
 
 ## 9.8 你是一個 run（遠端派工的單次任務）時
 

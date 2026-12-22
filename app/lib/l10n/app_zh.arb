@@ -2084,7 +2084,7 @@
   "boardReleaseStageUnskip": "取消不上板",
   "boardReleaseNoDeferTarget": "没有其他进行中的周期",
   "boardReleaseSkipReasonLabel": "理由（必填）",
-  "boardCompleteStagesPending": "还有 {count} 个阶段待上板",
+  "boardCompleteStagesPending": "还有 {count} 个阶段待处理",
   "boardObjectiveFrozenLocked": "周期已上板，无法打回",
   "boardErrorObjectiveReleaseLocked": "周期已上板，不能再改动",
   "boardErrorReleaseNotLocked": "周期还没上过板",
@@ -2099,5 +2099,10 @@
   "boardErrorReleaseStagesNotApplicable": "这个周期不能指定阶段",
   "boardReleaseRunnerUnsupported": "执行器需要更新才能上板",
   "boardReleaseStateSkippedReleased": "不上板（已上 {count} 颗）",
-  "boardReleaseStatePartialCount": "部分上板（{released}/{required}）"
+  "boardReleaseStatePartialCount": "部分上板（{released}/{required}）",
+  "boardReleaseStateNoCommit": "没有 commit",
+  "boardReleaseTagExistsTitle": "这个 tag 已用过",
+  "boardReleaseTagExistsBody": "tag「{tag}」之前上板用过。要把它移到这次的结果吗？",
+  "boardReleaseTagMove": "移动 tag",
+  "boardReleaseTagTaken": "这个 tag 已用过，请换一个名称"
 }

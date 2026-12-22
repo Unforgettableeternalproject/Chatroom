@@ -485,8 +485,19 @@ async def log_oneline(repo: Path, base: str, head: str,
 
 
 async def tag_annotated(repo: Path, tag: str, message: str,
-                        extra: list[str] | None = None) -> GitResult:
-    return await git(repo, *(extra or []), "tag", "-a", tag, "-m", message)
+                        extra: list[str] | None = None,
+                        force: bool = False) -> GitResult:
+    flags = ["-f"] if force else []
+    return await git(repo, *(extra or []), "tag", *flags, "-a", tag, "-m",
+                     message)
+
+
+async def push_tag_force(repo: Path, tag: str,
+                         extra: list[str] | None = None) -> GitResult:
+    """強推**這一個** tag（``refs/tags/<tag>``）。refspec 寫死成 tag 對 tag，
+    不會影響任何分支。只給使用者確認過「移動 tag」的挑選上版用。"""
+    return await git(repo, *(extra or []), "push", "--force", "origin",
+                     f"refs/tags/{tag}:refs/tags/{tag}")
 
 
 async def count_unpushed(repo: Path, branch: str) -> int:

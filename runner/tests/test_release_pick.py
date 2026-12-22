@@ -563,30 +563,6 @@ async def test_multi_repo_picks_each_its_own_commits(tmp_path):
 
 # ── tag：同一週期上版多次 ───────────────────────────────────────
 
-async def test_second_release_with_same_tag_keeps_the_first_tag(tmp_path,
-                                                                pick_repo):
-    c1, c2, _c3 = three(pick_repo)
-    cfg = make_config(tmp_path, {"JSAI-Web": pick_repo})
-
-    first = await executor(cfg, _RecordingHub()).execute(
-        make_pick_run([pick_entry([c1])], tag="v1.0.0"))
-    assert first.status == "done", first.result
-    tag_commit = git(pick_repo, "rev-parse", "v1.0.0^{commit}")
-
-    second = await executor(cfg, _RecordingHub()).execute(
-        make_pick_run([pick_entry([c2])], tag="v1.0.0", run_id="r-pick-2"))
-
-    assert (second.status, second.reason) == ("done", "released"), \
-        second.result
-    assert git(pick_repo, "rev-parse", "v1.0.0^{commit}") == tag_commit, \
-        "不能移動或重打既有的 tag"
-    assert git(pick_repo, "ls-remote", "origin", "refs/tags/v1.0.0^{}"
-               ).split()[0] == tag_commit
-    assert "撿二" in subjects(pick_repo, "origin/main")
-    assert "沿用既有 tag v1.0.0" in second.result, "要在結果裡講清楚沒有重打"
-    assert repo_report(second)["picked"] == [c2]
-
-
 async def test_tag_pointing_somewhere_unrelated_still_fails_but_keeps_picked(
         tmp_path, pick_repo):
     c1, _c2, _c3 = three(pick_repo)
@@ -924,16 +900,101 @@ async def test_release_fix_pick_marks_the_guard_and_checks_the_tag_target(
     assert guard["release_push"]["pick"] is True
 
 
-# ── 審查補修 G：沿用既有 tag 要講清楚 ──────────────────────────
+# ── 同名 tag：要使用者確認（move_tag）才強推，否則擋下 ─────────────
 
-async def test_reused_tag_is_stated_in_the_repo_result(tmp_path, pick_repo):
+def _tag_target(repo, tag: str) -> str:
+    out = git(repo, "ls-remote", "origin", f"refs/tags/{tag}",
+              f"refs/tags/{tag}^{{}}").splitlines()
+    peeled = [ln.split()[0] for ln in out if ln.endswith("^{}")]
+    return (peeled or [ln.split()[0] for ln in out])[0] if out else ""
+
+
+async def _first_release_with_tag(tmp_path, repo, shas, tag="v1.0.0"):
+    cfg = make_config(tmp_path, {"JSAI-Web": repo})
+    first = await executor(cfg, _RecordingHub()).execute(
+        make_pick_run([pick_entry(shas)], tag=tag))
+    assert first.status == "done", first.result
+    return cfg
+
+
+async def test_existing_remote_tag_without_move_tag_fails_and_touches_nothing(
+        tmp_path, pick_repo):
     c1, c2, _c3 = three(pick_repo)
-    cfg = make_config(tmp_path, {"JSAI-Web": pick_repo})
-    await executor(cfg, _RecordingHub()).execute(
-        make_pick_run([pick_entry([c1])], tag="v1.0.0"))
+    cfg = await _first_release_with_tag(tmp_path, pick_repo, [c1])
+    main_before = git(pick_repo, "rev-parse", "origin/main")
+    tag_before = _tag_target(pick_repo, "v1.0.0")
 
     second = await executor(cfg, _RecordingHub()).execute(
         make_pick_run([pick_entry([c2])], tag="v1.0.0", run_id="r-pick-2"))
 
-    assert "沿用既有 tag" in second.result
-    assert "未指向本次結果" in second.result
+    assert (second.status, second.reason) == ("failed", "release_partial")
+    assert "release_tag_exists" in second.result
+    assert "v1.0.0" in second.result and "移動 tag" in second.result
+    assert repo_report(second) is None
+    assert git(pick_repo, "rev-parse", "origin/main") == main_before
+    assert _tag_target(pick_repo, "v1.0.0") == tag_before
+    assert "撿二" not in subjects(pick_repo, "origin/main"), "什麼都不能先撿"
+    assert _worktree_count(pick_repo) == 1
+
+
+@pytest.mark.parametrize("where", ["entry", "spec"])
+async def test_move_tag_moves_only_that_tag_and_says_so(tmp_path, pick_repo,
+                                                       where):
+    c1, c2, _c3 = three(pick_repo)
+    cfg = await _first_release_with_tag(tmp_path, pick_repo, [c1])
+    old = _tag_target(pick_repo, "v1.0.0")
+    run = make_pick_run(
+        [pick_entry([c2], **({"move_tag": True} if where == "entry" else {}))],
+        tag="v1.0.0", run_id="r-pick-2")
+    if where == "spec":
+        run["spec"]["move_tag"] = True
+
+    second = await executor(cfg, _RecordingHub()).execute(run)
+
+    assert (second.status, second.reason) == ("done", "released"), \
+        second.result
+    new_head = git(pick_repo, "rev-parse", "origin/main")
+    assert _tag_target(pick_repo, "v1.0.0") == new_head
+    assert f"已把 tag v1.0.0 從 {old[:8]} 移到 {new_head[:8]}" in second.result
+    assert "撿二" in subjects(pick_repo, "origin/main")
+    assert repo_report(second)["picked"] == [c2]
+    # 分支沒有被強推：第一次上版的那顆仍在穩定分支的歷史裡
+    assert "撿一" in subjects(pick_repo, "origin/main")
+
+
+async def test_tag_already_at_the_result_needs_no_move_tag(tmp_path,
+                                                          pick_repo):
+    c1, _c2, _c3 = three(pick_repo)
+    cfg = await _first_release_with_tag(tmp_path, pick_repo, [c1])
+    before = git(pick_repo, "rev-parse", "origin/main")
+
+    again = await executor(cfg, _RecordingHub()).execute(
+        make_pick_run([pick_entry([c1])], tag="v1.0.0", run_id="r-pick-2"))
+
+    assert (again.status, again.reason) == ("done", "released"), again.result
+    assert git(pick_repo, "rev-parse", "origin/main") == before
+    assert _tag_target(pick_repo, "v1.0.0") == before
+    assert repo_report(again)["picked"] == [c1]
+
+
+async def test_tag_conflict_in_one_repo_does_not_stop_the_others(tmp_path):
+    web, _ = make_repo(tmp_path, "JSAI-Web")
+    api, _ = make_repo(tmp_path, "JSAI-Api")
+    w1, w2, _w3 = three(web)
+    a1, _a2, _a3 = three(api)
+    cfg = make_config(tmp_path, {"JSAI-Web": web, "JSAI-Api": api})
+    first = await executor(cfg, _RecordingHub()).execute(
+        make_pick_run([pick_entry([w1], "JSAI-Web")], tag="v1.0.0"))
+    assert first.status == "done", first.result
+    web_main = git(web, "rev-parse", "origin/main")
+
+    second = await executor(cfg, _RecordingHub()).execute(
+        make_pick_run([pick_entry([w2], "JSAI-Web"),
+                       pick_entry([a1], "JSAI-Api")],
+                      tag="v1.0.0", run_id="r-pick-2"))
+
+    assert (second.status, second.reason) == ("failed", "release_partial")
+    assert repo_report(second, "JSAI-Web") is None
+    assert git(web, "rev-parse", "origin/main") == web_main
+    assert repo_report(second, "JSAI-Api")["picked"] == [a1]
+    assert _tag_target(api, "v1.0.0") == git(api, "rev-parse", "origin/main")

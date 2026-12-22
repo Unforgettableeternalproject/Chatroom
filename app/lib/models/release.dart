@@ -179,13 +179,23 @@ class ReleaseCandidates {
 /// 送出去的那一份：要上板哪些 repo、各自從哪條分支併、要不要打 tag。
 @immutable
 class ReleaseRequest {
-  const ReleaseRequest({required this.repos, this.tag = '', this.stages});
+  const ReleaseRequest(
+      {required this.repos,
+      this.tag = '',
+      this.stages,
+      this.moveTag = false});
 
   final List<ReleaseRepoSelection> repos;
 
   /// 挑選上板要上的階段 id。**null＝舊模式，不送這個鍵**（舊模式帶了會被
   /// Hub 以 422 `release_stages_not_applicable` 退回）；挑選模式必須非空。
   final List<String>? stages;
+
+  /// 確認過要把既有的同名 tag 移到這次的結果（強推）。**false 時不送這個鍵**。
+  final bool moveTag;
+
+  ReleaseRequest withMoveTag() => ReleaseRequest(
+      repos: repos, tag: tag, stages: stages, moveTag: true);
 
   /// 選填。空字串＝不打 tag。
   final String tag;
@@ -196,6 +206,7 @@ class ReleaseRequest {
         'repos': [for (final r in repos) r.toJson()],
         'tag': tag,
         if (stages != null) 'stages': stages,
+        if (moveTag) 'move_tag': true,
       };
 }
 
@@ -290,6 +301,9 @@ class ReleaseStage {
   /// 不上板、但其中有已上板的 commit。
   final int releasedCount;
   final int requiredCount;
+
+  /// 待上板、但沒有任何 commit 紀錄的階段：不能勾，只能不上板或移走。
+  bool get hasNoCommits => state == 'pending' && requiredCount == 0;
 
   factory ReleaseStage.fromJson(Map<String, dynamic> json) => ReleaseStage(
         checklistId: json['checklist_id']?.toString() ?? '',

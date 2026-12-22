@@ -106,6 +106,9 @@ class _VerifyDialogState extends State<_VerifyDialog> {
 
   final _tag = TextEditingController();
 
+  /// 同名 tag 被擋、而使用者不強推時，tag 欄旁的短錯誤。改 tag 就清掉。
+  bool _tagTaken = false;
+
   /// 挑選模式：被勾的階段 id。載入時預設全勾可上的那些。
   final _stagePicked = <String>{};
 
@@ -291,23 +294,39 @@ class _VerifyDialogState extends State<_VerifyDialog> {
       _busy = true;
       _error = null;
     });
+    if (widget.releaseOnly && release == null) {
+      // 沒有候選可送（_request 為 null）：沒東西能上板
+      setState(() {
+        _busy = false;
+        _error = l10n.boardReleaseNoRepo;
+      });
+      return;
+    }
+    Future<void> send(ReleaseRequest? r) => widget.releaseOnly
+        ? widget.actions.createRelease(widget.objectiveId, r!)
+        : runWithHostReason(
+            reason,
+            () => widget.actions
+                .verifyObjective(widget.objectiveId, release: r),
+          );
     try {
-      if (widget.releaseOnly) {
-        if (release == null) {
-          // 沒有候選可送（_request 為 null）：沒東西能上板
+      try {
+        await send(release);
+      } on ApiException catch (e) {
+        // 同名 tag：問一次要不要強推。確認就用同一份請求加 move_tag 重送，
+        // 重送再失敗走下面一般的錯誤處理
+        if (e.code != 'release_tag_exists' || release == null) rethrow;
+        if (!mounted) return;
+        final move = await _confirmMoveTag(release.tag);
+        if (!mounted) return;
+        if (move != true) {
           setState(() {
             _busy = false;
-            _error = l10n.boardReleaseNoRepo;
+            _tagTaken = true;
           });
           return;
         }
-        await widget.actions.createRelease(widget.objectiveId, release);
-      } else {
-        await runWithHostReason(
-          reason,
-          () => widget.actions
-              .verifyObjective(widget.objectiveId, release: release),
-        );
+        await send(release.withMoveTag());
       }
       if (mounted) Navigator.of(context).pop();
     } on ApiException catch (e) {
@@ -317,6 +336,39 @@ class _VerifyDialogState extends State<_VerifyDialog> {
         _error = _messageFor(e);
       });
     }
+  }
+
+  /// 「這個 tag 用過了，要移過來嗎」。主要鈕是破壞性樣式（強推）。
+  Future<bool?> _confirmMoveTag(String tag) {
+    final s = context.uep;
+    final l10n = AppLocalizations.of(context);
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: s.bgCard,
+        title: Text(l10n.boardReleaseTagExistsTitle,
+            style: UepText.sectionTitle(color: s.inkTitle)),
+        content: SizedBox(
+          width: 420,
+          child: Text(l10n.boardReleaseTagExistsBody(tag),
+              style: UepText.serif(size: 14, color: s.inkSoft, height: 1.6)),
+        ),
+        actions: [
+          UepButton(
+            label: l10n.commonCancel,
+            variant: UepButtonVariant.outline,
+            small: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          UepButton(
+            label: l10n.boardReleaseTagMove,
+            variant: UepButtonVariant.danger,
+            small: true,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 上板那幾個碼要講得出「現在怎麼了」。其餘一律用 Hub 的原話——
@@ -451,12 +503,17 @@ class _VerifyDialogState extends State<_VerifyDialog> {
       for (final repo in _shownRepos) _repoRow(s, l10n, repo),
       const SizedBox(height: 8),
       TextField(
+        key: const ValueKey('release-tag'),
         controller: _tag,
         enabled: !_busy,
+        onChanged: (_) {
+          if (_tagTaken) setState(() => _tagTaken = false);
+        },
         style: UepText.sans(size: 14, color: s.ink),
         decoration: InputDecoration(
           isDense: true,
           border: const OutlineInputBorder(),
+          errorText: _tagTaken ? l10n.boardReleaseTagTaken : null,
           labelText: l10n.boardReleaseTag,
           hintText: l10n.boardReleaseTagHint,
           hintStyle: UepText.sans(size: 13.5, color: s.inkMute),
@@ -500,6 +557,7 @@ class _VerifyDialogState extends State<_VerifyDialog> {
     return switch (state) {
       'released' => l10n.boardReleaseStateReleased,
       'partial' => l10n.boardReleaseStatePartial,
+      'pending' when st.hasNoCommits => l10n.boardReleaseStateNoCommit,
       'pending' => l10n.boardReleaseStatePending,
       'skipped' => l10n.boardReleaseStateSkipped,
       _ => state,

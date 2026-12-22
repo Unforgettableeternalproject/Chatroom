@@ -9997,7 +9997,7 @@
   "@boardReleaseSkipReasonLabel": {
     "description": "標成不上板對話框的理由欄"
   },
-  "boardCompleteStagesPending": "還有 {count} 個階段待上板",
+  "boardCompleteStagesPending": "還有 {count} 個階段待處理",
   "@boardCompleteStagesPending": {
     "description": "已上板週期仍有階段待處理時，結束週期的說明；也是 409 release_stages_pending 的轉述",
     "placeholders": {
@@ -10078,5 +10078,30 @@
         "type": "int"
       }
     }
+  },
+  "boardReleaseStateNoCommit": "沒有 commit",
+  "@boardReleaseStateNoCommit": {
+    "description": "階段沒有任何 commit 紀錄：不能勾，只能不上板或移走"
+  },
+  "boardReleaseTagExistsTitle": "這個 tag 已用過",
+  "@boardReleaseTagExistsTitle": {
+    "description": "同名 tag 確認視窗標題"
+  },
+  "boardReleaseTagExistsBody": "tag「{tag}」之前上板用過。要把它移到這次的結果嗎？",
+  "@boardReleaseTagExistsBody": {
+    "description": "同名 tag 確認視窗內文",
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "boardReleaseTagMove": "移動 tag",
+  "@boardReleaseTagMove": {
+    "description": "同名 tag 確認視窗的主要鈕（強推）"
+  },
+  "boardReleaseTagTaken": "這個 tag 已用過，請換一個名稱",
+  "@boardReleaseTagTaken": {
+    "description": "tag 欄旁的錯誤；也是 release_tag_exists 的結果訊息"
   }
 }

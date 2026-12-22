@@ -260,6 +260,32 @@ void main() {
       expect(tag('c6'), '不上板');
     });
 
+    testWidgets('沒有 commit 的階段：標「沒有 commit」，仍能不上板與移走；刪除的階段（null）不標',
+        (tester) async {
+      await _pump(
+          tester,
+          _app(_snap(objectives: [
+            _o('o1', '已上板的週期', release: {'run_id': 'r', 'status': 'done'}),
+            _o('o2', '下一個週期',
+                status: 'active', mode: 'merge', locked: false, remaining: 0),
+          ], checklists: [
+            {
+              ..._c('c1', 'pending'),
+              'release_released_count': 0,
+              'release_required_count': 0,
+            },
+            _c('c2', null),
+          ])));
+      expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('stage-release-state-c1')))
+              .data,
+          '沒有 commit');
+      expect(find.byKey(const ValueKey('stage-release-state-c2')), findsNothing);
+      expect(find.text('移到其他週期'), findsOneWidget);
+      expect(find.text('標成不上板'), findsOneWidget);
+    });
+
     testWidgets('舊模式（release_state 為 null）：沒有任何標籤', (tester) async {
       await _pump(
           tester,
@@ -399,7 +425,7 @@ void main() {
     testWidgets('已上過版、還有階段：結束週期停用並說還剩幾個', (tester) async {
       await _pump(tester, _app(_snap()));
       expect(_enabled(tester, '結束週期'), isFalse);
-      expect(find.text('還有 2 個階段待上板'), findsOneWidget);
+      expect(find.text('還有 2 個階段待處理'), findsOneWidget);
     });
 
     testWidgets('已上過版、階段都處理完：結束週期可按（最近一筆失敗也放行）', (tester) async {
@@ -410,7 +436,7 @@ void main() {
                 remaining: 0, release: {'run_id': 'r', 'status': 'failed'}),
           ])));
       expect(_enabled(tester, '結束週期'), isTrue);
-      expect(find.text('還有 0 個階段待上板'), findsNothing);
+      expect(find.text('還有 0 個階段待處理'), findsNothing);
     });
 
     testWidgets('🔴 已鎖定：沒有「打回」，提示改講不能打回', (tester) async {

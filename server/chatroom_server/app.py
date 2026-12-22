@@ -431,6 +431,9 @@ class ReleaseRequest(BaseModel):
     # sha**——commit 清單由 Hub 依階段從 DB 組。挑選模式下必填且非空；舊模式
     # （週期底下沒有 commit 紀錄）帶了就 422，由 `_release_plan` 判
     stages: list[str] | None = Field(default=None, max_length=500)
+    # 挑選上版：tag 在這塊板過去的上板裡用過時，要人類確認「移動它」才放行
+    # （否則 409 `release_tag_exists`）。舊模式（整條合併）忽略這個欄位
+    move_tag: bool = False
 
     @field_validator("tag")
     @classmethod
@@ -7023,11 +7026,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             payload={"from_objective_id": row["objective_id"],
                      "to_objective_id": target_id,
                      **({"via": "release_defer"} if via_defer else {})})
-        # 階段帶著 commit 紀錄時，兩邊週期的 `release_mode`／
-        # `release_remaining` 會跟著變：週期卡也要進這次的增量
+        # 任一邊是挑選模式的週期時，兩邊的 `release_mode`／
+        # `release_remaining` 會跟著變（沒有 commit 的空階段也算一個）：
+        # 週期卡也要進這次的增量
         if (await (await db.execute(
-                "SELECT 1 FROM agent_run_commit WHERE checklist_id=? LIMIT 1",
-                (checklist_id,))).fetchone()) is not None:
+                "SELECT 1 FROM agent_run_commit c JOIN board_checklist k"
+                " ON k.id = c.checklist_id WHERE k.objective_id IN (?,?)"
+                " LIMIT 1",
+                (row["objective_id"], target_id))).fetchone()) is not None:
             await db.execute(
                 "UPDATE board_objective SET board_seq=? WHERE id IN (?,?)",
                 (seq, row["objective_id"], target_id))
@@ -9084,14 +9090,18 @@ def create_app(config: Config | None = None) -> FastAPI:
         """階段的上版狀態。`required` 是必要集合（參與上版的 repo 裡的
         非 merge commit）的顆數，`released` 是其中已上版的顆數。
 
-        - `skipped`：人類標成不上版（只有「從沒有東西上去」的階段標得上）
-        - `none`：沒有必要集合
+        - `skipped`：人類標成不上版（`pending` 或 `partial` 的階段才標得上；
+          `partial` 標過來的，已上版的 commit 標記保留）
         - `released`／`partial`／`pending`：全部／部分／都沒上
+        - **沒有必要集合的階段（沒有 commit、只有 merge、或 commit 都在不
+          參與的 repo）是 `pending`**：週期內現存的每個階段都得上版或不上版
+          （艾斯維爾 2026-12-22），但它沒東西可勾（`selectable` 為 false），
+          只能 skip 或 defer
         """
         if (skip_reason or "").strip():
             return "skipped"
         if required <= 0:
-            return "none"
+            return "pending"
         if released >= required:
             return "released"
         return "pending" if released == 0 else "partial"
@@ -9228,7 +9238,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "required_count": len(required),
                 "repos": [{"name": n, "commits": repos[n]}
                           for n in sorted(repos)],
-                "selectable": state in ("pending", "partial")})
+                "selectable": (state in ("pending", "partial")
+                               and len(required) > 0)})
         return {
             "stage_rows": stage_rows, "commits": commits, "stages": stages,
             "merge_commits": merges,
@@ -9454,6 +9465,33 @@ def create_app(config: Config | None = None) -> FastAPI:
                        reason=reason)
         return room
 
+    async def _release_tag_used(board_id: str, tag: str,
+                                repos: list[str]) -> list[str]:
+        """這塊板過去的 release／release_fix run 有沒有對這些 repo 用過這個
+        tag，回用過的 repo 名（依 `repos` 的順序）。
+
+        看 spec 裡的 `tag` 與 `repos`，不看結果：曾因 `release_tag_exists`
+        失敗的 run 也算（tag 已經在 origin 了）。排除還在排隊與已取消的——
+        它們沒機會建 tag。
+        """
+        if not board_id or not tag:
+            return []
+        needle = '"tag": ' + json.dumps(tag, ensure_ascii=False)
+        rows = await (await app.state.db.execute(
+            "SELECT spec_json FROM agent_run WHERE board_id=?"
+            " AND kind IN ('release','release_fix')"
+            " AND status NOT IN ('queued','cancelled')"
+            " AND instr(spec_json, ?) > 0", (board_id, needle))).fetchall()
+        seen: set[str] = set()
+        for r in rows:
+            spec = _loads_or(r["spec_json"] or "", {})
+            if not isinstance(spec, dict) or spec.get("tag") != tag:
+                continue
+            for e in spec.get("repos") or []:
+                if isinstance(e, dict):
+                    seen.add((e.get("name") or "").strip())
+        return [n for n in repos if n in seen]
+
     async def _release_plan(obj_row, me, request, host, rel,
                             *, check_status: bool):
         """把上板請求驗成一份可以直接寫進 `spec_json` 的計畫。
@@ -9541,7 +9579,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                     raise _err(409, "release_stage_not_selectable",
                                f"階段「{st['title']}」目前是"
                                f"「{st['state']}」，沒有東西可以上。",
-                               stage=sid, release_state=st["state"])
+                               stage=sid, release_state=st["state"],
+                               required_count=st["required_count"])
             picked_stages = [{"checklist_id": s["checklist_id"],
                               "title": s["title"]}
                              for s in pick["stages"]
@@ -9595,9 +9634,20 @@ def create_app(config: Config | None = None) -> FastAPI:
             if not plan:
                 raise _err(409, "release_nothing_to_pick",
                            "勾選的階段在請求的 repo 裡沒有還沒上版的 commit。")
+            if rel.tag and not rel.move_tag:
+                used = await _release_tag_used(
+                    (obj_row["board_id"] or "").strip(), rel.tag,
+                    [x["name"] for x in plan])
+                if used:
+                    raise _err(409, "release_tag_exists",
+                               f"tag「{rel.tag}」在這塊板過去的上板裡用過"
+                               f"（{'、'.join(used)}）。要移動它請確認後再送出，"
+                               "否則請換一個名字。",
+                               tag=rel.tag, repos=used)
             return room, {"objective_id": obj_row["id"],
                           "objective_title": obj_row["title"],
                           "room_id": room["id"], "tag": rel.tag,
+                          "move_tag": bool(rel.move_tag),
                           "mode": "pick", "stages": picked_stages,
                           "repos": plan}
         spec = {"objective_id": obj_row["id"],
@@ -9645,6 +9695,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             # 挑選、以及這次挑了哪些階段（舊模式的 fix spec 不變）
             fix_spec["mode"] = "pick"
             fix_spec["stages"] = spec["stages"]
+            fix_spec["move_tag"] = bool(spec.get("move_tag"))
         try:
             return await _enqueue_run(
                 room, me, kind="release_fix", project=room["workspace_key"],
@@ -15405,10 +15456,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             o["release_locked"] = o["id"] in locked
         for c in checklists:
             if c.get("objective_id") in pick_objs:
-                c["release_state"] = state_of.get(c["id"], "none")
-                rel_n, req_n = count_of.get(c["id"], (0, 0))
-                c["release_released_count"] = rel_n
-                c["release_required_count"] = req_n
+                if c["id"] in state_of:
+                    c["release_state"] = state_of[c["id"]]
+                    rel_n, req_n = count_of[c["id"]]
+                    c["release_released_count"] = rel_n
+                    c["release_required_count"] = req_n
 
     async def _annotate_watches(board_id: str, actor: str,
                                 *groups: list) -> None:
