@@ -902,6 +902,10 @@ class BoardPatch(BaseModel):
     # 沒送＝不動（用 `model_fields_set` 分辨）。範圍在端點驗證（400），
     # 不用 pydantic 約束（那會回 422）
     digest_interval_sec: int | None = None
+    # 已完成週期的附件自動清理（1.3.1 後續）。None＝不動；keep_cycles 的範圍
+    # 在端點驗證（400 `invalid_file_cleanup_keep_cycles`）
+    file_cleanup_enabled: bool | None = None
+    file_cleanup_keep_cycles: int | None = None
 
 
 class BoardMemberAdd(BaseModel):
@@ -5526,7 +5530,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             rows = await (
                 await db.execute(
                     f"SELECT id FROM attachment WHERE id IN ({marks})"
-                    f" AND room_id=? AND message_id IS NULL",
+                    f" AND room_id=? AND message_id IS NULL"
+                    f" AND deleted_at=''",
                     [*body.attachment_ids, room_id],
                 )
             ).fetchall()
@@ -6032,8 +6037,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             # 立刻被 `_private_board_needs_private_room` 擋下，而使用者從頭
             # 到尾沒有選過任何東西。兩條建板路徑要給出同一種板
             "INSERT INTO board (id, name, owner_actor_key, visibility,"
-            " board_seq, migrated_from_seq, created_at, updated_at)"
-            " VALUES (?,?,?,'public',?,?,?,?)",
+            " board_seq, migrated_from_seq, created_at, updated_at,"
+            " file_cleanup_enabled) VALUES (?,?,?,'public',?,?,?,?,1)",
             (bid, rm["name"] if rm else "任務板", mine, seq0, seq0, now, now))
         await db.execute(
             "INSERT INTO board_member (board_id, actor_key, role, display_name,"
@@ -10050,6 +10055,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 做過事的人——含已經離開的、含 agent、跨掛接房——走收件匣
         await _settlement_notices(row, "objective_done", seq,
                                   me["session_key"], me["display_name"])
+        # 已完成週期的附件自動清理：失敗不能讓「完成週期」失敗，sweeper
+        # 下一輪會補
+        try:
+            await app.state.cleanup_board_files(_row_board_id(row))
+        except Exception:  # noqa: BLE001
+            logger.exception("完成週期後的附件自動清理失敗 objective=%s",
+                             objective_id)
         # 規則二：**全部**，完成者也在內——他確認的是整個週期，不是自己那張卡
         await _objective_trace(
             row,
@@ -11627,7 +11639,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                             if attached is not None else []),
             **(_digest_fields(attached) if attached is not None
                else {"digest_interval_sec": None,
-                     "digest_interval_default": int(cfg.board_digest_interval)}),
+                     "digest_interval_default": int(cfg.board_digest_interval),
+                     "file_cleanup_enabled": False,
+                     "file_cleanup_keep_cycles": 2}),
             # 房軸也要有——從聊天室進板的人看不出這塊板已經收尾的話，
             # 他會在一塊「結束了」的板上繼續加卡
             "outcome": (attached["outcome"]
@@ -11905,7 +11919,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.post("/api/boards", dependencies=[Depends(require_auth)])
     async def create_board(
-        body: BoardCreate,
+        body: BoardCreate, request: Request,
         session_key: str = "",
         x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
         x_participant_id: str | None = Header(default=None),
@@ -11941,7 +11955,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         bid = uuid.uuid4().hex
         await db.execute(
             "INSERT INTO board (id, name, description, owner_actor_key,"
-            " visibility, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            " visibility, created_at, updated_at, file_cleanup_enabled)"
+            " VALUES (?,?,?,?,?,?,?,1)",
             (bid, body.name.strip(), body.description, actor,
              body.visibility, now, now))
         member_name = ""
@@ -11974,6 +11989,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             # `_ensure_board_for_room` 一直有帶，只有這條路漏了：兩條路建出
             # 來的板不一樣，而那個差別要等到權限出問題才看得見
             member_kind = p["kind"] if p else ""
+        if not member_kind:
+            # 查不到 participant（沒有任何房內身分）也不能存空字串：空的 kind
+            # 會讓人類在自己的板上被當成 agent。依請求憑證的種類決定——
+            # 人類憑證（含主持人）是 human，其餘寫 other（kind 的值域是
+            # human／claude／codex／other，agent 的細分查不到）
+            member_kind = ("human" if _is_human_credential(request, host)
+                           else "other")
         await db.execute(
             "INSERT INTO board_member (board_id, actor_key, role,"
             " display_name, actor_kind, added_at) VALUES (?,?,'owner',?,?,?)",
@@ -13068,12 +13090,20 @@ def create_app(config: Config | None = None) -> FastAPI:
         """該板的 supervisor 摘要間隔：`digest_interval_sec` 為 null 代表用
         Hub 預設，預設值一起回，client 才畫得出「預設是多久」。"""
         raw = board["digest_interval_sec"] if "digest_interval_sec" in board.keys() else None
+        keys = board.keys()
         return {"digest_interval_sec": raw,
-                "digest_interval_default": int(cfg.board_digest_interval)}
+                "digest_interval_default": int(cfg.board_digest_interval),
+                # 已完成週期的附件自動清理（舊板為關，新板為開）
+                "file_cleanup_enabled": bool(
+                    board["file_cleanup_enabled"]
+                    if "file_cleanup_enabled" in keys else 0),
+                "file_cleanup_keep_cycles": int(
+                    board["file_cleanup_keep_cycles"]
+                    if "file_cleanup_keep_cycles" in keys else 2)}
 
     @app.patch("/api/boards/{board_id}", dependencies=[Depends(require_auth)])
     async def patch_board(
-        board_id: str, body: BoardPatch,
+        board_id: str, body: BoardPatch, request: Request,
         session_key: str = "",
         x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
         x_participant_id: str | None = Header(default=None),
@@ -13102,6 +13132,23 @@ def create_app(config: Config | None = None) -> FastAPI:
                            f"摘要間隔需介於 {_DIGEST_INTERVAL_MIN} 到 "
                            f"{_DIGEST_INTERVAL_MAX} 秒")
             sets["digest_interval_sec"] = sec
+        cleanup_touched = False
+        if (body.file_cleanup_keep_cycles is not None
+                or body.file_cleanup_enabled is not None):
+            # 清理設定會**刪人類的檔**：agent 一律不行，即使牠是板 owner
+            # （agent 寫第一張卡就會成為 owner）。主持人視角不在此限
+            if not await _is_human_actor(board_id, actor, request, host):
+                raise _err(403, "human_only",
+                           "只有人類成員可以改附件自動清理的設定")
+        if body.file_cleanup_keep_cycles is not None:
+            if not (1 <= body.file_cleanup_keep_cycles <= 20):
+                raise _err(400, "invalid_file_cleanup_keep_cycles",
+                           "保留的週期數需介於 1 到 20")
+            sets["file_cleanup_keep_cycles"] = body.file_cleanup_keep_cycles
+            cleanup_touched = True
+        if body.file_cleanup_enabled is not None:
+            sets["file_cleanup_enabled"] = 1 if body.file_cleanup_enabled else 0
+            cleanup_touched = True
         if not sets:
             return {"ok": True, "board_id": board_id, "changed": []}
         seq = await _next_seq_for_board(board_id)
@@ -13129,13 +13176,21 @@ def create_app(config: Config | None = None) -> FastAPI:
                     f"原本是「{board['name']}」",
                     kind="system", system_event="rename")
         await _notify_board_rooms(board_id)
+        if cleanup_touched:
+            # 設定剛改過：開著就立刻檢查一次（不等 sweeper）。失敗不影響設定
+            try:
+                await app.state.cleanup_board_files(board_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("改完自動清理設定後的清理失敗 board=%s",
+                                 board_id)
         # `name` 一起回：改名的 client 要拿它更新畫面，而它已經知道自己送了
         # 什麼——回傳生效後的值才分得出「送出去的」與「真的存下來的」
         return {"ok": True, "board_id": board_id, "board_seq": seq,
                 "name": sets.get("name", board["name"]),
                 "changed": sorted(sets),
                 **_digest_fields(
-                    {**dict(board), **sets} if digest_changed else board)}
+                    {**dict(board), **sets}
+                    if (digest_changed or cleanup_touched) else board)}
 
     @app.post("/api/boards/{board_id}/outcome",
               dependencies=[Depends(require_auth)])
@@ -16264,8 +16319,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         await _assert_objective_writable(checklist_id, "checklist")
         db = app.state.db
         att = await (await db.execute(
-            "SELECT id, room_id FROM attachment WHERE id=?",
-            (body.attachment_id,))).fetchone()
+            "SELECT id, room_id FROM attachment WHERE id=?"
+            " AND deleted_at=''", (body.attachment_id,))).fetchone()
         if att is None:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         if not await _board_file_attachable(board_id, att):
@@ -16281,22 +16336,32 @@ def create_app(config: Config | None = None) -> FastAPI:
                        file_id=dup["id"])
         fid = _uid()
         now = _now()
-        await db.execute(
+        # 「附件未刪」寫進 SQL 而不是先查再插：檢查與 INSERT 之間有 await，
+        # 刪檔可以插進來，留下指向墓碑的掛接
+        ins = await db.execute(
             "INSERT INTO board_checklist_file (id, checklist_id,"
             " attachment_id, added_by, added_by_name, note, created_at)"
-            " VALUES (?,?,?,?,?,?,?)",
+            " SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM attachment"
+            "   WHERE id=? AND deleted_at='') RETURNING id",
             (fid, checklist_id, body.attachment_id, me["session_key"],
-             me["display_name"], body.note.strip(), now))
+             me["display_name"], body.note.strip(), now,
+             body.attachment_id))
+        if await ins.fetchone() is None:
+            raise _err(404, "attachment_not_found", "找不到這個附件")
         # 檔案庫記住「這塊板用過這個檔」：新增或更新 last_used_at。不另發事件
         # ——下面的 `stage_file_added` 已經涵蓋這次動作；hidden 不動
-        await db.execute(
+        lib = await db.execute(
             "INSERT INTO board_file (board_id, attachment_id, added_by,"
             " added_by_name, first_added_at, last_used_at)"
-            " VALUES (?,?,?,?,?,?)"
+            " SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM attachment"
+            "   WHERE id=? AND deleted_at='')"
             " ON CONFLICT(board_id, attachment_id)"
-            " DO UPDATE SET last_used_at=excluded.last_used_at",
+            " DO UPDATE SET last_used_at=excluded.last_used_at RETURNING 1",
             (board_id, body.attachment_id, me["session_key"],
-             me["display_name"], now, now))
+             me["display_name"], now, now, body.attachment_id))
+        if await lib.fetchone() is None:
+            # 兩句之間附件被刪了：刪檔已經把剛插的掛接一起摘掉
+            raise _err(404, "attachment_not_found", "找不到這個附件")
         # 素材掛在 `board_checklist_file`，不是 `board_checklist` 本體——不領
         # 新水位的話，這個階段不會出現在下一次的增量讀取（`board_seq>after`）
         # 裡，剛掛上去的素材對只做增量讀的 agent 等於不存在（除非牠又整份
@@ -16480,6 +16545,16 @@ def create_app(config: Config | None = None) -> FastAPI:
             stages.setdefault(s["att"], []).append({
                 "checklist_id": s["cid"], "title": s["title"],
                 "file_id": s["file_id"]})
+        others: dict[str, int] = {}
+        if rows:
+            amarks = ",".join("?" for _ in rows)
+            for o in await (await db.execute(
+                    "SELECT attachment_id, COUNT(DISTINCT board_id) AS n"
+                    f" FROM board_file WHERE attachment_id IN ({amarks})"
+                    " AND board_id<>? GROUP BY attachment_id",
+                    (*[r["attachment_id"] for r in rows],
+                     board_id))).fetchall():
+                others[o["attachment_id"]] = o["n"]
         return [{
             "attachment_id": r["attachment_id"],
             "filename": r["filename"], "mime": r["mime"], "size": r["size"],
@@ -16496,6 +16571,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "attached": bool(r["room_attached"]),
             },
             "stages": stages.get(r["attachment_id"], []),
+            # 目前掛在幾個階段（給刪檔確認視窗用）與還有幾塊別的板的檔案庫
+            # 也放著它（刪檔連那些一起清）
+            "link_count": len(stages.get(r["attachment_id"], [])),
+            "also_used_by_boards": others.get(r["attachment_id"], 0),
             # 列在檔案庫裡的檔，依 `_board_file_attachable` 的第二條一定放得
             # 回階段（含隱藏的）；附件列沒了的檔案庫列已隨來源房一起摘掉
             "reusable": True,
@@ -16541,8 +16620,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             board_id, x_session_key, x_participant_id, host=host)
         db = app.state.db
         att = await (await db.execute(
-            "SELECT id, room_id FROM attachment WHERE id=?",
-            (body.attachment_id,))).fetchone()
+            "SELECT id, room_id FROM attachment WHERE id=?"
+            " AND deleted_at=''", (body.attachment_id,))).fetchone()
         if att is None:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         if not await _board_file_attachable(board_id, att):
@@ -16557,12 +16636,15 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"file": files[0] if files else None, "created": False,
                     "board_seq": None}
         now = _now()
-        await db.execute(
+        ins = await db.execute(
             "INSERT INTO board_file (board_id, attachment_id, added_by,"
             " added_by_name, first_added_at, last_used_at)"
-            " VALUES (?,?,?,?,?,?)",
+            " SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM attachment"
+            "   WHERE id=? AND deleted_at='') RETURNING 1",
             (board_id, body.attachment_id, me["session_key"],
-             me["display_name"], now, now))
+             me["display_name"], now, now, body.attachment_id))
+        if await ins.fetchone() is None:
+            raise _err(404, "attachment_not_found", "找不到這個附件")
         seq = await _next_board_seq(_room, board_id)
         await _record_board_event(
             board_id, seq, "board_file_added", actor=me["session_key"],
@@ -16574,6 +16656,338 @@ def create_app(config: Config | None = None) -> FastAPI:
         files = await _board_files_view(board_id, only=body.attachment_id)
         return {"file": files[0] if files else None, "created": True,
                 "board_seq": seq}
+
+    async def _is_human_actor(board_id: str, actor: str, request: Request,
+                              host: bool) -> bool:
+        """這個請求的人是不是人類（清理設定、預覽、刪檔共用的唯一判斷）。
+
+        依序：主持人視角 → `board_member.actor_kind`（有值就信它）→ 他在
+        任何房的成員身分（有人類身分就是人類，有身分卻沒有人類就不是）→
+        session 名錄的 kind → **請求憑證的種類**（`_is_human_credential`）。
+        最後一步是為「只帶 session key、沒有任何房內身分」的人類（從 Board
+        Library 建板的人，以及線上 `actor_kind` 已經是空字串的舊成員列）：
+        不退回憑證的話他在自己的板上永遠是 agent。
+
+        ⚠️ 憑證那一步在**沒有設 `CHATROOM_HUMAN_TOKEN`** 的部署裡一律為真
+        （見 `_is_human_credential`）：那種部署沒有任何憑證被審視過該不該
+        當人類用，能分辨的只有前面幾步查得到的身分。
+        """
+        if _host_ctx_on(host):
+            return True
+        ident = await _board_identity(board_id, actor)
+        kind = ((ident["actor_kind"] if ident else "") or "").strip().lower()
+        if kind:
+            return kind == "human"
+        db = app.state.db
+        rows = await (await db.execute(
+            "SELECT DISTINCT role FROM participant WHERE session_key=?",
+            (actor_key(actor),))).fetchall()
+        if rows:
+            return any(r["role"] == "human" for r in rows)
+        sess = await (await db.execute(
+            "SELECT kind FROM session WHERE session_key=?",
+            (actor_key(actor),))).fetchone()
+        if sess is not None and sess["kind"]:
+            return sess["kind"] == "human"
+        return _is_human_credential(request, host)
+
+    async def _destroy_attachment(attachment_id: str, *, actor: str,
+                                  actor_name: str, reason: str,
+                                  auto: bool = False,
+                                  guard: tuple[str, list[str]] | None = None
+                                  ) -> dict | None:
+        """刪除附件本體，連同**所有**指著它的東西（手動刪檔與自動清理共用
+        的唯一一條路）。附件已刪或不存在回 None。
+
+        附件列留成墓碑（`deleted_at`），而不是整列刪掉：聊天訊息裡那份要顯示
+        「已刪除」，整列刪掉的話它只會無聲消失。除了訊息，指著它的還有——
+
+        - 所有板的階段掛接（`board_checklist_file`，**含已凍結、已完成週期
+          的階段**，這是刻意的：凍結管的是人改週期，不是回收空間）
+        - 所有板的檔案庫（`board_file`）：附件是聊天室的，別塊板也可能放了
+          同一個附件 id；本體沒了，它們只剩空殼，一併清掉
+
+        每一個被摘掉的掛接與庫項目各領一個號、各留一筆 event（階段掛接
+        `stage_file_removed`、庫項目 `board_file_removed`；自動清理改用
+        `*_auto_cleaned` 並以 actor `system` 與 `reason`=`auto_cleanup` 標示，
+        且不發通知）。
+
+        🚨 **這裡不碰實體檔。** 實體只由 `_sweep_orphan_blobs` 依寬限期回收
+        （內容定址：同一份實體可能正被一筆剛上傳、row 還沒寫進去的新附件
+        去重命中，這裡 unlink 會讓那筆新附件永遠下載不到；commit 失敗時也
+        不會有「DB 還在、實體沒了」）。
+
+        **搶佔**：一開始就以 `UPDATE … WHERE deleted_at=''` 把附件標成已刪，
+        搶不到（rowcount 0）回 None——並發的同一個刪除只有一個成功，事件
+        各只一筆。`guard=(board_id, 到期週期 id 清單)`（自動清理用）把「所有
+        掛接都在這塊板的到期週期、別塊板的庫沒放它」寫進同一句 UPDATE：驗
+        證與搶佔之間沒有 await 空檔，使用者剛把它掛到進行中週期就不會被刪。
+
+        回 `{removed_links, removed_library, boards}`。DB 部分單一提交。
+        """
+        db = app.state.db
+        if guard is None:
+            claimed = await db.execute(
+                "UPDATE attachment SET deleted_at=? WHERE id=?"
+                " AND deleted_at='' RETURNING id", (_now(), attachment_id))
+        else:
+            gboard, gexpired = guard
+            claimed = await db.execute(
+                "UPDATE attachment SET deleted_at=? WHERE id=?"
+                " AND deleted_at=''"
+                # 至少要有一筆掛接（掛接被拿掉的檔不是清理的對象）
+                " AND EXISTS (SELECT 1 FROM board_checklist_file f0"
+                "   WHERE f0.attachment_id = attachment.id)"
+                " AND NOT EXISTS (SELECT 1 FROM board_checklist_file f"
+                "   JOIN board_checklist c ON c.id = f.checklist_id"
+                "   LEFT JOIN board_objective o ON o.id = c.objective_id"
+                "   WHERE f.attachment_id = attachment.id AND NOT"
+                "   (c.board_id=? AND o.status='done' AND o.deleted=0"
+                "    AND o.id IN (SELECT value FROM json_each(?))))"
+                " AND NOT EXISTS (SELECT 1 FROM board_file bf"
+                "   WHERE bf.attachment_id = attachment.id AND bf.board_id<>?)"
+                " RETURNING id",
+                (_now(), attachment_id, gboard,
+                 json.dumps(gexpired), gboard))
+        if await claimed.fetchone() is None:
+            return None
+        att = await (await db.execute(
+            "SELECT * FROM attachment WHERE id=?",
+            (attachment_id,))).fetchone()
+        links = await (await db.execute(
+            "SELECT f.id AS fid, f.checklist_id AS cid, c.board_id AS bid,"
+            " c.room_id AS rid FROM board_checklist_file f"
+            " JOIN board_checklist c ON c.id = f.checklist_id"
+            " WHERE f.attachment_id=? ORDER BY f.rowid",
+            (attachment_id,))).fetchall()
+        libs = await (await db.execute(
+            "SELECT board_id FROM board_file WHERE attachment_id=?"
+            " ORDER BY board_id", (attachment_id,))).fetchall()
+        await db.execute("DELETE FROM board_checklist_file"
+                         " WHERE attachment_id=?", (attachment_id,))
+        await db.execute("DELETE FROM board_file WHERE attachment_id=?",
+                         (attachment_id,))
+        suffix = "_auto_cleaned" if auto else "_removed"
+        who = {"actor": actor, "actor_name": actor_name}
+        boards: set[str] = set()
+        for ln in links:
+            bid = (ln["bid"] or "").strip()
+            if not (bid or ln["rid"]):
+                continue   # 沒有板也沒有房的孤兒階段：沒有水位可領
+            seq = await _next_board_seq(ln["rid"] or "", bid)
+            await db.execute(
+                "UPDATE board_checklist SET board_seq=? WHERE id=?",
+                (seq, ln["cid"]))
+            await _record_board_event(
+                bid, seq, "stage_file" + suffix, **who,
+                item_kind="checklist", item_id=ln["cid"],
+                payload={"file_id": ln["fid"], "attachment_id": attachment_id,
+                         "filename": att["filename"], "reason": reason})
+            if bid:
+                boards.add(bid)
+        for lb in libs:
+            bid = lb["board_id"]
+            seq = await _next_seq_for_board(bid)
+            await _record_board_event(
+                bid, seq, "board_file" + suffix, **who,
+                item_kind="board_file", item_id=attachment_id,
+                payload={"attachment_id": attachment_id,
+                         "filename": att["filename"], "reason": reason})
+            boards.add(bid)
+        await _commit_with_retry(db)
+        if att["message_id"]:
+            # 讓訊息重新入流：訂閱端（App）會把那份附件換成「已刪除」。kind
+            # 不是 edit／delete，所以不會喚醒 watcher
+            await _touch_message(att["message_id"], att["room_id"],
+                                 "attachment_deleted")
+        for bid in boards:
+            await _notify_board_rooms(bid)
+        return {"removed_links": len(links), "removed_library": len(libs),
+                "boards": sorted(boards)}
+
+    @app.delete("/api/boards/{board_id}/files/{attachment_id}",
+                dependencies=[Depends(require_auth)])
+    async def delete_board_file(
+        board_id: str, attachment_id: str, request: Request,
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """從檔案庫刪檔：**本體一律刪除**（艾斯維爾 2026-12-22）。
+
+        人類且對這塊板有寫入權（與新增階段素材同一道，`_board_writer_v2`）；
+        agent 一律 403 `human_only`。不在這塊板的庫裡 ⇒ 404
+        `board_file_not_found`。行為見 `_destroy_attachment`：所有板的階段
+        掛接（含已凍結週期）與檔案庫項目都摘掉，聊天訊息裡那份顯示已刪除，
+        實體檔回收。不受週期凍結限制。回
+        `{ok, attachment_id, removed_links, removed_library, board_seq}`。
+        """
+        _board, _room, me = await _board_writer_v2(
+            board_id, x_session_key, x_participant_id, host=host)
+        if not await _is_human_actor(board_id, me["session_key"], request,
+                                     host):
+            raise _err(403, "human_only", "只有人類成員可以從檔案庫刪檔")
+        row = await (await app.state.db.execute(
+            "SELECT 1 FROM board_file WHERE board_id=? AND attachment_id=?",
+            (board_id, attachment_id))).fetchone()
+        if row is None:
+            raise _err(404, "board_file_not_found", "檔案庫裡沒有這份檔")
+        res = await _destroy_attachment(
+            attachment_id, actor=me["session_key"],
+            actor_name=me["display_name"], reason="manual_delete")
+        if res is None:
+            raise _err(404, "board_file_not_found", "檔案庫裡沒有這份檔")
+        seq = (await (await app.state.db.execute(
+            "SELECT board_seq FROM board WHERE id=?",
+            (board_id,))).fetchone())["board_seq"]
+        return {"ok": True, "attachment_id": attachment_id,
+                "removed_links": res["removed_links"],
+                "removed_library": res["removed_library"],
+                "board_seq": seq}
+
+    async def _cleanup_expired_objectives(board_id: str,
+                                          keep: int) -> list[str]:
+        """到期的週期 id：已完成（`done`）、有完成時間、不是「未分類」分頁的
+        週期依 `completed_at` 新到舊排，**最近 `keep` 個以外**都算到期。
+
+        完成時間為 NULL 或空的（資料有缺）既不到期、也不計入「之後完成了
+        幾個」：算不出先後的東西不該被拿來決定刪誰。手動預覽與真正清理共用
+        這一份，兩邊不會各算各的。
+        """
+        done = [r["id"] for r in await (await app.state.db.execute(
+            "SELECT id FROM board_objective WHERE board_id=? AND deleted=0"
+            " AND status='done' AND kind<>'inbox'"
+            " AND COALESCE(completed_at,'')<>''"
+            " ORDER BY completed_at DESC, rowid DESC",
+            (board_id,))).fetchall()]
+        return done[max(1, keep):]
+
+    async def _cleanup_candidates(board_id: str,
+                                  expired: list[str]) -> list[str]:
+        """到期週期的階段掛著、且**所有掛接都落在這塊板到期週期**的附件，
+        排除別塊板的檔案庫也放著的。只是快照（預覽與挑出要處理的清單用）；
+        真正動手時條件會再寫進搶佔的 SQL（見 `_destroy_attachment`）。"""
+        if not expired:
+            return []
+        eset = set(expired)
+        rows = await (await app.state.db.execute(
+            "SELECT f.attachment_id AS aid, c.objective_id AS oid,"
+            " c.board_id AS bid FROM board_checklist_file f"
+            " JOIN board_checklist c ON c.id = f.checklist_id"
+            " WHERE f.attachment_id IN (SELECT f1.attachment_id FROM"
+            "   board_checklist_file f1 JOIN board_checklist c1"
+            "   ON c1.id = f1.checklist_id WHERE c1.board_id=?)",
+            (board_id,))).fetchall()
+        ok: dict[str, bool] = {}
+        for r in rows:
+            fine = r["bid"] == board_id and r["oid"] in eset
+            ok[r["aid"]] = ok.get(r["aid"], True) and fine
+        out = []
+        for aid, fine in ok.items():
+            if not fine:
+                continue
+            other = await (await app.state.db.execute(
+                "SELECT 1 FROM board_file WHERE attachment_id=?"
+                " AND board_id<>? LIMIT 1", (aid, board_id))).fetchone()
+            if other is None:
+                out.append(aid)
+        return out
+
+    async def _cleanup_board_files(board_id: str) -> int:
+        """已完成週期的附件自動清理：回清掉幾個附件。冪等。
+
+        規則見 `_cleanup_expired_objectives`／`_cleanup_candidates`。已收尾
+        （有結局、唯讀）的板一律跳過。**每個附件動手前都重新讀設定與到期
+        清單**，並把條件寫進搶佔的 SQL：清理進行中使用者把檔掛到進行中週期
+        的階段，那個檔就不會被刪。與手動刪檔同一個函式
+        （`_destroy_attachment`），事件分得出是自動清理。
+        """
+        db = app.state.db
+
+        async def _board():
+            return await (await db.execute(
+                "SELECT file_cleanup_enabled, file_cleanup_keep_cycles,"
+                " status, outcome FROM board WHERE id=?",
+                (board_id,))).fetchone()
+
+        def _off(b) -> bool:
+            return (b is None or b["status"] == "deleted"
+                    or bool(b["outcome"]) or not b["file_cleanup_enabled"])
+
+        board = await _board()
+        if _off(board):
+            return 0
+        expired = await _cleanup_expired_objectives(
+            board_id, int(board["file_cleanup_keep_cycles"] or 2))
+        removed = 0
+        for aid in await _cleanup_candidates(board_id, expired):
+            board = await _board()
+            if _off(board):
+                break
+            expired = await _cleanup_expired_objectives(
+                board_id, int(board["file_cleanup_keep_cycles"] or 2))
+            res = await _destroy_attachment(
+                aid, actor="system", actor_name="系統",
+                reason="auto_cleanup", auto=True,
+                guard=(board_id, expired))
+            if res is not None:
+                removed += 1
+        if removed:
+            logger.info("自動清理：板 %s 清掉 %d 個已完成週期的附件",
+                        board_id, removed,
+                        extra={"event": "file_cleanup", "board_id": board_id,
+                               "count": removed})
+        return removed
+
+    @app.get("/api/boards/{board_id}/files/cleanup-preview",
+             dependencies=[Depends(require_auth)])
+    async def cleanup_preview(
+        board_id: str, request: Request,
+        keep_cycles: int | None = None,
+        session_key: str = "",
+        x_session_key: str | None = Header(default=None, alias="X-Session-Key"),
+        x_participant_id: str | None = Header(default=None),
+        host: bool = Depends(host_view),
+    ):
+        """「現在開啟／改成這個保留數會清掉幾個附件」。**只讀、不動任何東西。**
+
+        人類板成員可讀，agent 403 `human_only`。`keep_cycles` 省略＝板現在
+        的設定；範圍 1–20，否則 400 `invalid_file_cleanup_keep_cycles`。
+        不管板上現在開沒開（那正是預覽要回答的），已收尾的板回 0（真的
+        清理會跳過它）。計算與真正清理共用到期判斷。回
+        `{count, keep_cycles, enabled}`。
+        """
+        board = await _board_or_404(board_id)
+        actor = await _actor_from_headers(x_session_key, x_participant_id,
+                                          session_key)
+        await _board_member_or_403(board_id, actor, host=host)
+        if not await _is_human_actor(board_id, actor, request, host):
+            raise _err(403, "human_only", "只有人類成員可以預覽自動清理")
+        keep = (board["file_cleanup_keep_cycles"]
+                if keep_cycles is None else keep_cycles)
+        if not (1 <= int(keep) <= 20):
+            raise _err(400, "invalid_file_cleanup_keep_cycles",
+                       "保留的週期數需介於 1 到 20")
+        count = 0
+        if not _board_locked(board):
+            expired = await _cleanup_expired_objectives(board_id, int(keep))
+            count = len(await _cleanup_candidates(board_id, expired))
+        return {"count": count, "keep_cycles": int(keep),
+                "enabled": bool(board["file_cleanup_enabled"])}
+
+    app.state.cleanup_board_files = _cleanup_board_files
+
+    async def _sweep_file_cleanup() -> None:
+        """sweeper 上掛一個：所有開著自動清理的板各檢查一次（設定剛打開、
+        或完成週期時的那次檢查失敗過，這裡補上）。單塊板失敗不影響別塊。"""
+        rows = await (await app.state.db.execute(
+            "SELECT id FROM board WHERE file_cleanup_enabled=1"
+            " AND status<>'deleted'")).fetchall()
+        for r in rows:
+            try:
+                await app.state.cleanup_board_files(r["id"])
+            except Exception:  # noqa: BLE001
+                logger.exception("自動清理失敗 board=%s", r["id"])
 
     @app.patch("/api/boards/{board_id}/files/{attachment_id}",
                dependencies=[Depends(require_auth)])
@@ -17532,7 +17946,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         marks = ",".join("?" for _ in message_ids)
         rows = await (
             await db.execute(
-                f"SELECT id, message_id, filename, mime, size FROM attachment"
+                f"SELECT id, message_id, filename, mime, size, deleted_at"
+                f" FROM attachment"
                 f" WHERE message_id IN ({marks}) ORDER BY created_at",
                 message_ids,
             )
@@ -17543,6 +17958,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "id": r["id"], "filename": r["filename"],
                 "mime": r["mime"], "size": r["size"],
                 "is_image": r["mime"].startswith("image/"),
+                # 本體已刪（檔案庫刪檔或自動清理）：訊息顯示「已刪除」
+                "deleted": bool(r["deleted_at"]),
             })
         return out
 
@@ -17582,6 +17999,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             target = _blob_path(sha)
             if target.exists():
                 tmp.unlink()          # 內容已存在，共用同一份實體
+                # 更新 mtime：這份實體可能正要被孤兒回收（舊附件剛被刪），
+                # 寬限期要從「剛被重新引用」算起，不然新附件的 row 還沒寫進
+                # 去，實體就先被收走了
+                with contextlib.suppress(OSError):
+                    target.touch(exist_ok=True)
             else:
                 tmp.replace(target)
         finally:
@@ -17657,7 +18079,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         row = await (
             await db.execute(
                 "SELECT a.id, a.room_id, a.message_id, a.filename, a.mime,"
-                " a.size, a.created_at, p.display_name AS uploader_name"
+                " a.size, a.created_at, a.deleted_at,"
+                " p.display_name AS uploader_name"
                 " FROM attachment a LEFT JOIN participant p ON p.id=a.uploader_id"
                 " WHERE a.id=?",
                 (attachment_id,),
@@ -17668,7 +18091,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 附件跟著訊息走，門檻就跟著訊息一樣：非成員讀不到房內的檔案
         await _attachment_reader_or_403(row["room_id"], x_participant_id,
                                         host, x_session_key, row["id"])
+        if row["deleted_at"]:
+            raise _err(410, "attachment_deleted", "這個附件已經被刪除了")
         meta = dict(row)
+        meta.pop("deleted_at", None)
         meta["is_image"] = meta["mime"].startswith("image/")
         return {"attachment": meta}
 
@@ -17688,6 +18114,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(404, "attachment_not_found", "找不到這個附件")
         await _attachment_reader_or_403(row["room_id"], x_participant_id,
                                         host, x_session_key, row["id"])
+        if row["deleted_at"]:
+            raise _err(410, "attachment_deleted", "這個附件已經被刪除了")
         path = _blob_path(row["sha256"])
         if not path.exists():
             # metadata 在、實體不在：備份只帶走 db 沒帶 attachments/ 就會這樣，
@@ -18207,7 +18635,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             marks = ",".join("?" for _ in body.attachment_ids)
             rows_a = await (
                 await db.execute(
-                    f"SELECT id FROM attachment WHERE id IN ({marks}) AND room_id=?",
+                    f"SELECT id FROM attachment WHERE id IN ({marks}) AND room_id=?"
+                    f" AND deleted_at=''",
                     (*body.attachment_ids, row["room_id"]),
                 )
             ).fetchall()
@@ -21497,6 +21926,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 不經過 sweeper，但一樣會把實體留成孤兒
         await _purge_expired_rooms()
         await _sweep_orphan_blobs()
+        await _sweep_file_cleanup()
         # 逾時未 heartbeat 的執行器標 offline 並在房內講一句（§5.7）
         await _sweep_runners()
         # 過期 pending 指派
@@ -21679,12 +22109,23 @@ def create_app(config: Config | None = None) -> FastAPI:
                     continue
                 used = await (
                     await db.execute(
-                        "SELECT 1 FROM attachment WHERE sha256=? LIMIT 1", (blob.name,)
+                        "SELECT 1 FROM attachment WHERE sha256=?"
+                        " AND deleted_at='' LIMIT 1", (blob.name,)
                     )
                 ).fetchone()
                 if used is not None:
                     continue
                 try:
+                    # 🚨 上面那句 SELECT 有 await：這段時間裡一次同內容上傳
+                    # 可能已經完成（去重命中、touch 實體、寫入新 row），而
+                    # 上面讀的 mtime 是 await 之前的舊值。**unlink 之前同步
+                    # 重讀**，且重讀與 unlink 之間沒有 await——上傳那段
+                    # （exists → touch）也是同步的，所以不是整段在我們之前
+                    # （這裡看得到新 mtime），就是整段在我們之後（它會發現
+                    # 實體不在而重寫）。DB 的引用檢查沒辦法放進同步區（要
+                    # await），由這個 mtime 重讀頂替
+                    if blob.stat().st_mtime > cutoff:
+                        continue
                     blob.unlink()
                     removed += 1
                 except OSError:

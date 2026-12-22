@@ -61,6 +61,10 @@ class _BoardSettingsScreenState extends ConsumerState<BoardSettingsScreen> {
 
   /// 摘要間隔的選擇（秒）；null＝預設。載入後由 Hub 的值初始化。
   int? _digestSec;
+
+  /// 附件自動清理：開關與保留的週期數。載入後由 Hub 的值初始化。
+  bool _cleanupOn = false;
+  int _keepCycles = 2;
   bool _saving = false;
   bool _loadingMore = false;
 
@@ -114,6 +118,8 @@ class _BoardSettingsScreenState extends ConsumerState<BoardSettingsScreen> {
           _name.text = data.name;
           _description.text = data.description;
           _digestSec = data.digestIntervalSec;
+          _cleanupOn = data.fileCleanupEnabled;
+          _keepCycles = data.fileCleanupKeepCycles;
         }
       });
       _fillLogIfShort();
@@ -180,7 +186,40 @@ class _BoardSettingsScreenState extends ConsumerState<BoardSettingsScreen> {
       return;
     }
     final topic = _description.text.trim();
+    // 一按下就鎖住（按鈕與所有欄位在預覽、確認、PATCH 期間都停用），並把要送
+    // 的值**一次快照**：預覽、確認視窗講的數量、PATCH 送出的保留數是同一份，
+    // 不會有「預覽的是舊值、送出的是新值」的縫
+    if (_saving) return;
     setState(() => _saving = true);
+    final cleanupOn = _cleanupOn;
+    final keepCycles = _keepCycles;
+    final digestSec = _digestSec;
+    // 開關由關改開、或開著而保留數調低：會立刻刪附件，先問清楚。
+    // 只有清理欄位需要確認；其他欄位照原本一次儲存
+    final tightens = cleanupOn &&
+        (!data.fileCleanupEnabled || keepCycles < data.fileCleanupKeepCycles);
+    if (tightens) {
+      try {
+        final preview = await ref.read(boardsApiProvider).fileCleanupPreview(
+            _boardId,
+            sessionKey: _sessionKey,
+            keepCycles: keepCycles);
+        if (!mounted) return;
+        if (preview.count > 0 && !await _confirmCleanup(preview.count)) {
+          // 取消：不送，畫面維持使用者的選擇
+          if (mounted) setState(() => _saving = false);
+          return;
+        }
+      } on ApiException catch (e) {
+        // 預覽失敗不能默默直接儲存
+        if (mounted) {
+          setState(() => _saving = false);
+          _snack(_errorText(l10n, e));
+        }
+        return;
+      }
+      if (!mounted) return;
+    }
     try {
       // 只送改過的：改名會在每間掛接房留一則系統訊息，沒變的也送就是噪音
       await ref.read(boardsApiProvider).updateSettings(
@@ -189,14 +228,19 @@ class _BoardSettingsScreenState extends ConsumerState<BoardSettingsScreen> {
             name: name != data.name ? name : null,
             description: topic != data.description ? topic : null,
             digestIntervalSec:
-                _digestSec != data.digestIntervalSec ? _digestSec : null,
+                digestSec != data.digestIntervalSec ? digestSec : null,
             resetDigestInterval:
-                _digestSec == null && data.digestIntervalSec != null,
+                digestSec == null && data.digestIntervalSec != null,
+            fileCleanupEnabled:
+                cleanupOn != data.fileCleanupEnabled ? cleanupOn : null,
+            fileCleanupKeepCycles: keepCycles != data.fileCleanupKeepCycles
+                ? keepCycles
+                : null,
           );
       _dirty = false;
       _snack(l10n.roomSettingsSaved);
     } on ApiException catch (e) {
-      _snack(e.message);
+      _snack(_errorText(l10n, e));
     }
     // 離開頁面之後 ref 不能再用，重讀的事交給下次進來
     if (!mounted) return;
@@ -207,6 +251,43 @@ class _BoardSettingsScreenState extends ConsumerState<BoardSettingsScreen> {
     ref.invalidate(boardLibraryProvider);
     setState(() => _saving = false);
     await _load();
+  }
+
+  String _errorText(AppLocalizations l10n, ApiException e) =>
+      e.code == 'human_only' ? l10n.commonNoPermission : e.message;
+
+  /// 「會立刻刪除 N 個附件」。主要鈕是破壞性樣式。
+  Future<bool> _confirmCleanup(int count) async {
+    final s = context.uep;
+    final l10n = AppLocalizations.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: s.bgCard,
+        title: Text(l10n.boardSettingsCleanupConfirmTitle,
+            style: UepText.sectionTitle(color: s.inkTitle)),
+        content: SizedBox(
+          width: 420,
+          child: Text(l10n.boardSettingsCleanupConfirmBody(count),
+              style: UepText.serif(size: 14, color: s.inkSoft, height: 1.6)),
+        ),
+        actions: [
+          UepButton(
+            label: l10n.commonCancel,
+            variant: UepButtonVariant.outline,
+            small: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          UepButton(
+            label: l10n.boardSettingsCleanupConfirmAction,
+            variant: UepButtonVariant.danger,
+            small: true,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
   }
 
   @override
@@ -332,6 +413,54 @@ class _BoardSettingsScreenState extends ConsumerState<BoardSettingsScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(l10n.boardSettingsCleanupToggle,
+                      style: UepText.sans(size: 13.5, color: s.inkTitle)),
+                ),
+                Switch(
+                  key: const ValueKey('board-cleanup-toggle'),
+                  value: _cleanupOn,
+                  activeThumbColor: UepColors.gold,
+                  onChanged: editable
+                      ? (v) => setState(() {
+                            _cleanupOn = v;
+                            _dirty = true;
+                          })
+                      : null,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SettingsFieldLabel(l10n.boardSettingsCleanupKeep),
+            SettingsInputBox(
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<int>(
+                  key: const ValueKey('board-cleanup-keep'),
+                  value: _keepCycles,
+                  isExpanded: true,
+                  style: UepText.sans(size: 13, color: s.ink),
+                  dropdownColor: s.bgCard,
+                  items: [
+                    for (var n = 1; n <= 20; n++)
+                      DropdownMenuItem<int>(
+                          value: n,
+                          child: Text(l10n.boardSettingsCleanupKeepOption(n))),
+                  ],
+                  onChanged: (editable && _cleanupOn)
+                      ? (v) => setState(() {
+                            _keepCycles = v ?? _keepCycles;
+                            _dirty = true;
+                          })
+                      : null,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(l10n.boardSettingsCleanupHint(_keepCycles),
+                style: UepText.serif(size: 12.5, color: s.inkMute, height: 1.5)),
             if (data.ownerName.isNotEmpty) ...[
               const SizedBox(height: 18),
               Text(l10n.boardSettingsOwner(data.ownerName),

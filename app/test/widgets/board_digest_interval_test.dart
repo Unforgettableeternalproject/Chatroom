@@ -61,6 +61,8 @@ class _FakeBoardsApi extends BoardsApi {
     String? description,
     int? digestIntervalSec,
     bool resetDigestInterval = false,
+    bool? fileCleanupEnabled,
+    int? fileCleanupKeepCycles,
   }) async {
     saved.add({
       'sec': digestIntervalSec,

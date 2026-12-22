@@ -98,6 +98,13 @@ double estimateFocusOffset({
   return (ratio * maxExtent).clamp(0.0, maxExtent);
 }
 
+/// 送出訊息失敗要講的話。附件在撰寫期間被刪掉（Hub 回 422
+/// `attachment_not_available`）時講得出是附件的事，其餘用 Hub 的原話。
+String sendErrorText(BuildContext context, ApiException e) =>
+    e.code == 'attachment_not_available'
+        ? AppLocalizations.of(context).chatSendAttachmentGone
+        : e.message;
+
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key, required this.roomId, this.focusSeq});
 
@@ -776,8 +783,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         // 沒有聲音的：草稿留著（那是對的），但畫面什麼都不說，
         // 而使用者以為訊息送出去了（@審核用Codex-2 2026-09-03）
         if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(e.message)));
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(sendErrorText(context, e))));
         }
         rethrow;
       }
@@ -793,7 +800,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     } on ApiException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.message)));
+            .showSnackBar(SnackBar(content: Text(sendErrorText(context, e))));
       }
       rethrow;
     }

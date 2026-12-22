@@ -722,9 +722,11 @@ class CodexDispatcher {
             // 附件只放 metadata（內容在 Hub 的磁碟上）。不放的話收到通知的
             // agent 根本不知道有東西要看——訊息正文常常只寫「你看得到這張
             // 圖嗎」，把附件略掉等於把問題本身略掉。
-            if (last.attachments.isNotEmpty)
+            // 本體已刪的不放：收到的 agent 去取只會拿到 410
+            if (last.attachments.any((a) => !a.deleted))
               'attachments': [
                 for (final a in last.attachments)
+                  if (!a.deleted)
                   {
                     'id': a.id,
                     'filename': a.filename,

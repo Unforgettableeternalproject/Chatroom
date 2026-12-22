@@ -989,6 +989,8 @@ class BoardsApi {
     String? description,
     int? digestIntervalSec,
     bool resetDigestInterval = false,
+    bool? fileCleanupEnabled,
+    int? fileCleanupKeepCycles,
   }) =>
       unwrap(() async {
         await _dio.patch<Map<String, dynamic>>(
@@ -999,6 +1001,8 @@ class BoardsApi {
             // 秒數；resetDigestInterval 明確送 null＝改回 Hub 預設
             'digest_interval_sec': ?digestIntervalSec,
             if (resetDigestInterval) 'digest_interval_sec': null,
+            'file_cleanup_enabled': ?fileCleanupEnabled,
+            'file_cleanup_keep_cycles': ?fileCleanupKeepCycles,
           },
           options: Options(headers: {'X-Session-Key': sessionKey}),
         );
@@ -1198,6 +1202,40 @@ class BoardsApi {
           options: _actor(participantId, sessionKey),
         );
         return BoardFileUpdated.fromJson(res.data ?? const {});
+      });
+
+  /// 預覽自動清理：開啟或改成 [keepCycles] 會立刻清掉幾個附件（只讀）。
+  /// 超出 1–20 回 400 `invalid_file_cleanup_keep_cycles`。
+  Future<FileCleanupPreview> fileCleanupPreview(
+    String boardId, {
+    required String sessionKey,
+    int? keepCycles,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.get<Map<String, dynamic>>(
+          '/api/boards/$boardId/files/cleanup-preview',
+          queryParameters: {'keep_cycles': ?keepCycles},
+          options: Options(headers: {'X-Session-Key': sessionKey}),
+        );
+        return FileCleanupPreview.fromJson(res.data ?? const {});
+      });
+
+  /// 從檔案庫刪檔（`DELETE /api/boards/{id}/files/{attachment_id}`）。
+  ///
+  /// 本體一律刪除：所有板的階段掛接與檔案庫項目一起摘掉，聊天訊息裡那份
+  /// 顯示已刪除。會被退回的 code：403 `human_only`、404 `board_file_not_found`。
+  Future<BoardFileDeleted> deleteBoardFile(
+    String boardId,
+    String attachmentId, {
+    String? participantId,
+    String? sessionKey,
+  }) =>
+      unwrap(() async {
+        final res = await _dio.delete<Map<String, dynamic>>(
+          '/api/boards/$boardId/files/$attachmentId',
+          options: _actor(participantId, sessionKey),
+        );
+        return BoardFileDeleted.fromJson(res.data ?? const {});
       });
 
   /// 兩條身分都帶得上的 options。素材可以從房軸掛（聊天室裡的附件）也可以

@@ -84,6 +84,8 @@ class BoardFile {
     this.sourceRoom = const BoardFileSourceRoom(),
     this.stages = const [],
     this.reusable = true,
+    this.linkCount,
+    this.alsoUsedByBoards = 0,
   });
 
   final String attachmentId;
@@ -106,6 +108,14 @@ class BoardFile {
 
   /// 還掛得回階段。缺鍵時當作可以（舊 Hub 沒有這個欄位）。
   final bool reusable;
+
+  /// 目前掛在幾個階段（刪檔確認用）。缺鍵時退回 [stages] 的數量。
+  final int? linkCount;
+
+  /// 還有幾塊別的板的檔案庫也放著它（刪檔會一起清）。缺鍵為 0。
+  final int alsoUsedByBoards;
+
+  int get stageLinkCount => linkCount ?? stages.length;
 
   /// 清單上顯示的名字：顯示名優先，沒有就用檔名。
   String get label => displayName.isNotEmpty ? displayName : filename;
@@ -159,6 +169,8 @@ class BoardFile {
             if (e is Map<String, dynamic>) BoardFileStageRef.fromJson(e),
       ],
       reusable: (json['reusable'] as bool?) ?? true,
+      linkCount: (json['link_count'] as num?)?.toInt(),
+      alsoUsedByBoards: (json['also_used_by_boards'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -191,6 +203,24 @@ class BoardFileRegistered {
       boardSeq: json['board_seq'] as int?,
     );
   }
+}
+
+/// `DELETE /api/boards/{id}/files/{attachment_id}` 的回應。
+@immutable
+class BoardFileDeleted {
+  const BoardFileDeleted(
+      {this.removedLinks = 0, this.removedLibrary = 0, this.boardSeq});
+
+  final int removedLinks;
+  final int removedLibrary;
+  final int? boardSeq;
+
+  factory BoardFileDeleted.fromJson(Map<String, dynamic> json) =>
+      BoardFileDeleted(
+        removedLinks: (json['removed_links'] as num?)?.toInt() ?? 0,
+        removedLibrary: (json['removed_library'] as num?)?.toInt() ?? 0,
+        boardSeq: (json['board_seq'] as num?)?.toInt(),
+      );
 }
 
 /// `PATCH /api/boards/{id}/files/{attachment_id}` 的回應。

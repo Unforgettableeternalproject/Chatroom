@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/errors/api_exception.dart';
 import '../../core/theme/uep_theme.dart';
 import '../../core/theme/uep_tokens.dart';
 import '../../l10n/l10n.dart';
@@ -67,6 +68,27 @@ class _BoardFilesScreenState extends ConsumerState<BoardFilesScreen> {
         note: noteChanged ? r.note : null,
       ),
     );
+  }
+
+  /// 刪檔：先確認，再刪。404（已經不在庫裡）不當錯誤——清單已重抓，
+  /// 它自然會消失。
+  Future<void> _delete(
+      BoardActions actions, String boardId, BoardFile f) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final l10n = AppLocalizations.of(context);
+    if (!await confirmDeleteBoardFile(context, f) || !mounted) return;
+    final done = await runStageFileActionOn<bool>(messenger, () async {
+      try {
+        await actions.deleteBoardFile(boardId, f.attachmentId);
+        return true;
+      } on ApiException catch (e) {
+        if (e.code == 'board_file_not_found') return false;
+        rethrow;
+      }
+    });
+    if (done == true && messenger != null && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(l10n.boardFilesDeleted)));
+    }
   }
 
   Future<void> _toggleHidden(
@@ -196,6 +218,8 @@ class _BoardFilesScreenState extends ConsumerState<BoardFilesScreen> {
                   onEdit: !canWrite ? null : () => _edit(actions!, boardId, f),
                   onToggleHidden:
                       !canWrite ? null : () => _toggleHidden(actions!, boardId, f),
+                  onDelete:
+                      !canWrite ? null : () => _delete(actions!, boardId, f),
                   onAttach: !canWrite || snap == null
                       ? null
                       : () => attachBoardFileToStage(

@@ -9,6 +9,7 @@ class Attachment {
     required this.mime,
     required this.size,
     required this.isImage,
+    this.deleted = false,
   });
 
   final String id;
@@ -18,6 +19,9 @@ class Attachment {
   final String mime;
   final int size;
   final bool isImage;
+
+  /// 本體已刪（檔案庫刪檔或自動清理）。顯示成「已刪除」，不再發任何請求。
+  final bool deleted;
 
   /// 人看得懂的大小。
   String get readableSize {
@@ -34,5 +38,6 @@ class Attachment {
         // is_image 由 Hub 判定；缺席時（舊版 Hub）從 mime 推
         isImage: (json['is_image'] as bool?) ??
             ((json['mime'] as String?) ?? '').startsWith('image/'),
+        deleted: json['deleted'] == true,
       );
 }
