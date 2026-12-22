@@ -31,6 +31,16 @@ AppPlatform? detectAppPlatform() {
   return null;
 }
 
+/// 桌面才掛 OS 檔案拖放（desktop_drop）。它只實作 windows／macos／linux／web，
+/// 在 Android 上掛了會在通道呼叫時炸 MissingPluginException；Web 沒有本機
+/// 路徑可上傳，也不掛。讀 [defaultTargetPlatform]，測試可用
+/// `debugDefaultTargetPlatformOverride` 切換。
+bool get supportsDesktopFileDrop =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.linux);
+
 /// 平台的唯一入口。測試覆寫它來扮演另一個平台。
 final appPlatformProvider =
     Provider<AppPlatform?>((ref) => detectAppPlatform());

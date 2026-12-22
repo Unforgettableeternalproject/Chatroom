@@ -38,6 +38,7 @@ class AppConfig {
     this.closeToTray = true,
     this.devMode = false,
     this.celebrationMode = false,
+    this.notifySound = true,
     this.splashText = '',
     this.leftPaneWidth = kLeftPaneDefaultWidth,
     this.rightPaneWidth = kRightPaneDefaultWidth,
@@ -65,6 +66,7 @@ class AppConfig {
         closeToTray: settings.closeToTray,
         devMode: settings.devMode,
         celebrationMode: settings.celebrationMode,
+        notifySound: settings.notifySound,
         splashText: settings.splashText,
         leftPaneWidth: settings.leftPaneWidth,
         rightPaneWidth: settings.rightPaneWidth,
@@ -92,6 +94,9 @@ class AppConfig {
 
   /// 慶祝模式：即時事件發生時放彩花與音效。
   final bool celebrationMode;
+
+  /// 通知音效：OS 通知送出時 app 自己播提示音；套用在 [LocalNotifier]。
+  final bool notifySound;
 
   /// 啟動 Loading 字樣（一行一則，空＝預設）；啟動時讀一次，下次啟動生效。
   final String splashText;
@@ -124,6 +129,7 @@ class AppConfig {
     bool? closeToTray,
     bool? devMode,
     bool? celebrationMode,
+    bool? notifySound,
     String? splashText,
     double? leftPaneWidth,
     double? rightPaneWidth,
@@ -141,6 +147,7 @@ class AppConfig {
         closeToTray: closeToTray ?? this.closeToTray,
         devMode: devMode ?? this.devMode,
         celebrationMode: celebrationMode ?? this.celebrationMode,
+        notifySound: notifySound ?? this.notifySound,
         splashText: splashText ?? this.splashText,
         leftPaneWidth: leftPaneWidth ?? this.leftPaneWidth,
         rightPaneWidth: rightPaneWidth ?? this.rightPaneWidth,
@@ -203,6 +210,12 @@ class AppConfigNotifier extends Notifier<AppConfig> {
   Future<void> setDevMode(bool v) async {
     await _settings.setDevMode(v);
     state = state.copyWith(devMode: v);
+  }
+
+  /// 通知音效。落盤後更新快照，播放端即時讀快照判斷。
+  Future<void> setNotifySound(bool v) async {
+    await _settings.setNotifySound(v);
+    state = state.copyWith(notifySound: v);
   }
 
   /// 慶祝模式。落盤後更新快照，觸發端即時讀快照判斷。

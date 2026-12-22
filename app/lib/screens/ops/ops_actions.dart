@@ -339,6 +339,8 @@ String _dispatchError(AppLocalizations l10n, ApiException e) =>
       'run_daily_quota_exceeded' => e.message,
       'run_queue_cap_exceeded' => e.message,
       'room_not_ops' => l10n.opsErrorRoomNotOps,
+      // 週期上過板就鎖定：它底下的卡不能再派
+      'objective_release_locked' => l10n.boardErrorObjectiveReleaseLocked,
       // 工作房一次性綁定工作區之後的兩種退法（契約 2026-09-21）。**處置
       // 不一樣**：沒綁是去找房主，綁錯邊是這張卡根本不該派到這間房——
       // 講成同一句「派工失敗」等於什麼都沒說

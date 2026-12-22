@@ -20,6 +20,7 @@ import '../../l10n/l10n.dart';
 import '../../state/app_providers.dart';
 import '../../core/logging/redacting_logger.dart';
 import '../../notifications/codex_dispatcher.dart';
+import '../../notifications/notification_sound.dart';
 import '../../state/notification_providers.dart';
 import '../../widgets/kind_badge.dart';
 import '../../widgets/settings_form.dart';
@@ -641,6 +642,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               ref.read(notificationCenterProvider).mode = v;
               setState(() {});
             },
+          ),
+        ]),
+        const SizedBox(height: 22),
+        Row(children: [
+          Expanded(
+            child: Text(l10n.settingsNotifySoundLabel,
+                style: UepText.sans(size: 13.5, color: s.inkTitle)),
+          ),
+          TextButton(
+            onPressed: () => unawaited(ref.read(notificationSoundProvider).play()),
+            child: MonoLabel(l10n.settingsNotifySoundPreview, size: 9),
+          ),
+          Switch(
+            value: config.notifySound,
+            activeThumbColor: UepColors.gold,
+            activeTrackColor: UepColors.gold.withValues(alpha: .28),
+            onChanged: (v) =>
+                ref.read(appConfigProvider.notifier).setNotifySound(v),
           ),
         ]),
         if (ref.watch(closeToTraySupportedProvider)) ...[

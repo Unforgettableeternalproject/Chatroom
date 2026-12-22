@@ -414,7 +414,13 @@ chatroom_board_attach(board_id, room_id)            # 把板掛到一間房（de
 chatroom_stage_files(checklist_id, room_id=…)       # 這個階段有哪些素材
 chatroom_stage_file_add(checklist_id, attachment_id, note="登入頁截圖", room_id=…)
 chatroom_stage_file_note(checklist_id, file_id, note="改成這句", room_id=…)
+chatroom_stage_commits(checklist_id, room_id=…)     # 這個階段記錄到的 commit（只讀）
+chatroom_board_files(room_id=…)                     # 這塊板用過哪些檔（檔案庫）
 ```
+
+**檔案庫**記得這塊板用過的每一份檔：素材從階段卸除後仍留在庫裡，拿
+`chatroom_board_files` 列出的 `attachment_id` 交給 `chatroom_stage_file_add`
+就能重用到別的階段，不必重傳。隱藏的檔預設不列（`include_hidden=True` 才含）。
 
 ⚠️ **要圖要規格就問階段素材，不要掃整間房的歷史附件**——常駐的工作房裡
 混著前幾輪的東西，掃出來的多半不是這次要用的那一份。產出要給下一輪看的
@@ -571,6 +577,8 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
   的週期**可以 `reopen`（`verified` → `active`，與人類送審後打回同一條轉
   移）並在其下新增一個「上板阻擋：<週期名>」階段，然後在房裡報告並 mention
   人類；其他 agent 一律不放寬。人類處理完重新送審、確認時會再次上板。
+  週期若已經有東西上過版就打不回（409 `objective_release_locked`），修復
+  agent 要在報告裡講清楚並 mention 人類。
   `objective.release.reason` 此時是 `release_blocked_reopened`。
 - **上板狀態怎麼算。** `objective.release.status` 是有效狀態：`release_fix`
   done ＝ done（release 沒成功但 fix 修好時 reason 是 `release_fixed`）；
@@ -580,6 +588,37 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
   （含失敗、被取消）一律視為已處理：不擋完成、不觸發 fix，那個週期也不再提供
   上板（409 `release_legacy_closed`）；`objective.release.status` 是 `legacy`
   （原狀態在 `legacy_status`）。上線前從沒上板過的 verified 週期仍可上板。
+- **挑選上板（1.3.1）。** 週期底下的階段有 commit 紀錄（執行器終局回報帶
+  的 `commits`）時，上板不再整條合併，而是**挑選模式**：人類勾的是**階段**
+  （請求的 `stages`，階段 id；必填且非空），Hub 依階段從資料庫組出要撿的
+  commit 清單（不收呼叫端給的 sha），執行器照清單 cherry-pick 到穩定分支。
+  沒有 commit 紀錄的週期維持整條合併，帶 `stages` 會 422
+  `release_stages_not_applicable`；挑選模式漏帶則 422 `release_stages_required`。
+  `GET .../release/candidates` 在挑選模式多帶 `mode=pick`、`stages`（每個階段
+  的 `state`：`released`／`partial`／`pending`／`skipped`；沒有 commit 的階段
+  也是 `pending`，`selectable` 為 false，只能不上版或延期）、
+  `merge_commits`（merge commit 只警示，不可選、不計入）、`stage_deps`
+  （依賴提示）、`remaining`、`untracked_runs`（換版前跑的、沒有 commit 紀錄
+  所以不會被帶上去的 run）。勾的階段在某個 repo 有 commit、請求卻沒帶那個
+  repo ⇒ 409 `release_repo_missing`。執行器回報帶 `picked` 的 repo 才算推上
+  去，Hub 據此把 commit 標成已上版；部分 repo 失敗時階段是 `partial`，之後
+  只會帶尚未上版的。週期物件有 `release_mode`（`pick`／`merge`）、
+  `release_locked`、`release_remaining`，階段物件有 `release_state`。
+- **上過版就鎖定（只限挑選模式）。** 週期只要有任何 commit 被標成已上版，
+  就不能再打回、也不能再派 ticket／stage：`reopen`（人類與 `release_fix` 都一樣）、在它底下新增階段或
+  卡、隨手記落進它，都是 409 `objective_release_locked`。沒上完的階段只剩兩
+  個**人類專用**的出口（要在掛著這塊板的工作房裡）：`POST
+  /api/board/checklists/{id}/release-skip`（`reason` 必填；`DELETE` 取消）標成
+  不上版（`pending` 與 `partial` 都可以，`partial` 是「剩下的不上」，已上版
+  的標記保留，`released_count` 說明有幾顆已上去），或 `POST
+  .../release-defer`（`objective_id`）整個延到同一塊板的另一個進行中週期
+  （只給 `pending`）。挑選上版需要執行器宣告 `release_pick`，否則上版請求
+  409 `release_runner_unsupported`，候選的 `pick_supported` 是 false。
+  鎖定且挑選模式的週期，`complete` 還要週期內每個現存的階段（含沒有
+  commit 的；已延走的不算）都是 `released` 或 `skipped`，否則 409
+  `release_stages_pending`。tag 在這塊板過去的上板裡對同一 repo 用過時，
+  請求要帶 `move_tag: true`（人類確認過要移動）才放行，否則 409
+  `release_tag_exists`（`tag`、`repos`）。
 
 ## 9.8 你是一個 run（遠端派工的單次任務）時
 
@@ -637,6 +676,14 @@ task）一律落在使用中的那一頁。使用中的頁照一般週期的流�
 `stage` 派工（`ref` 是階段不是卡）要另外帶 `task_id`，指你自己在那個階段
 底下開的那張卡。做完這一支就**結束你的回合**，不要再多做一步——執行器會
 替你建下一棒，它開場會先讀那張卡。
+
+**investigate 把結論留在 Jira 票上**：只有任務 prompt 列出票號的調查才有這個
+權限，而且流程固定——先把草稿寫成檔、貼進房裡、用 `chatroom_ask_human`
+（設 timeout）問人類，**人類明確同意才**用 `acli jira workitem comment create
+--key <票號> --body-file <草稿檔>` 發出；拒絕或逾時就不發，草稿與原因寫進回房
+報告。發出成功後呼叫 `chatroom_jira_comment_record(run_id, jira_key)` 留一筆
+紀錄（防止下一輪重複發）。⚠️ 執行器的守衛只驗證票號、旗標與草稿檔位置，
+**驗證不了人類有沒有同意**——那一步靠你照做。
 
 想知道「現在誰在跑、排幾個、限額狀態」用 `chatroom_runs`；單筆的稽核串
 （每一次狀態變化與原因）用 `chatroom_run`。

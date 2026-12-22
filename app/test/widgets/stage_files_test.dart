@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:chatroom_app/api/attachments_api.dart';
 import 'package:chatroom_app/api/board_api.dart';
@@ -11,8 +11,10 @@ import 'package:chatroom_app/state/app_providers.dart';
 import 'package:chatroom_app/state/board_providers.dart';
 import 'package:chatroom_app/state/messages_providers.dart';
 import 'package:chatroom_app/widgets/stage_files.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -399,6 +401,174 @@ void main() {
     });
   });
 
+  group('拖放素材', () {
+    late Directory tmp;
+    setUp(() => tmp = Directory.systemTemp.createTempSync('stage_drop_'));
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    String mk(String name) {
+      final f = File('${tmp.path}${Platform.pathSeparator}$name')
+        ..writeAsStringSync('x');
+      return f.path;
+    }
+
+    test('資料夾與讀不到的項目略過，其餘照留', () {
+      final a = mk('a.log');
+      final b = mk('b.png');
+      final dir = Directory('${tmp.path}${Platform.pathSeparator}sub')
+        ..createSync();
+      final got = stageDropCandidates([
+        DropItemFile(a),
+        DropItemDirectory(dir.path, const []),
+        // 一般路徑但其實是資料夾（平台沒標成 Directory 的情況）
+        DropItemFile(dir.path),
+        DropItemFile('${tmp.path}${Platform.pathSeparator}gone.txt'),
+        DropItemFile(b),
+      ]);
+      expect(got.map((e) => e.name), ['a.log', 'b.png']);
+    });
+
+    test('共用函式：多檔依序上傳並掛上；其中一份失敗不擋其餘', () async {
+      final uploads = _FailingAttachmentsApi(failOn: 'b.png');
+      final boards = _RecordingBoardsApi();
+      final container = ProviderContainer(overrides: [
+        boardsApiProvider.overrideWithValue(boards),
+        attachmentsApiProvider.overrideWithValue(uploads),
+        identityProvider.overrideWith((ref, roomId) async =>
+            (participantId: 'p-$roomId', displayName: '艾斯維爾')),
+        initialConfigProvider.overrideWithValue(const AppConfig(
+          serverUrl: 'http://hub.test',
+          token: 'tok',
+          themeMode: ThemeModePref.dark,
+          preferredName: 'Bernie',
+          deviceKey: 'device-key',
+        )),
+      ]);
+      addTearDown(container.dispose);
+
+      await attachStageFilePaths(
+        container: container,
+        messenger: null,
+        boardId: 'b1',
+        checklistId: 'c1',
+        roomId: 'r1',
+        actions: container.read(_roomActionsProvider),
+        files: [
+          (path: 'x/a.log', name: 'a.log'),
+          (path: 'x/b.png', name: 'b.png'),
+          (path: 'x/c.txt', name: 'c.txt'),
+        ],
+      );
+
+      expect(uploads.uploaded, ['a.log', 'b.png', 'c.txt']);
+      expect(boards.attached,
+          [('b1', 'c1', 'up-a.log'), ('b1', 'c1', 'up-c.txt')]);
+    });
+
+    testWidgets('dropAttachStageFiles：只送出真的檔案', (tester) async {
+      final uploads = _RecordingAttachmentsApi();
+      final boards = _RecordingBoardsApi();
+      final a = mk('a.log');
+      final dir = Directory('${tmp.path}${Platform.pathSeparator}sub')
+        ..createSync();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          boardsApiProvider.overrideWithValue(boards),
+          attachmentsApiProvider.overrideWithValue(uploads),
+          identityProvider.overrideWith((ref, roomId) async =>
+              (participantId: 'p-$roomId', displayName: '艾斯維爾')),
+        ],
+        child: MaterialApp(
+          home: Consumer(
+            builder: (context, ref, _) => TextButton(
+              onPressed: () => dropAttachStageFiles(
+                context,
+                boardId: 'b1',
+                checklistId: 'c1',
+                roomId: 'r1',
+                actions: ref.read(_roomActionsProvider),
+                items: [DropItemFile(a), DropItemDirectory(dir.path, const [])],
+              ),
+              child: const Text('drop'),
+            ),
+          ),
+        ),
+      ));
+      await tester.runAsync(() async {
+        await tester.tap(find.text('drop'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      expect(uploads.uploaded, ['a.log']);
+      expect(boards.attached, [('b1', 'c1', 'up-a.log')]);
+    });
+
+    group('StageFileDropTarget', () {
+      Widget host(void Function(List<DropItem>)? onDrop) => MaterialApp(
+            home: StageFileDropTarget(
+                onDrop: onDrop, child: const Text('stage')),
+          );
+
+      for (final p in [
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      ]) {
+        testWidgets('桌面（${p.name}）且可新增時才掛 DropTarget', (tester) async {
+          debugDefaultTargetPlatformOverride = p;
+          await tester.pumpWidget(host((_) {}));
+          expect(find.byType(DropTarget), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+
+      for (final p in [TargetPlatform.android, TargetPlatform.iOS]) {
+        testWidgets('非桌面（${p.name}）不掛', (tester) async {
+          debugDefaultTargetPlatformOverride = p;
+          await tester.pumpWidget(host((_) {}));
+          expect(find.byType(DropTarget), findsNothing);
+          expect(find.text('stage'), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+
+      testWidgets('不能新增（onDrop 為 null，凍結／唯讀）時不掛', (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        await tester.pumpWidget(host(null));
+        expect(find.byType(DropTarget), findsNothing);
+        expect(find.text('stage'), findsOneWidget);
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      testWidgets('放下時把檔案交給 onDrop；懸停高亮進出', (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        List<DropItem>? got;
+        await tester.pumpWidget(host((items) => got = items));
+        final target = tester.widget<DropTarget>(find.byType(DropTarget));
+        final f = DropItemFile('x/a.log');
+        final d = DropDoneDetails(files: [f], localPosition: Offset.zero,
+            globalPosition: Offset.zero);
+        BoxDecoration deco() => tester
+            .widget<DecoratedBox>(find
+                .descendant(
+                    of: find.byType(DropTarget),
+                    matching: find.byType(DecoratedBox))
+                .first)
+            .decoration as BoxDecoration;
+
+        expect(deco().color, isNull);
+        target.onDragEntered!(DropEventDetails(
+            localPosition: Offset.zero, globalPosition: Offset.zero));
+        await tester.pump();
+        expect(deco().color, isNotNull);
+        target.onDragDone!(d);
+        await tester.pump();
+        expect(got, [f]);
+        expect(deco().color, isNull);
+        debugDefaultTargetPlatformOverride = null;
+      });
+    });
+  });
+
   group('卸除素材（續）', () {
     testWidgets('沒有動作可用時不畫卸除鈕——按下去只會是一個必定失敗的請求',
         (tester) async {
@@ -568,5 +738,28 @@ class _RecordingBoardsApi extends BoardsApi {
       mime: '',
       size: 0,
     );
+  }
+}
+
+/// 指定檔名上傳時回 413 的假件，其餘照常。
+class _FailingAttachmentsApi extends _RecordingAttachmentsApi {
+  _FailingAttachmentsApi({required this.failOn});
+
+  final String failOn;
+
+  @override
+  Future<UploadedAttachment> uploadPath(
+    String roomId, {
+    required String participantId,
+    required String path,
+    required String filename,
+    String? mime,
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final r = await super.uploadPath(roomId,
+        participantId: participantId, path: path, filename: filename);
+    if (filename == failOn) throw const AttachmentTooLargeException('太大');
+    return r;
   }
 }

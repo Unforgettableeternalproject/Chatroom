@@ -297,6 +297,44 @@ def test_handoff_403_does_not_read_as_a_lost_identity(in_room):
     assert out.get("need_rejoin") is not True
 
 
+# ---------- chatroom_jira_comment_record ----------
+
+
+def test_jira_comment_record_posts_the_key_with_room_identity(in_room):
+    seen = {}
+
+    def record(request):
+        seen["body"] = _body(request)
+        seen["pid"] = request.headers.get("X-Participant-Id")
+        import httpx
+        return httpx.Response(200, json={"ok": True, "board_seq": 9})
+
+    in_room.on("POST", "/api/runs/r1/jira-comments", record)
+    out = srv.chatroom_jira_comment_record("r1", " ABC-12 ", room_id=ROOM)
+    assert out["ok"] is True and out["board_seq"] == 9
+    # body 只有票號：沒有任何欄位能指到別張卡
+    assert seen["body"] == {"jira_key": "ABC-12"}
+    assert seen["pid"] == PID
+
+
+def test_jira_comment_record_refuses_an_empty_key_without_calling_hub(
+        in_room):
+    out = srv.chatroom_jira_comment_record("r1", "  ", room_id=ROOM)
+    assert out["ok"] is False
+    assert in_room.calls == []
+
+
+@pytest.mark.parametrize("code", ["run_identity_required", "investigate_only"])
+def test_jira_comment_record_403_is_not_a_lost_identity(in_room, code):
+    """不是這筆 run 的 agent、或不是調查派工——重新 join 沒有用。"""
+    in_room.error("POST", "/api/runs/r1/jira-comments", 403,
+                  {"code": code, "message": "Hub 的說明"})
+    out = srv.chatroom_jira_comment_record("r1", "ABC-12", room_id=ROOM)
+    assert out["ok"] is False
+    assert out.get("need_rejoin") is not True
+    assert "Hub 的說明" in out["reason"]
+
+
 # ---------- 沒有身分時的處置 ----------
 
 

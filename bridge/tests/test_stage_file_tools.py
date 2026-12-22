@@ -68,3 +68,47 @@ def test_both_ids_or_neither_is_refused(fake_hub):
 
     neither = srv.chatroom_stage_file_add(STAGE, "a1")
     assert neither["ok"] is False and "room_id" in neither["reason"]
+
+
+def test_stage_commits_hits_the_commits_path(fake_hub):
+    fake_hub.json("GET", f"/api/boards/{BOARD}/checklists/{STAGE}/commits",
+                  {"commits": [{"repo": "hub", "sha": "a" * 40}]})
+    out = srv.chatroom_stage_commits(STAGE, board_id=BOARD)
+    assert out["commits"][0]["repo"] == "hub"
+    assert out["resolved_board_id"] == BOARD
+    assert fake_hub.calls[-1].method == "GET"
+    assert fake_hub.calls[-1].url.path == (
+        f"/api/boards/{BOARD}/checklists/{STAGE}/commits")
+
+
+def test_board_files_lists_the_library_by_board_id(fake_hub):
+    fake_hub.json("GET", f"/api/boards/{BOARD}/files",
+                  {"board_id": BOARD,
+                   "files": [{"attachment_id": "a1", "filename": "login.png",
+                              "hidden": False, "stages": []}]})
+    out = srv.chatroom_board_files(board_id=BOARD)
+    assert [f["attachment_id"] for f in out["files"]] == ["a1"]
+    assert out["resolved_board_id"] == BOARD
+    call = fake_hub.calls[-1]
+    assert call.method == "GET"
+    assert call.url.path == f"/api/boards/{BOARD}/files"
+    assert "include_hidden" not in call.url.params
+
+
+def test_board_files_include_hidden_and_room_resolution(fake_hub):
+    _join(fake_hub)
+    fake_hub.json("GET", f"/api/rooms/{ROOM}/board",
+                  {"board_id": BOARD, "board_seq": 1, "full": True,
+                   "tasks": []})
+    fake_hub.json("GET", f"/api/boards/{BOARD}/files",
+                  {"board_id": BOARD, "files": []})
+    out = srv.chatroom_board_files(room_id=ROOM, include_hidden=True)
+    assert out["resolved_board_id"] == BOARD
+    call = fake_hub.calls[-1]
+    assert call.url.path == f"/api/boards/{BOARD}/files"
+    assert call.url.params["include_hidden"] == "1"
+
+
+def test_board_files_both_ids_refused(fake_hub):
+    both = srv.chatroom_board_files(board_id=BOARD, room_id=ROOM)
+    assert both["ok"] is False and "只能給一個" in both["reason"]

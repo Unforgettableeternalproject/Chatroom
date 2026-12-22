@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/host_reason.dart';
+import '../../core/platform/app_platform.dart' show supportsDesktopFileDrop;
 import '../../widgets/host_reason.dart';
 import '../../core/config/app_settings.dart';
 import '../../core/errors/api_exception.dart';
@@ -1489,12 +1490,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// 上掛了會在通道呼叫時炸 MissingPluginException——那是「有支援才掛」而不是
   /// 「掛了再處理錯誤」的情境。
   Widget _withDropTarget(UepSurface s, Widget child) {
-    final isDesktop =
-        !kIsWeb &&
-        (defaultTargetPlatform == TargetPlatform.windows ||
-            defaultTargetPlatform == TargetPlatform.macOS ||
-            defaultTargetPlatform == TargetPlatform.linux);
-    if (!isDesktop) return child;
+    if (!supportsDesktopFileDrop) return child;
     return DropTarget(
       onDragEntered: (_) => setState(() => _dragging = true),
       onDragExited: (_) => setState(() => _dragging = false),

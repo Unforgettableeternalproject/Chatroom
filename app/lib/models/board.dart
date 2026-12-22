@@ -84,12 +84,27 @@ class BoardObjective {
     this.release,
     this.kind,
     this.pageNo = 0,
+    this.releaseMode,
+    this.releaseLocked = false,
+    this.releaseRemaining = 0,
   });
 
   final String id;
   final String roomId;
   final String title;
   final String description;
+
+  /// 上板模式：`pick`（按階段挑）或 `merge`（整條合併）。
+  /// **null＝Hub 沒回這個欄位**（舊 Hub），行為同 `merge`。
+  final String? releaseMode;
+
+  /// 已經有東西上過板：不能打回，也不能再加內容。
+  final bool releaseLocked;
+
+  /// 挑選模式下還有幾個階段待上板（pending／partial）。
+  final int releaseRemaining;
+
+  bool get isPickRelease => releaseMode == 'pick';
 
   /// Hub 的週期種類：`''` 一般週期、`'inbox'` 未分類的一頁。
   ///
@@ -157,7 +172,26 @@ class BoardObjective {
 
   /// 要不要顯示「上板」入口：只有已確認（verified）且從沒上板過（補上板）。
   /// 沒有「重新上板」：失敗後打回、重新送審→確認時由 Hub 再次上板。
-  bool get canOfferRelease => status == 'verified' && release == null;
+  ///
+  /// 挑選模式不同：階段可以分幾次上，所以只要還有階段待上板（
+  /// [releaseRemaining]）就給入口，已上過板也一樣；只有上板還在跑時收起來。
+  bool get canOfferRelease => isPickRelease
+      ? status == 'verified' &&
+          releaseRemaining > 0 &&
+          !(release?.inProgress ?? false)
+      : status == 'verified' && release == null;
+
+  /// 週期已上過板、而且沒有進行中的上板：階段才能標成不上板或移走
+  /// （Hub `release_not_locked`／`release_in_progress`）。
+  bool get canOfferReleaseExits =>
+      status == 'verified' &&
+      releaseLocked &&
+      !(release?.inProgress ?? false);
+
+  /// 已上過板、卻還有階段沒處理：Hub 對 complete 回 409
+  /// `release_stages_pending`。
+  bool get completeBlockedByStages =>
+      status == 'verified' && releaseLocked && releaseRemaining > 0;
 
   /// 上次上板失敗、週期停在 verified（提示用：打回後重新送審即可再次上板）。
   bool get lastReleaseFailed =>
@@ -165,8 +199,18 @@ class BoardObjective {
 
   /// 有上板記錄、而最近一筆不是成功：Hub 對 complete 回 409
   /// `release_not_done`，完成按鈕要停用。從沒上板過的週期不受影響。
+  ///
+  /// 挑選模式、已上過板、每個階段都處理完（上板或不上板）時，Hub 放行：
+  /// 每顆 commit 都已確認推上穩定分支，再要求「最近一次上板成功」只會讓週期
+  /// 永遠完成不了。
   bool get completeBlockedByRelease =>
-      release != null && release!.status != 'done' && !release!.legacy;
+      release != null &&
+      release!.status != 'done' &&
+      !release!.legacy &&
+      !(isPickRelease &&
+          releaseLocked &&
+          releaseRemaining == 0 &&
+          !release!.inProgress);
 
   factory BoardObjective.fromJson(Map<String, dynamic> json) => BoardObjective(
     id: json['id'] as String,
@@ -191,6 +235,9 @@ class BoardObjective {
         ? ObjectiveRelease.fromJson(
             Map<String, dynamic>.from(json['release'] as Map))
         : null,
+    releaseMode: json['release_mode'] as String?,
+    releaseLocked: json['release_locked'] == true,
+    releaseRemaining: (json['release_remaining'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -221,6 +268,10 @@ class BoardChecklist {
     this.deleted = false,
     this.createdAt = '',
     this.files = const [],
+    this.releaseState,
+    this.releaseSkipReason = '',
+    this.releaseReleasedCount,
+    this.releaseRequiredCount,
   });
 
   final String id;
@@ -252,6 +303,17 @@ class BoardChecklist {
   /// ——與真的沒有掛任何東西長得一樣，而那正是對的：讀不到與沒有，在
   /// 使用者要做的下一件事上沒有差別，但讓整塊板讀不出來有。
   final List<StageFile> files;
+
+  /// 挑選上板的狀態：released／partial／pending／skipped／none。
+  /// **null＝不是挑選模式**（或舊 Hub）。
+  final String? releaseState;
+
+  /// 標成不上板的理由；沒標記為空字串。
+  final String releaseSkipReason;
+
+  /// 必要集合內已上板／總顆數；null＝不是挑選模式。
+  final int? releaseReleasedCount;
+  final int? releaseRequiredCount;
 
   bool get isDone => status == 'done';
 
@@ -290,6 +352,10 @@ class BoardChecklist {
     boardSeq: (json['board_seq'] as int?) ?? 0,
     createdAt: (json['created_at'] as String?) ?? '',
     files: StageFile.listFrom(json['files']),
+    releaseState: json['release_state'] as String?,
+    releaseSkipReason: (json['release_skip_reason'] as String?) ?? '',
+    releaseReleasedCount: (json['release_released_count'] as num?)?.toInt(),
+    releaseRequiredCount: (json['release_required_count'] as num?)?.toInt(),
   );
 }
 

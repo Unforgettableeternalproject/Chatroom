@@ -253,6 +253,14 @@
   "@settingsNotifyOff": {
     "description": "通知模式：關閉"
   },
+  "settingsNotifySoundLabel": "通知音效",
+  "@settingsNotifySoundLabel": {
+    "description": "個人化分頁：通知提示音開關"
+  },
+  "settingsNotifySoundPreview": "試聽",
+  "@settingsNotifySoundPreview": {
+    "description": "通知提示音的試聽按鈕"
+  },
   "settingsCodexThreadHint": "覆寫 thread id（選填）",
   "@settingsCodexThreadHint": {
     "description": "Codex thread id 欄位的提示文字"
@@ -8545,7 +8553,7 @@
   "@helpOpsSyncRow1A": {
     "description": "說明頁文案"
   },
-  "helpOpsSyncRow1B": "先 `fetch`，再用 `pull --ff-only` 快轉",
+  "helpOpsSyncRow1B": "先 `fetch`，再用 `merge --ff-only` 快轉",
   "@helpOpsSyncRow1B": {
     "description": "說明頁文案"
   },
@@ -9778,5 +9786,394 @@
   "readonlyShownNote": "請立即複製保存這個權杖。",
   "@readonlyShownNote": {
     "description": "唯讀權杖只顯示一次的提醒"
+  },
+  "boardFilesTitle": "檔案庫",
+  "@boardFilesTitle": {
+    "description": "任務板檔案庫：頁首入口與頁標題"
+  },
+  "boardFilesSearchHint": "搜尋名稱或備註",
+  "@boardFilesSearchHint": {
+    "description": "檔案庫：搜尋框提示"
+  },
+  "boardFilesShowHidden": "顯示已隱藏",
+  "@boardFilesShowHidden": {
+    "description": "檔案庫：顯示已隱藏的切換"
+  },
+  "boardFilesUpload": "上傳檔案",
+  "@boardFilesUpload": {
+    "description": "檔案庫：上傳按鈕（只有房軸有）"
+  },
+  "boardFilesEmpty": "檔案庫還沒有檔案",
+  "@boardFilesEmpty": {
+    "description": "檔案庫：空狀態"
+  },
+  "boardFilesNoMatch": "沒有符合的檔案",
+  "@boardFilesNoMatch": {
+    "description": "檔案庫：搜尋沒有結果"
+  },
+  "boardFilesHiddenTag": "已隱藏",
+  "@boardFilesHiddenTag": {
+    "description": "檔案庫：已隱藏標籤"
+  },
+  "boardFilesSourceRoom": "來源：{name}",
+  "@boardFilesSourceRoom": {
+    "description": "檔案庫：來源房名稱",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "boardFilesSourceArchived": "來源房已封存",
+  "@boardFilesSourceArchived": {
+    "description": "檔案庫：來源房已封存標籤"
+  },
+  "boardFilesSourceDetached": "來源房已解除",
+  "@boardFilesSourceDetached": {
+    "description": "檔案庫：來源房已不掛在這塊板上的標籤"
+  },
+  "boardFilesOnStages": "掛在 {titles}",
+  "@boardFilesOnStages": {
+    "description": "檔案庫：這份檔目前掛在哪些階段",
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "boardFilesAttachToStage": "掛到階段",
+  "@boardFilesAttachToStage": {
+    "description": "檔案庫：掛到階段按鈕"
+  },
+  "boardFilesEdit": "改名與備註",
+  "@boardFilesEdit": {
+    "description": "檔案庫：改顯示名與備註"
+  },
+  "boardFilesDisplayNameLabel": "顯示名",
+  "@boardFilesDisplayNameLabel": {
+    "description": "檔案庫：顯示名欄位標籤"
+  },
+  "boardFilesDisplayNameHint": "留白則用檔名",
+  "@boardFilesDisplayNameHint": {
+    "description": "檔案庫：顯示名欄位提示"
+  },
+  "boardFilesNoteLabel": "備註",
+  "@boardFilesNoteLabel": {
+    "description": "檔案庫：備註欄位標籤"
+  },
+  "boardFilesHide": "隱藏",
+  "@boardFilesHide": {
+    "description": "檔案庫：隱藏按鈕"
+  },
+  "boardFilesUnhide": "取消隱藏",
+  "@boardFilesUnhide": {
+    "description": "檔案庫：取消隱藏按鈕"
+  },
+  "boardFilesPickFromLibrary": "從檔案庫挑",
+  "@boardFilesPickFromLibrary": {
+    "description": "階段素材列：從檔案庫挑按鈕"
+  },
+  "boardFilesPickTitle": "從檔案庫挑",
+  "@boardFilesPickTitle": {
+    "description": "從檔案庫挑對話框標題"
+  },
+  "boardFilesPickEmpty": "檔案庫裡沒有可挑的檔",
+  "@boardFilesPickEmpty": {
+    "description": "從檔案庫挑：沒有候選"
+  },
+  "boardFilesStageHas": "已掛上",
+  "@boardFilesStageHas": {
+    "description": "掛到階段：這份檔已在該階段"
+  },
+  "boardFilesStageFrozen": "週期已收尾",
+  "@boardFilesStageFrozen": {
+    "description": "掛到階段：週期凍結，不可選"
+  },
+  "boardFilesNoStage": "板上沒有可掛的階段",
+  "@boardFilesNoStage": {
+    "description": "掛到階段：沒有階段可選"
+  },
+  "boardFilesErrorNotFound": "檔案庫裡沒有這份檔",
+  "@boardFilesErrorNotFound": {
+    "description": "Hub 回 404 board_file_not_found"
+  },
+  "boardFilesErrorPatchEmpty": "沒有要改的內容",
+  "@boardFilesErrorPatchEmpty": {
+    "description": "Hub 回 422 board_file_patch_empty"
+  },
+  "boardFilesErrorRoomMismatch": "這份檔不屬於這塊板",
+  "@boardFilesErrorRoomMismatch": {
+    "description": "Hub 回 400 stage_file_room_mismatch"
+  },
+  "boardReleaseStagesTitle": "要上板的階段",
+  "@boardReleaseStagesTitle": {
+    "description": "挑選上板：階段清單的標題"
+  },
+  "boardReleaseStateReleased": "已上板",
+  "@boardReleaseStateReleased": {
+    "description": "階段／commit 的上板狀態：已上板"
+  },
+  "boardReleaseStatePartial": "部分上板",
+  "@boardReleaseStatePartial": {
+    "description": "階段的上板狀態：部分上板"
+  },
+  "boardReleaseStatePending": "待上板",
+  "@boardReleaseStatePending": {
+    "description": "階段的上板狀態：待上板"
+  },
+  "boardReleaseStateSkipped": "不上板",
+  "@boardReleaseStateSkipped": {
+    "description": "階段的上板狀態：人類標成不上板"
+  },
+  "boardReleaseSkipReasonLine": "不上板：{reason}",
+  "@boardReleaseSkipReasonLine": {
+    "description": "不上板階段的理由",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "boardReleaseDependsOn": "可能依賴「{title}」",
+  "@boardReleaseDependsOn": {
+    "description": "階段依賴提示：被勾的階段可能依賴另一個沒勾的階段",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "boardReleaseAlsoPick": "一併勾選",
+  "@boardReleaseAlsoPick": {
+    "description": "依賴提示旁的一鍵補勾"
+  },
+  "boardReleaseMergeNotCarried": "merge，不會帶上",
+  "@boardReleaseMergeNotCarried": {
+    "description": "commit 列：merge commit 不會被帶上去"
+  },
+  "boardReleaseWarnUntracked": "{count} 筆派工沒有 commit 紀錄，不會帶上",
+  "@boardReleaseWarnUntracked": {
+    "description": "沒有 commit 紀錄的派工數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseWarnMerges": "{count} 個 merge commit 不會帶上",
+  "@boardReleaseWarnMerges": {
+    "description": "merge commit 數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseSourceRequired": "來源分支不能空白",
+  "@boardReleaseSourceRequired": {
+    "description": "挑選上板：勾選階段涉及的 repo 沒填來源分支"
+  },
+  "boardReleaseNoStage": "至少要選一個階段",
+  "@boardReleaseNoStage": {
+    "description": "409/422 release_stages_required"
+  },
+  "boardReleaseStageDefer": "移到其他週期",
+  "@boardReleaseStageDefer": {
+    "description": "已上板週期的階段出口：延到別的週期"
+  },
+  "boardReleaseStageSkip": "標成不上板",
+  "@boardReleaseStageSkip": {
+    "description": "已上板週期的階段出口：標成不上板"
+  },
+  "boardReleaseStageUnskip": "取消不上板",
+  "@boardReleaseStageUnskip": {
+    "description": "取消不上板標記"
+  },
+  "boardReleaseNoDeferTarget": "沒有其他進行中的週期",
+  "@boardReleaseNoDeferTarget": {
+    "description": "移到其他週期按鈕停用時的說明"
+  },
+  "boardReleaseSkipReasonLabel": "理由（必填）",
+  "@boardReleaseSkipReasonLabel": {
+    "description": "標成不上板對話框的理由欄"
+  },
+  "boardCompleteStagesPending": "還有 {count} 個階段待處理",
+  "@boardCompleteStagesPending": {
+    "description": "已上板週期仍有階段待處理時，結束週期的說明；也是 409 release_stages_pending 的轉述",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardObjectiveFrozenLocked": "週期已上板，無法打回",
+  "@boardObjectiveFrozenLocked": {
+    "description": "已上過板的週期打不回"
+  },
+  "boardErrorObjectiveReleaseLocked": "週期已上板，不能再改動",
+  "@boardErrorObjectiveReleaseLocked": {
+    "description": "409 objective_release_locked"
+  },
+  "boardErrorReleaseNotLocked": "週期還沒上過板",
+  "@boardErrorReleaseNotLocked": {
+    "description": "409 release_not_locked"
+  },
+  "boardErrorReleaseNotPickMode": "這個階段沒有 commit 紀錄",
+  "@boardErrorReleaseNotPickMode": {
+    "description": "409 release_not_pick_mode"
+  },
+  "boardErrorReleaseStageNotPending": "階段已經不是待上板",
+  "@boardErrorReleaseStageNotPending": {
+    "description": "409 release_stage_not_pending"
+  },
+  "boardErrorReleaseStageNotSkipped": "階段沒有不上板的標記",
+  "@boardErrorReleaseStageNotSkipped": {
+    "description": "409 release_stage_not_skipped"
+  },
+  "boardErrorReleaseDeferTarget": "只能移到進行中的週期",
+  "@boardErrorReleaseDeferTarget": {
+    "description": "409 release_defer_target_not_active"
+  },
+  "boardErrorReleaseStageNotInObjective": "階段不屬於這個週期",
+  "@boardErrorReleaseStageNotInObjective": {
+    "description": "409 release_stage_not_in_objective"
+  },
+  "boardErrorReleaseStageNotSelectable": "有階段已經沒有東西可上",
+  "@boardErrorReleaseStageNotSelectable": {
+    "description": "409 release_stage_not_selectable"
+  },
+  "boardErrorReleaseRepoMissing": "勾選的階段還有 repo 沒帶到，重開對話框",
+  "@boardErrorReleaseRepoMissing": {
+    "description": "409 release_repo_missing"
+  },
+  "boardErrorReleaseNothingToPick": "沒有東西可以上板",
+  "@boardErrorReleaseNothingToPick": {
+    "description": "409 release_nothing_to_pick"
+  },
+  "boardErrorReleaseStagesNotApplicable": "這個週期不能指定階段",
+  "@boardErrorReleaseStagesNotApplicable": {
+    "description": "422 release_stages_not_applicable"
+  },
+  "boardReleaseRunnerUnsupported": "執行器需要更新才能上板",
+  "@boardReleaseRunnerUnsupported": {
+    "description": "挑選上板：執行器太舊（pick_supported 為 false／409 release_runner_unsupported）"
+  },
+  "boardReleaseStateSkippedReleased": "不上板（已上 {count} 顆）",
+  "@boardReleaseStateSkippedReleased": {
+    "description": "不上板的階段已有 commit 上過板",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseStatePartialCount": "部分上板（{released}/{required}）",
+  "@boardReleaseStatePartialCount": {
+    "description": "階段部分上板：已上／必要顆數",
+    "placeholders": {
+      "released": {
+        "type": "int"
+      },
+      "required": {
+        "type": "int"
+      }
+    }
+  },
+  "boardReleaseStateNoCommit": "沒有 commit",
+  "@boardReleaseStateNoCommit": {
+    "description": "階段沒有任何 commit 紀錄：不能勾，只能不上板或移走"
+  },
+  "boardReleaseTagExistsTitle": "這個 tag 已用過",
+  "@boardReleaseTagExistsTitle": {
+    "description": "同名 tag 確認視窗標題"
+  },
+  "boardReleaseTagExistsBody": "tag「{tag}」之前上板用過。要把它移到這次的結果嗎？",
+  "@boardReleaseTagExistsBody": {
+    "description": "同名 tag 確認視窗內文",
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "boardReleaseTagMove": "移動 tag",
+  "@boardReleaseTagMove": {
+    "description": "同名 tag 確認視窗的主要鈕（強推）"
+  },
+  "boardReleaseTagTaken": "這個 tag 已用過，請換一個名稱",
+  "@boardReleaseTagTaken": {
+    "description": "tag 欄旁的錯誤；也是 release_tag_exists 的結果訊息"
+  },
+  "helpSecV131Label": "新版",
+  "@helpSecV131Label": {
+    "description": "說明頁分節小標：v1.3.1 新增"
+  },
+  "helpSecV131Title": "v1.3.1 新增與變動",
+  "@helpSecV131Title": {
+    "description": "說明頁分節標題：v1.3.1"
+  },
+  "helpV131SoundLead": "通知音效。",
+  "@helpV131SoundLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131SoundBody": "通知改由 App 播放提示音；到設定的「個人化」頁可開關，並按「試聽」。",
+  "@helpV131SoundBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131DropLead": "拖進階段。",
+  "@helpV131DropLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131DropBody": "桌面版可把檔案直接拖到階段上，附加成素材。",
+  "@helpV131DropBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131FilesLead": "檔案庫。",
+  "@helpV131FilesLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131FilesBody": "任務板頁首的資料夾圖示開啟「檔案庫」，板上附加過的檔案都在這裡；按「掛到階段」可再附到其他階段。",
+  "@helpV131FilesBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131PickLead": "挑選上板。",
+  "@helpV131PickLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131PickBody": "上板對話框列出週期的階段，可勾選要上的；已上板的會標記並排除，沒有 commit 的階段不能勾。",
+  "@helpV131PickBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131ExitLead": "不上板與鎖定。",
+  "@helpV131ExitLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131ExitBody": "還沒上板的階段可「標成不上板」（要寫理由）或「移到其他週期」。週期內現存的階段都處理完才能結束週期。第一次上板後週期就鎖定，不能再加卡或打回。",
+  "@helpV131ExitBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131TagLead": "同名 tag。",
+  "@helpV131TagLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131TagBody": "上板填的 tag 以前用過時，會問要不要移動；不移動就請換一個名稱。",
+  "@helpV131TagBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131JiraLead": "Jira 留言。",
+  "@helpV131JiraLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131JiraBody": "調查型派工可在 Jira 單子上留言，發出前會先把草稿給你確認。",
+  "@helpV131JiraBody": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131CommitsLead": "階段的 commit。",
+  "@helpV131CommitsLead": {
+    "description": "v1.3.1 說明"
+  },
+  "helpV131CommitsBody": "階段會記錄 agent 做出的 commit，在上板對話框展開階段就看得到。",
+  "@helpV131CommitsBody": {
+    "description": "v1.3.1 說明"
   }
 }

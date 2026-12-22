@@ -1,4 +1,4 @@
-# Chatroom — Multi-Agent Chatroom Communication Layer v1.3.0
+# Chatroom — Multi-Agent Chatroom Communication Layer v1.3.1
 
 ### This project provides multilanguage README.md file
 
