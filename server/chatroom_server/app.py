@@ -9338,8 +9338,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 and e["head_before"] != e["head_after"] for e in entries)
             if not moved:
                 continue
-            sid = r["ref"] if r["kind"] == "stage" else task_stage.get(
-                r["ref"], "")
+            # ref 是卡就歸它所屬的階段；不是卡的就是階段 id（stage run 與
+            # 依階段派的 ticket run）
+            sid = task_stage.get(r["ref"], r["ref"])
             per_stage[sid] = per_stage.get(sid, 0) + 1
         titles = {s["id"]: s["title"] for s in stage_rows}
         out["count"] = sum(per_stage.values())
@@ -21047,10 +21048,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def _record_run_commits(row, git: "RunGit", now: str) -> None:
         """把這筆 run 回報的 commit 記進 `agent_run_commit`。
 
-        只對 ticket／stage run 記：ticket 的 `ref` 是卡（`task_id`），所屬階段
-        查得到就填；stage 的 `ref` 是階段，commit 的 `card` 前綴在**該階段底下**
-        恰好對上一張卡才填 `task_id`，零張或多張留空（歸到階段）。`ref` 查
-        不到對應的卡／階段（已刪除等）仍記錄，能填多少填多少。
+        只對 ticket／stage run 記。ticket 的 `ref` 可以是卡，也可以是整個階段
+        （解析約定同 `_run_ref_item`：先當卡查，查不到再當階段）。ref 是卡時
+        `task_id` 就是它、所屬階段查得到就填；ref 是階段時（stage run 與依
+        階段派的 ticket run），commit 的 `card` 前綴在**該階段底下**恰好對上
+        一張卡才填 `task_id`，零張或多張留空（歸到階段）。`ref` 查不到對應的
+        卡／階段（已刪除等）仍記錄，能填多少填多少。
 
         `INSERT OR IGNORE` 主鍵 `(repo, sha)`：同一顆 sha 先到的 run 贏；重送
         同一份回報也因此冪等。不寫 board_event、不推 board_seq——這是 run 的
@@ -21064,7 +21067,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         checklist_id = ""
         task_id = ""
         stage_cards: list[str] = []
-        if row["kind"] == "ticket":
+        by_stage = (row["kind"] == "stage"
+                    or (await _run_ref_item(ref))[0] == "checklist")
+        if not by_stage:
             task_id = ref
             t = await (await db.execute(
                 "SELECT checklist_id, board_id FROM board_task WHERE id=?",
@@ -21088,7 +21093,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 continue
             for seq, c in enumerate(_normalize_run_commits(entry.commits)):
                 card_task = task_id
-                if row["kind"] == "stage":
+                if by_stage:
                     hits = ([i for i in stage_cards
                              if i.startswith(c["card"])] if c["card"] else [])
                     card_task = hits[0] if len(hits) == 1 else ""

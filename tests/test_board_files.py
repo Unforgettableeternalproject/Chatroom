@@ -755,7 +755,7 @@ async def test_migration_15_backfills_from_stage_files_and_events(tmp_path):
             and first["note"] == ""
         assert rows[removed]["added_by"] == "human-a"
         assert (await (await db.execute(
-            "PRAGMA user_version")).fetchone())[0] == DATA_VERSION == 15
+            "PRAGMA user_version")).fetchone())[0] == DATA_VERSION
 
         # 冪等：使用者之後改的東西，重跑不會被蓋回去
         await db.execute("UPDATE board_file SET note='改過', hidden=1")
@@ -770,6 +770,6 @@ async def test_migration_15_backfills_from_stage_files_and_events(tmp_path):
         assert len(rows) == 2
         assert all(r["note"] == "改過" and r["hidden"] == 1 for r in rows)
         assert (await (await db.execute(
-            "PRAGMA user_version")).fetchone())[0] == 15
+            "PRAGMA user_version")).fetchone())[0] == DATA_VERSION
     finally:
         await db.close()

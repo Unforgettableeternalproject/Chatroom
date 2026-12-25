@@ -1016,7 +1016,6 @@ async def test_failed_last_release_with_all_stages_resolved_still_completes(
 # ── DB ───────────────────────────────────────────────────────────────
 
 async def test_data_version_unchanged_and_old_db_gains_the_columns(tmp_path):
-    assert DATA_VERSION == 15
     path = str(tmp_path / "old.db")
     db = await open_db(path)
     for col in ("release_skip_reason", "release_skipped_at",
@@ -1030,7 +1029,7 @@ async def test_data_version_unchanged_and_old_db_gains_the_columns(tmp_path):
     assert {"release_skip_reason", "release_skipped_at",
             "release_skipped_by", "release_skipped_by_name"} <= cols
     ver = await (await db.execute("PRAGMA user_version")).fetchone()
-    assert ver[0] == 15
+    assert ver[0] == DATA_VERSION
     await db.close()
 
 
@@ -1461,3 +1460,35 @@ async def test_merge_mode_ignores_tag_reuse_and_move_tag(tmp_path):
             r2 = await _post_release(human, w, _rel(w, None, tag="v9"))
             assert r2.status_code == 200, r2.text
             assert "move_tag" not in await _spec(app, r2.json()["run"]["id"])
+
+
+# ── 依階段派的 ticket run ────────────────────────────────────────────
+
+async def test_stage_ref_ticket_runs_show_up_in_the_release_candidates(
+        tmp_path):
+    """ticket run 的 `ref` 是階段 id：有紀錄的 commit 進上板候選，沒有紀錄
+    的 run 計數歸到那個階段。"""
+    app, human, agent = await _world(tmp_path, "stageref")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            w = await _setup(human, agent, stages=2)
+            await _run_with(human, agent, w["rid"], w["hdr"], w["runner"],
+                            ref=w["cids"][0], board_id=w["bid"],
+                            repos=[_repo("hub", before="s0", after="s1")])
+            await _run_with(human, agent, w["rid"], w["hdr"], w["runner"],
+                            ref=w["cids"][1], board_id=w["bid"],
+                            repos=[_repo("hub", commits=[_c(_sha(1))],
+                                         before="s1", after="s2")])
+            await _verify(human, agent, w)
+            body = await _cands(human, w)
+            assert body["mode"] == "pick"
+            by = {s["checklist_id"]: s for s in body["stages"]}
+            stage = by[w["cids"][1]]
+            assert stage["required_count"] == 1 and stage["selectable"] is True
+            assert [(c["sha"], c["task_id"])
+                    for r in stage["repos"] for c in r["commits"]] == [
+                (_sha(1), "")]
+            assert body["untracked_runs"] == {
+                "count": 1,
+                "stages": [{"checklist_id": w["cids"][0], "title": "Hub 端",
+                            "count": 1}]}

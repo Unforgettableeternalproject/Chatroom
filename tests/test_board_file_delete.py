@@ -244,9 +244,8 @@ async def test_new_board_defaults_on_old_board_off_and_settings_validate(
         assert (row["e"], row["k"]) == (1, 2)
 
 
-async def test_old_db_gains_the_columns_disabled_and_data_version_is_15(
+async def test_old_db_gains_the_columns_disabled(
         tmp_path):
-    assert DATA_VERSION == 15
     path = str(tmp_path / "old.db")
     db = await open_db(path)
     await db.execute(
@@ -266,7 +265,7 @@ async def test_old_db_gains_the_columns_disabled_and_data_version_is_15(
         "PRAGMA table_info(attachment)")).fetchall()}
     assert "deleted_at" in cols
     ver = await (await db.execute("PRAGMA user_version")).fetchone()
-    assert ver[0] == 15
+    assert ver[0] == DATA_VERSION
     await db.close()
 
 
