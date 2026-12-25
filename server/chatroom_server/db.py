@@ -1710,7 +1710,7 @@ async def _migrate(db: aiosqlite.Connection) -> None:
 # 資料遷移的版次。**與欄位遷移分開**：補欄位靠「這個欄位在不在」判斷，
 # 天生冪等；改資料沒有那種自然的判準，跑第二次會把使用者後來的修改蓋回去，
 # 所以要一個只前進的版次擋著。用 SQLite 內建的 `user_version`，不另立表。
-DATA_VERSION = 15
+DATA_VERSION = 16
 
 
 async def _migrate_data(db: aiosqlite.Connection) -> None:
@@ -1873,6 +1873,14 @@ async def _migrate_data(db: aiosqlite.Connection) -> None:
             " WHERE status IN ('answered','skipped') AND answered_by IS NULL")
     if version < 15:
         await _backfill_board_file(db)
+    if version < 16:
+        # 依階段派的 ticket run，commit 曾被記成 `task_id`＝階段 id、
+        # `checklist_id` 空白，所有按階段撈的讀取端都看不到。述詞只命中這種
+        # 列，重跑無副作用
+        await db.execute(
+            "UPDATE agent_run_commit SET checklist_id=task_id, task_id=''"
+            " WHERE checklist_id=''"
+            "   AND task_id IN (SELECT id FROM board_checklist)")
     await db.execute(f"PRAGMA user_version={DATA_VERSION}")
 
 

@@ -469,3 +469,69 @@ async def test_existing_db_at_current_version_gets_the_table_without_a_bump(
             "PRAGMA user_version")).fetchone())[0] == DATA_VERSION
     finally:
         await db.close()
+
+
+# ── 依階段派的 ticket run ────────────────────────────────────────────
+
+async def test_ticket_run_on_a_stage_ref_belongs_to_the_stage(tmp_path):
+    """ticket 的 `ref` 是階段 id 時照階段歸屬：`checklist_id` 是那個階段、
+    `task_id` 只由 card 前綴決定，不會被填成階段 id。"""
+    app, human, agent = await _world(tmp_path, "stageref")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            rid, hdr, runner, oid, cid, tids, bid = await _setup(human, agent)
+            run_id = await _run_with(
+                human, agent, rid, hdr, runner, ref=cid, board_id=bid,
+                repos=[_repo(commits=[
+                    _c("1" * 40, card=tids[0][:8]),
+                    _c("2" * 40, card=""),
+                    # ticket 提示詞叫 agent 用 ref 前 8 碼：ref 是階段時對不到卡
+                    _c("3" * 40, card=cid[:8])])])
+            r = await human.get(
+                f"/api/boards/{bid}/checklists/{cid}/commits", headers=hdr)
+            assert r.status_code == 200, r.text
+            assert [(c["sha"], c["task_id"], c["run_id"])
+                    for c in r.json()["commits"]] == [
+                ("1" * 40, tids[0], run_id), ("2" * 40, "", run_id),
+                ("3" * 40, "", run_id)]
+            for row in await _rows(app):
+                assert (row["checklist_id"], row["board_id"]) == (cid, bid)
+
+
+async def test_migration_repairs_rows_that_stored_a_stage_id_as_task_id(
+        tmp_path):
+    """版次 16：`task_id` 是階段 id 且沒有 `checklist_id` 的列搬回階段；
+    其他列不動，重跑無副作用。"""
+    path = str(tmp_path / "old.db")
+    db = await open_db(path)
+    await db.execute("PRAGMA foreign_keys=OFF")
+    await db.execute(
+        "INSERT INTO board_checklist (id, objective_id, room_id, title,"
+        " created_at) VALUES ('stage1','o1','r1','階段','t')")
+    for sha, checklist_id, task_id in (
+            ("broken", "", "stage1"), ("card", "stage1", "card1"),
+            ("gone", "", "gone-card"), ("onstage", "stage1", "")):
+        await db.execute(
+            "INSERT INTO agent_run_commit (run_id, repo, sha, checklist_id,"
+            " task_id, created_at) VALUES ('run1','hub',?,?,?,'t')",
+            (sha, checklist_id, task_id))
+    await db.execute("PRAGMA user_version=15")
+    await db.commit()
+    await db.close()
+
+    expected = {"broken": ("stage1", ""), "card": ("stage1", "card1"),
+                "gone": ("", "gone-card"), "onstage": ("stage1", "")}
+    for _ in range(2):
+        db = await open_db(path)
+        try:
+            rows = await (await db.execute(
+                "SELECT sha, checklist_id, task_id FROM agent_run_commit"
+            )).fetchall()
+            assert {r["sha"]: (r["checklist_id"], r["task_id"])
+                    for r in rows} == expected
+            assert (await (await db.execute(
+                "PRAGMA user_version")).fetchone())[0] == DATA_VERSION
+            await db.execute("PRAGMA user_version=15")
+            await db.commit()
+        finally:
+            await db.close()
