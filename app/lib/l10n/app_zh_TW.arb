@@ -2678,7 +2678,7 @@
   "@helpAsset2": {
     "description": "說明：素材清單入口"
   },
-  "helpAsset3": "「新增素材」會先把檔案上傳到目前這間聊天室，再掛到階段上。沒有房間的時候沒辦法掛。",
+  "helpAsset3": "「新增素材」會先把檔案上傳到目前這間聊天室，再掛到階段上。沒有房間的時候沒辦法掛。桌面版也可以把檔案直接拖到階段上。",
   "@helpAsset3": {
     "description": "說明：新增素材"
   },
@@ -6727,7 +6727,7 @@
   "@helpOpsDashboardLead": {
     "description": "說明條目的粗體小標"
   },
-  "helpOpsDashboard": "工作房裡的執行儀表板可以看：未推送的 commit、近幾小時的用量、進行中與排隊中的派工，還有執行器狀態。",
+  "helpOpsDashboard": "工作房裡的執行儀表板可以看：未推送的 commit、近幾小時的用量、進行中與排隊中的派工，還有執行器狀態。佇列卡片會顯示派工所屬的階段。輸入列送出鈕上方的「佇列」按鈕，展開可看執行中的派工與所屬階段。",
   "@helpOpsDashboard": {
     "description": "說明：執行儀表板的位置"
   },
@@ -8651,7 +8651,7 @@
   "@helpReleaseStep3": {
     "description": "說明頁文案"
   },
-  "helpReleaseStep3Body": "沒有「重新上板」按鈕：把週期打回、重新送審，確認時就會再上板。有上板記錄的週期，要上板成功才能結束。",
+  "helpReleaseStep3Body": "沒有「重新上板」按鈕：還沒有任何內容上板時，把週期打回、重新送審，確認時就會再上板。有上板記錄的週期，要上板成功才能結束。",
   "@helpReleaseStep3Body": {
     "description": "說明頁文案"
   },
@@ -8711,7 +8711,7 @@
   "@helpReleaseWorktree": {
     "description": "說明頁文案"
   },
-  "helpReleaseAgent": "每次上板都會派一個專用 agent 收尾：成功就在房裡發上板報告；失敗就自己合併、解衝突、推送。真的上不去時，週期會被打回 active，並新增「上板阻擋」階段，提及人類。",
+  "helpReleaseAgent": "每次上板都會派一個專用 agent 收尾：成功就在房裡發上板報告；失敗就自己合併、解衝突、推送。真的上不去時，週期會被打回 active，並新增「上板阻擋」階段，提及人類。已經有內容上板的週期不打回，只回報並提及人類。",
   "@helpReleaseAgent": {
     "description": "說明頁文案"
   },
@@ -10130,77 +10130,53 @@
   "@boardReleaseTagTaken": {
     "description": "tag 欄旁的錯誤；也是 release_tag_exists 的結果訊息"
   },
-  "helpSecV131Label": "新版",
-  "@helpSecV131Label": {
-    "description": "說明頁分節小標：v1.3.1 新增"
+  "helpPersonalRow8A": "通知音效",
+  "@helpPersonalRow8A": {
+    "description": "說明：個人化表格的通知音效列"
   },
-  "helpSecV131Title": "v1.3.1 新增與變動",
-  "@helpSecV131Title": {
-    "description": "說明頁分節標題：v1.3.1"
+  "helpPersonalRow8B": "發通知時播放提示音；可開關，按「試聽」先聽一次。",
+  "@helpPersonalRow8B": {
+    "description": "說明：通知音效"
   },
-  "helpV131SoundLead": "通知音效。",
-  "@helpV131SoundLead": {
-    "description": "v1.3.1 說明"
+  "helpAssetLibrary": "檔案庫",
+  "@helpAssetLibrary": {
+    "description": "說明：檔案庫步驟標題"
   },
-  "helpV131SoundBody": "通知改由 App 播放提示音；到設定的「個人化」頁可開關，並按「試聽」。",
-  "@helpV131SoundBody": {
-    "description": "v1.3.1 說明"
+  "helpAssetLibraryBody": "任務板頁首的資料夾圖示開啟「檔案庫」，板上附加過的檔案都在這裡。按「掛到階段」可再附到其他階段；按「刪除」可刪掉檔案，聊天訊息裡的那份也會刪，無法復原。",
+  "@helpAssetLibraryBody": {
+    "description": "說明：檔案庫"
   },
-  "helpV131DropLead": "拖進階段。",
-  "@helpV131DropLead": {
-    "description": "v1.3.1 說明"
+  "helpAssetCleanup": "板設定可開「自動清理舊週期的附件」。",
+  "@helpAssetCleanup": {
+    "description": "說明：自動清理附件"
   },
-  "helpV131DropBody": "桌面版可把檔案直接拖到階段上，附加成素材。",
-  "@helpV131DropBody": {
-    "description": "v1.3.1 說明"
+  "helpReleaseStepPick": "挑選上板",
+  "@helpReleaseStepPick": {
+    "description": "說明：挑選上板步驟標題"
   },
-  "helpV131FilesLead": "檔案庫。",
-  "@helpV131FilesLead": {
-    "description": "v1.3.1 說明"
+  "helpReleaseStepPickBody": "上板對話框列出週期的階段，可勾選要上的；已上板的會標記並排除，沒有 commit 的階段不能勾。展開階段可看 agent 做出的 commit。填的 tag 以前用過時，會問要不要移動；不移動就換一個名稱。",
+  "@helpReleaseStepPickBody": {
+    "description": "說明：上板對話框"
   },
-  "helpV131FilesBody": "任務板頁首的資料夾圖示開啟「檔案庫」，板上附加過的檔案都在這裡；按「掛到階段」可再附到其他階段，按「刪除」可刪掉檔案（聊天訊息裡的那份也會刪，無法復原）。板設定可開「自動清理舊週期的附件」。",
-  "@helpV131FilesBody": {
-    "description": "v1.3.1 說明"
+  "helpReleaseStepRest": "剩下的階段",
+  "@helpReleaseStepRest": {
+    "description": "說明：未上板階段步驟標題"
   },
-  "helpV131PickLead": "挑選上板。",
-  "@helpV131PickLead": {
-    "description": "v1.3.1 說明"
+  "helpReleaseStepRestBody": "還沒上板的階段可「標成不上板」（要寫理由）或「移到其他週期」。週期內現存的階段都處理完才能結束週期。",
+  "@helpReleaseStepRestBody": {
+    "description": "說明：未上板階段的處理"
   },
-  "helpV131PickBody": "上板對話框列出週期的階段，可勾選要上的；已上板的會標記並排除，沒有 commit 的階段不能勾。",
-  "@helpV131PickBody": {
-    "description": "v1.3.1 說明"
+  "helpReleaseLock": "第一次上板後週期就鎖定，不能再加卡或打回。",
+  "@helpReleaseLock": {
+    "description": "說明：上板後鎖定"
   },
-  "helpV131ExitLead": "不上板與鎖定。",
-  "@helpV131ExitLead": {
-    "description": "v1.3.1 說明"
+  "helpOpsJiraLead": "Jira 留言",
+  "@helpOpsJiraLead": {
+    "description": "說明：Jira 留言小標"
   },
-  "helpV131ExitBody": "還沒上板的階段可「標成不上板」（要寫理由）或「移到其他週期」。週期內現存的階段都處理完才能結束週期。第一次上板後週期就鎖定，不能再加卡或打回。",
-  "@helpV131ExitBody": {
-    "description": "v1.3.1 說明"
-  },
-  "helpV131TagLead": "同名 tag。",
-  "@helpV131TagLead": {
-    "description": "v1.3.1 說明"
-  },
-  "helpV131TagBody": "上板填的 tag 以前用過時，會問要不要移動；不移動就請換一個名稱。",
-  "@helpV131TagBody": {
-    "description": "v1.3.1 說明"
-  },
-  "helpV131JiraLead": "Jira 留言。",
-  "@helpV131JiraLead": {
-    "description": "v1.3.1 說明"
-  },
-  "helpV131JiraBody": "調查型派工可在 Jira 單子上留言，發出前會先把草稿給你確認。",
-  "@helpV131JiraBody": {
-    "description": "v1.3.1 說明"
-  },
-  "helpV131CommitsLead": "階段的 commit。",
-  "@helpV131CommitsLead": {
-    "description": "v1.3.1 說明"
-  },
-  "helpV131CommitsBody": "階段會記錄 agent 做出的 commit，在上板對話框展開階段就看得到。",
-  "@helpV131CommitsBody": {
-    "description": "v1.3.1 說明"
+  "helpOpsJira": "調查型派工可在 Jira 單子上留言，發出前會先把草稿給你確認。",
+  "@helpOpsJira": {
+    "description": "說明：Jira 留言"
   },
   "boardFilesDelete": "刪除",
   "@boardFilesDelete": {
