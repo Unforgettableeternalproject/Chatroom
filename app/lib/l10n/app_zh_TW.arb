@@ -1726,6 +1726,32 @@
   "@opsDirtyWorktree": {
     "description": "repo 工作樹不乾淨"
   },
+  "opsRunStage": "階段 · {title}",
+  "@opsRunStage": {
+    "description": "派工所屬階段",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "opsQueueNoneRunning": "沒有執行中的派工",
+  "@opsQueueNoneRunning": {
+    "description": "佇列小區塊：沒有執行中的派工"
+  },
+  "opsQueuedCount": "排隊 {count} 筆",
+  "@opsQueuedCount": {
+    "description": "佇列小區塊：排隊筆數",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "opsQueueLoadFailed": "佇列讀取失敗",
+  "@opsQueueLoadFailed": {
+    "description": "佇列小區塊：讀取失敗"
+  },
   "opsQueueEmpty": "目前沒有進行中或排隊中的派工。",
   "@opsQueueEmpty": {
     "description": "佇列空狀態"

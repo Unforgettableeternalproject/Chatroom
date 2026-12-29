@@ -19442,12 +19442,25 @@ def create_app(config: Config | None = None) -> FastAPI:
     # 當時做事的人是誰，不是他現在還在不在。`parent_id IS NULL` 擋掉
     # subagent——他們共用同一個 run_id，取到的可能是子代理的名字。
     # 還沒進房（queued／claimed）時為 NULL，那是「還沒有人」而不是沒名字。
+    # 派工屬於哪個階段。規則必須與 `_run_stage_row` 一致（測試釘住）：卡列不
+    # 濾 deleted，查不到卡才把 ref 當階段；其他 kind 得 NULL。
+    # 寫成子查詢是為了列表不必逐筆查
+    RUN_STAGE_ID_SQL = (
+        "CASE WHEN r.kind='stage' THEN r.ref"
+        " WHEN r.kind IN ('ticket','investigate') THEN COALESCE("
+        "(SELECT t.checklist_id FROM board_task t WHERE t.id = r.ref), r.ref)"
+        " END"
+    )
     RUN_SELECT_SQL = (
         "SELECT r.*, (SELECT p.display_name FROM participant p"
         " WHERE p.run_id = r.id AND p.parent_id IS NULL"
         " ORDER BY p.joined_at, p.rowid LIMIT 1) AS agent_name,"
         " (SELECT rm.single_writer FROM room rm WHERE rm.id = r.room_id)"
-        " AS single_writer"
+        " AS single_writer,"
+        " (SELECT c.id FROM board_checklist c WHERE c.deleted=0"
+        f" AND c.id = {RUN_STAGE_ID_SQL}) AS stage_id,"
+        " (SELECT c.title FROM board_checklist c WHERE c.deleted=0"
+        f" AND c.id = {RUN_STAGE_ID_SQL}) AS stage_title"
         " FROM agent_run r"
     )
 
@@ -19465,6 +19478,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 沒帶到這一欄的路徑（例如領單當下的 RETURNING *）一律 None：
         # 那時候確實還沒有人進房
         d["agent_name"] = d.get("agent_name") or None
+        # 同上：鍵一定要在，不屬於任何階段就是 None
+        d["stage_id"] = d.get("stage_id")
+        d["stage_title"] = d.get("stage_title")
         d["cancel_requested"] = bool(d.get("cancel_requested"))
         # 兩組人分開帶出去：`requested_by_*` 是「配額算誰的」，
         # `requester_*` 是「誰動的手」。Supervisor 代派時兩者不同
@@ -20875,6 +20891,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 為了它去改那句 CAS 不值得，這裡補一次查詢
         run = _run_public(got)
         run["single_writer"] = await _room_single_writer(got["room_id"])
+        # 所屬階段同樣帶不出來，補查一次。查不出來不能讓領單失敗
+        try:
+            stage = await _run_stage_row(got["kind"], got["ref"] or "")
+            if stage is not None:
+                run["stage_id"] = stage["id"]
+                run["stage_title"] = stage["title"]
+        except Exception:  # noqa: BLE001
+            logger.warning("run %s 的所屬階段查不出來", got["id"],
+                           exc_info=True)
         # 要問人時問誰（`_run_ask_human`）。**查不出來不能讓領單失敗**：
         # 單已經 commit 成 claimed，這裡拋例外的話執行器拿到 500、手上沒有
         # 這筆 run，而 Hub 那邊它永遠停在 claimed
@@ -22151,6 +22176,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 logger.exception("sweeper 單輪執行失敗，下一輪續行")
 
     app.state.sweep_once = _sweep_once  # 測試可直接觸發單輪掃描
+    app.state.run_stage_row = _run_stage_row  # 測試對帳 run 回應的階段欄位
     app.state.room_owned_tables_gap = _room_owned_tables_gap  # 對帳給測試守
     app.state.log_purge_preview = _log_purge_preview  # 測試驗預覽內容
 

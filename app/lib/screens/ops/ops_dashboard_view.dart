@@ -902,6 +902,7 @@ class _RunTile extends StatelessWidget {
           const SizedBox(height: 6),
           Text(meta.join(' · '),
               style: UepText.mono(size: 10, color: s.inkMute)),
+          _StageLine(run: run),
           // 🔴 running 的取消**不改狀態**（§4.2）：進程還在跑，這裡說
           // 「已取消」的話，畫面會與機器上正在寫檔的那個 agent 對不上
           if (run.cancelRequested && !run.isQueued)
@@ -924,6 +925,47 @@ class _RunTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 這一筆派工屬於哪個階段。沒有階段時整行不畫。
+class _StageLine extends StatelessWidget {
+  const _StageLine({required this.run});
+
+  final AgentRun run;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = run.stageTitle;
+    if (title == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Text(AppLocalizations.of(context).opsRunStage(title),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: UepText.mono(size: 10, color: context.uep.inkMute)),
+    );
+  }
+}
+
+/// 一筆派工的精簡版：卡片第一行加所屬階段。輸入列的佇列小區塊用。
+class OpsRunBrief extends StatelessWidget {
+  const OpsRunBrief({super.key, required this.run, this.now});
+
+  final AgentRun run;
+  final DateTime? now;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _RunCardHeader(
+            run: run,
+            timeIso: run.startedAt ?? run.createdAt,
+            now: now,
+          ),
+          _StageLine(run: run),
+        ],
+      );
 }
 
 class _FinishedSection extends StatelessWidget {
@@ -1126,23 +1168,27 @@ class _RunStatusChip extends StatelessWidget {
 
 /// 狀態 → (標籤, 顏色)。結束的那幾種沿用回報面板那一份，另外補上佇列才有的
 /// 兩種——同一個狀態在兩個畫面上長不一樣的話，人會以為那是兩件事。
-(String, Color) opsRunStatusLabel(BuildContext context, AgentRun run) =>
-    switch (run.status) {
-      // 領單後卡在 repo 鎖上、前一筆還沒結束：還沒開始跑，顯示排隊
-      'running' when run.reason == 'repo_lock_wait' => (
-          AppLocalizations.of(context).opsRunStatusQueued,
-          context.uep.inkMute
-        ),
-      'running' || 'claimed' => (
-          AppLocalizations.of(context).opsRunStatusRunning,
-          UepColors.gold
-        ),
-      'queued' => (
-          AppLocalizations.of(context).opsRunStatusQueued,
-          context.uep.inkMute
-        ),
-      _ => runStatusLabel(context, run),
-    };
+(String, Color) opsRunStatusLabel(BuildContext context, AgentRun run) {
+  if (opsRunIsQueued(run)) {
+    return (AppLocalizations.of(context).opsRunStatusQueued,
+        context.uep.inkMute);
+  }
+  if (opsRunIsExecuting(run)) {
+    return (AppLocalizations.of(context).opsRunStatusRunning, UepColors.gold);
+  }
+  return runStatusLabel(context, run);
+}
+
+/// 畫面上算「排隊」的。領單後卡在 repo 鎖上、前一筆還沒結束的也算：它還沒
+/// 開始跑。
+bool opsRunIsQueued(AgentRun run) =>
+    run.status == 'queued' ||
+    (run.status == 'running' && run.reason == 'repo_lock_wait');
+
+/// 畫面上算「執行中」的。
+bool opsRunIsExecuting(AgentRun run) =>
+    !opsRunIsQueued(run) &&
+    (run.status == 'running' || run.status == 'claimed');
 
 /// kind → 中文。沿用派工模板那一份對照；`push` 與 `release` 不在模板裡
 /// （一個是儀表板按出來的、一個是週期確認按出來的，見 [kRunTemplates]），

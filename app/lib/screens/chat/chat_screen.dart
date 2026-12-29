@@ -37,6 +37,7 @@ import '../../models/question.dart';
 import '../../state/app_providers.dart';
 import '../../state/board_providers.dart';
 import '../board/board_attach_dialog.dart';
+import '../ops/composer_queue.dart';
 import 'focus_loader.dart';
 import 'focus_preview.dart';
 import '../rooms/room_actions.dart';
@@ -120,6 +121,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Timer? _heartbeat;
   Message? _replyTarget;
 
+  /// 輸入列上方的佇列小區塊開著嗎（只有工作房有）。
+  bool _queueOpen = false;
+
   /// 正在編輯的訊息。與 [_replyTarget] 互斥——設定其中一個就清掉另一個，
   /// 否則送出時分不出該發新訊息還是改舊的。
   Message? _editTarget;
@@ -198,6 +202,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.didUpdateWidget(old);
     if (old.roomId != widget.roomId) {
       _replyTarget = null;
+      _queueOpen = false;
       _newWhileAway = 0;
       _lastSeenCount = 0;
       _lastSystemCount = null;
@@ -1354,7 +1359,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
           if (myId != null)
             PendingQuestions(roomId: roomId, participantId: myId),
+          // 佇列資料只在小區塊自己裡面 watch：在這一層 watch 的話，每次
+          // 輪詢都會連輸入列一起重建
+          UepExpand(
+            expanded: _queueOpen && (room?.isOps ?? false) && !archived,
+            child: ComposerQueuePanel(roomId: roomId),
+          ),
           MessageComposer(
+            trailingAccessory: composerQueueAccessory(
+              isOps: room?.isOps ?? false,
+              expanded: _queueOpen,
+              onTap: () => setState(() => _queueOpen = !_queueOpen),
+            ),
             // 這個房間上次沒說完的話。**只在 State 建立時讀一次**——
             // `ValueKey(roomId)` 保證換房就是新的一顆 State，所以「讀一次」
             // 與「每次換房重讀」在這裡是同一件事

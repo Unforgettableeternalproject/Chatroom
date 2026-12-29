@@ -96,8 +96,10 @@ Map<String, dynamic> _run({
   String runnerId = '',
   String requesterKind = 'human',
   String requesterName = '',
+  String? stageTitle,
 }) =>
     {
+      'stage_title': ?stageTitle,
       'id': id,
       'room_id': 'room-1',
       'board_id': '',
@@ -304,6 +306,24 @@ void main() {
       expect(find.text('排隊第 1 位'), findsNothing); // 位置併在 meta 那一行
       expect(find.textContaining('排隊第 1 位'), findsOneWidget);
       expect(find.textContaining('排隊第 2 位'), findsOneWidget);
+    });
+
+    testWidgets('執行中與排隊的卡都寫出所屬階段', (tester) async {
+      await tester.pumpWidget(_wrap(OpsDashboardView(
+        board: _board(runners: [_runner()], activeRuns: [
+          _run(id: 'a', status: 'running', stageTitle: '登入流程'),
+          _run(id: 'b', stageTitle: '匯出報表'),
+        ]),
+      )));
+      expect(find.text('階段 · 登入流程'), findsOneWidget);
+      expect(find.text('階段 · 匯出報表'), findsOneWidget);
+    });
+
+    testWidgets('沒有階段就不畫那一行', (tester) async {
+      await tester.pumpWidget(_wrap(OpsDashboardView(
+        board: _board(runners: [_runner()], activeRuns: [_run(id: 'a')]),
+      )));
+      expect(find.textContaining('階段 ·'), findsNothing);
     });
 
     testWidgets('running 的取消：畫面說「已要求取消」，不說已取消',

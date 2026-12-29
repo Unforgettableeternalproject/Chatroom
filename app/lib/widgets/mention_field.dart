@@ -112,7 +112,11 @@ class MessageComposer extends StatefulWidget {
     this.onHistoryAdd,
     this.cards = const [],
     this.onDiagnostic,
+    this.trailingAccessory,
   });
+
+  /// 疊在送出鈕正上方的小元件。null 時版面只有送出鈕。
+  final Widget? trailingAccessory;
 
   /// 診斷事件的出口（卡 `7d3db264`）。**省略時走正式的
   /// [InputDiagnostics]**，測試才注入自己的接收端。
@@ -893,10 +897,20 @@ class _MessageComposerState extends State<MessageComposer> {
             ),
           ),
           const SizedBox(width: 12),
-          UepButton(
-            label: l10n.chatSendButton,
-            onPressed: _canSend ? _send : null,
-          ),
+          if (widget.trailingAccessory == null)
+            UepButton(
+              label: l10n.chatSendButton,
+              onPressed: _canSend ? _send : null,
+            )
+          else
+            Column(mainAxisSize: MainAxisSize.min, children: [
+              widget.trailingAccessory!,
+              const SizedBox(height: 3),
+              UepButton(
+                label: l10n.chatSendButton,
+                onPressed: _canSend ? _send : null,
+              ),
+            ]),
         ]),
       ]),
     );

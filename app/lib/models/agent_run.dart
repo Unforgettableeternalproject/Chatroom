@@ -76,6 +76,8 @@ class AgentRun {
     this.requesterKind = 'human',
     this.requesterName = '',
     this.agentName,
+    this.stageId,
+    this.stageTitle,
     this.status = 'queued',
     this.priority = 0,
     this.position = 0,
@@ -133,6 +135,11 @@ class AgentRun {
   /// 都不是「他沒有名字」。空字串會讓畫面把「還沒進房」畫成一個有名字的人，
   /// 所以 Hub 給空字串時一樣收成 null。
   final String? agentName;
+
+  /// 所屬階段。`null` ＝不屬於任何階段（push／release、階段已刪），或舊 Hub
+  /// 沒有這兩把鍵。
+  final String? stageId;
+  final String? stageTitle;
 
   /// queued | claimed | running | limited | handoff | done | failed | cancelled
   final String status;
@@ -198,6 +205,8 @@ class AgentRun {
         requesterKind: (json['requester_kind'] as String?) ?? 'human',
         requesterName: (json['requester_name'] as String?) ?? '',
         agentName: _nameOrNull(json['agent_name']),
+        stageId: _nameOrNull(json['stage_id']),
+        stageTitle: _nameOrNull(json['stage_title']),
         status: (json['status'] as String?) ?? 'queued',
         priority: _asInt(json['priority']),
         position: _asInt(json['position']),
