@@ -33,11 +33,26 @@ fun chatroomVersionCode(versionName: String, releaseTag: String): Int {
     return (major * 10000 + minor * 100 + patch) * 1000 + hotfix * 100 + (if (rc == 0) 99 else rc)
 }
 
-// 發版簽章。沒有 key.properties 的環境（其他開發者、CI 的一般建置）退回 debug 簽。
+// 發版簽章。沒有 key.properties 的環境（其他開發者、CI 的一般建置）退回 debug 簽；
+// 發版建置例外（見下方）。
 val keystoreProperties = Properties().apply {
     val file = rootProject.file("key.properties")
     if (file.exists()) {
         file.inputStream().use { load(it) }
+    }
+}
+
+// 發版建置（有 release tag）沒有金鑰就直接失敗，不能靜默發出 debug 簽的 APK。
+// 等 task graph 排好才判斷：debug 建置與 IDE sync 不受影響。
+val releaseTag = System.getenv("CHATROOM_RELEASE_TAG")?.trim().orEmpty()
+if (releaseTag.isNotEmpty() && keystoreProperties.isEmpty) {
+    gradle.taskGraph.whenReady {
+        if (allTasks.any { it.project == project && it.name.endsWith("Release") }) {
+            throw GradleException(
+                "發版建置（CHATROOM_RELEASE_TAG=$releaseTag）需要 android/key.properties " +
+                    "指向正式 keystore，不接受 debug 簽。"
+            )
+        }
     }
 }
 
@@ -63,10 +78,7 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        versionCode = chatroomVersionCode(
-            flutter.versionName,
-            System.getenv("CHATROOM_RELEASE_TAG")?.trim().orEmpty(),
-        )
+        versionCode = chatroomVersionCode(flutter.versionName, releaseTag)
         versionName = flutter.versionName
     }
 

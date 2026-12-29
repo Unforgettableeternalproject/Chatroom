@@ -140,3 +140,57 @@ def test_windows_package_has_exe_at_root(build_app, monkeypatch, tmp_path):
     assert out.name == "chatroom-app-v1.2.9-windows-x64.zip"
     with zipfile.ZipFile(out) as zf:
         assert {"Chatroom.exe", "data/app.so"} <= set(zf.namelist())
+
+
+def _write_fake_apk(path: Path, libs: dict[str, bytes]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        for abi, blob in libs.items():
+            zf.writestr(f"lib/{abi}/libapp.so", blob)
+
+
+def test_android_asset_name_and_package(build_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(build_app, "APP", tmp_path / "app")
+    apk = tmp_path / "app" / build_app.ANDROID_APK
+    _write_fake_apk(apk, {"arm64-v8a": b"aot"})
+    out = build_app.package_app("apk", "v1.2.9-rc1", dist=tmp_path / "dist")
+
+    assert out.name == "chatroom-app-v1.2.9-rc1-android.apk"
+    assert out.read_bytes() == apk.read_bytes()
+
+
+@pytest.mark.parametrize(("stale_abi", "expected"), [(None, 0), ("armeabi-v7a", 1)])
+def test_android_build_passes_tag_and_checks_every_abi(
+    build_app, monkeypatch, tmp_path, capsys, stale_abi, expected,
+):
+    """任何主機都能建 APK；tag 要進 gradle，每個 ABI 的 libapp.so 都要驗。"""
+    app = tmp_path / "app"
+    monkeypatch.setattr(build_app, "APP", app)
+    monkeypatch.setattr(build_app, "host_platform", lambda: "linux")
+    monkeypatch.setattr(build_app, "running_app_pids",
+                        lambda: pytest.fail("APK 建置不該檢查桌面 App 行程"))
+    monkeypatch.setattr(build_app, "app_version", lambda: "9.8.7")
+    monkeypatch.setattr(build_app, "commit_stamp", lambda: "abc123def456")
+    monkeypatch.setattr(build_app, "flutter_cmd", lambda: "flutter")
+    monkeypatch.setenv("CHATROOM_RELEASE_TAG", " v9.8.7-rc2 ")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        libs = {"arm64-v8a": b"9.8.7 abc123def456",
+                "armeabi-v7a": b"9.8.7 abc123def456"}
+        if stale_abi:
+            libs[stale_abi] = b"old"
+        _write_fake_apk(app / build_app.ANDROID_APK, libs)
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(build_app.subprocess, "run", fake_run)
+    assert build_app.main(["--platform", "apk"]) == expected
+
+    [(cmd, kwargs)] = calls
+    assert cmd[1:4] == ["build", "apk", "--release"]
+    assert "--split-per-abi" not in cmd
+    assert "--dart-define=CHATROOM_RC=2" in cmd
+    assert kwargs["env"]["CHATROOM_RELEASE_TAG"] == "v9.8.7-rc2"
+    if stale_abi:
+        assert stale_abi in capsys.readouterr().err
