@@ -1,6 +1,9 @@
 ﻿# PNG -> 多尺寸 ICO（app/windows/runner/resources/app_icon.ico）。
 #
 # 用法：pwsh scripts/png-to-app-icon.ps1 -Source logo.png [-Out <路徑>]
+# Android：pwsh scripts/png-to-app-icon.ps1 -Source app/assets/logo.png `
+#              -AndroidRes app/android/app/src/main/res
+#   只產 Android 啟動圖示（傳統 mipmap、adaptive icon 前景與底色），不碰 ICO。
 #
 # 格式是**混合**的，這一點是刻意的，兩個來源都指向它：
 #
@@ -18,7 +21,8 @@
 # 待辦。看輸出那張表就是看真相。
 param(
     [Parameter(Mandatory = $true)][string]$Source,
-    [string]$Out
+    [string]$Out,
+    [string]$AndroidRes
 )
 
 Add-Type -AssemblyName System.Drawing
@@ -60,6 +64,141 @@ function Get-Scaled([System.Drawing.Image]$img, [int]$s) {
     $g.DrawImage($img, [int](($s - $w) / 2), [int](($s - $h) / 2), $w, $h)
     $g.Dispose()
     return $bmp
+}
+
+# Android 啟動圖示。縮圖一律走預乘 alpha（PArgb）：logo 的透明像素底下藏著
+# 白色 RGB，不預乘的話插值時會滲進圓的邊緣。
+#
+# adaptive icon 的前景只留圓內的圖樣（軌道、星、點），去掉深藍底與外圈：
+# 底色由背景層提供，遮罩形狀由啟動器決定，外圈留著會在圓角方形上露出弧線。
+function New-AndroidIcons([System.Drawing.Image]$img, [string]$res) {
+    $argb = [System.Drawing.Imaging.PixelFormat]::Format32bppArgb
+    $pargb = [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb
+    $png = [System.Drawing.Imaging.ImageFormat]::Png
+    $iw = $img.Width; $ih = $img.Height
+
+    $full = New-Object System.Drawing.Bitmap($iw, $ih, $argb)
+    $g = [System.Drawing.Graphics]::FromImage($full)
+    $g.DrawImage($img, (New-Object System.Drawing.Rectangle(0, 0, $iw, $ih)))
+    $g.Dispose()
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $iw, $ih)
+    $data = $full.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, $argb)
+    $px = New-Object byte[] ($iw * $ih * 4)   # BGRA
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $px, 0, $px.Length)
+    $full.UnlockBits($data)
+
+    # 可見範圍（圓的外框）與底色（不透明像素中最常見的顏色）
+    $minX = $iw; $minY = $ih; $maxX = 0; $maxY = 0
+    $count = @{}
+    for ($y = 0; $y -lt $ih; $y++) {
+        for ($x = 0; $x -lt $iw; $x++) {
+            $i = ($y * $iw + $x) * 4
+            if ($px[$i + 3] -le 8) { continue }
+            if ($x -lt $minX) { $minX = $x }; if ($x -gt $maxX) { $maxX = $x }
+            if ($y -lt $minY) { $minY = $y }; if ($y -gt $maxY) { $maxY = $y }
+            if ($px[$i + 3] -eq 255) {
+                # byte 直接 -shl 會被截成 byte，先轉 int
+                $k = ([int]$px[$i + 2] -shl 16) -bor ([int]$px[$i + 1] -shl 8) -bor [int]$px[$i]
+                $count[$k] = 1 + $count[$k]
+            }
+        }
+    }
+    $bg = ($count.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key
+    $bgR = ($bg -shr 16) -band 255; $bgG = ($bg -shr 8) -band 255; $bgB = $bg -band 255
+    $bw = $maxX - $minX + 1; $bh = $maxY - $minY + 1
+    $cx = $minX + $bw / 2.0; $cy = $minY + $bh / 2.0
+
+    # 去底：與底色的最大色差 8 以下全透明、32 以上不透明。超過 $cut 的（外圈）
+    # 一律透明。同時量圖樣離圓心最遠的距離，縮放比例由它決定。
+    $cut = 0.93 * [math]::Min($bw, $bh) / 2.0
+    $radius = 0.0
+    for ($y = 0; $y -lt $ih; $y++) {
+        for ($x = 0; $x -lt $iw; $x++) {
+            $i = ($y * $iw + $x) * 4
+            if ($px[$i + 3] -eq 0) { continue }
+            $dx = $x + 0.5 - $cx; $dy = $y + 0.5 - $cy
+            $r = [math]::Sqrt($dx * $dx + $dy * $dy)
+            $d = [math]::Max([math]::Abs($px[$i + 2] - $bgR),
+                [math]::Max([math]::Abs($px[$i + 1] - $bgG), [math]::Abs($px[$i] - $bgB)))
+            if ($r -ge $cut -or $d -le 8) { $px[$i + 3] = 0; continue }
+            if ($d -lt 32) { $px[$i + 3] = [byte][int](255 * ($d - 8) / 24) }
+            if ($d -ge 20 -and $r -gt $radius) { $radius = $r }
+        }
+    }
+    $data = $full.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $argb)
+    [System.Runtime.InteropServices.Marshal]::Copy($px, 0, $data.Scan0, $px.Length)
+    $full.UnlockBits($data)
+    $motif = $full.Clone($rect, $pargb)
+    $full.Dispose()
+
+    # 傳統圖示用的來源：裁到圓的外框、補成正方形（不拉伸），保留外圈
+    $side = [math]::Max($bw, $bh)
+    $square = New-Object System.Drawing.Bitmap($side, $side, $pargb)
+    $g = [System.Drawing.Graphics]::FromImage($square)
+    $g.DrawImage($img,
+        (New-Object System.Drawing.Rectangle([int](($side - $bw) / 2), [int](($side - $bh) / 2), $bw, $bh)),
+        (New-Object System.Drawing.Rectangle($minX, $minY, $bw, $bh)),
+        [System.Drawing.GraphicsUnit]::Pixel)
+    $g.Dispose()
+
+    # 108dp 畫布中央直徑 66dp 是安全區；圖樣最遠點放在半徑 31.5dp
+    $motifDp = 31.5
+    $densities = [ordered]@{ mdpi = 1.0; hdpi = 1.5; xhdpi = 2.0; xxhdpi = 3.0; xxxhdpi = 4.0 }
+    foreach ($name in $densities.Keys) {
+        $k = $densities[$name]
+        $dir = Join-Path $res "mipmap-$name"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+        $legacy = Get-Scaled $square ([int](48 * $k))
+        $legacy.Save((Join-Path $dir "ic_launcher.png"), $png)
+        $legacy.Dispose()
+
+        $c = [int](108 * $k)
+        $fg = New-Object System.Drawing.Bitmap($c, $c, $argb)
+        $g = [System.Drawing.Graphics]::FromImage($fg)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $scale = $motifDp * $k / $radius
+        $g.DrawImage($motif, [single]($c / 2.0 - $cx * $scale), [single]($c / 2.0 - $cy * $scale),
+            [single]($iw * $scale), [single]($ih * $scale))
+        $g.Dispose()
+        $fg.Save((Join-Path $dir "ic_launcher_foreground.png"), $png)
+        $fg.Dispose()
+    }
+    $motif.Dispose(); $square.Dispose()
+
+    $hex = "#{0:X2}{1:X2}{2:X2}" -f $bgR, $bgG, $bgB
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $values = Join-Path $res "values"
+    $anydpi = Join-Path $res "mipmap-anydpi-v26"
+    New-Item -ItemType Directory -Force -Path $values, $anydpi | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $values "ic_launcher_background.xml"), @"
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 scripts/png-to-app-icon.ps1 從 logo 底色取樣產生 -->
+<resources>
+    <color name="ic_launcher_background">$hex</color>
+</resources>
+
+"@, $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $anydpi "ic_launcher.xml"), @"
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
+
+"@, $utf8)
+    "Android 圖示寫入 $res（底色 $hex，圖樣最遠半徑 $([math]::Round($radius, 1))px）"
+}
+
+if ($AndroidRes) {
+    try {
+        New-AndroidIcons $src (Resolve-Path $AndroidRes).Path
+    }
+    finally {
+        $src.Dispose()
+    }
+    return
 }
 
 # BMP(DIB) 的一張：BITMAPINFOHEADER + 由下往上的 BGRA + AND 遮罩。
