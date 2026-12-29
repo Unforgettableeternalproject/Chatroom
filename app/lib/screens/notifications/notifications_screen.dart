@@ -81,6 +81,15 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       backgroundColor: s.bg,
       appBar: AppBar(
         backgroundColor: s.bg,
+        // 窄版沒有左欄可點，要有畫面內的返回
+        leading: MediaQuery.sizeOf(context).width < 900
+            ? IconButton(
+                key: const Key('notificationsBack'),
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                icon: Icon(Icons.arrow_back, size: 18, color: s.inkSoft),
+                onPressed: () => context.go('/rooms'),
+              )
+            : null,
         title: Text(l10n.notificationsTitle,
             style: UepText.sectionTitle(color: s.inkTitle)),
         actions: [

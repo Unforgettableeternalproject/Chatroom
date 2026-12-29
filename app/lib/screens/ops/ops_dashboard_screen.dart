@@ -139,7 +139,7 @@ class _OpsDashboardScreenState extends ConsumerState<OpsDashboardScreen>
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: s.line)),
           ),
-          child: Row(children: [
+          child: LayoutBuilder(builder: (context, box) => Row(children: [
             IconButton(
               tooltip: l10n.opsBackToChat,
               icon: Icon(Icons.arrow_back, size: 18, color: s.inkSoft),
@@ -153,6 +153,8 @@ class _OpsDashboardScreenState extends ConsumerState<OpsDashboardScreen>
                   Text(l10n.opsDashboardTitle,
                       style: UepText.pageTitle(color: s.inkTitle)),
                   Text(room?.name ?? widget.roomId,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: UepText.mono(size: 10.5, color: s.inkMute)),
                 ],
               ),
@@ -161,14 +163,17 @@ class _OpsDashboardScreenState extends ConsumerState<OpsDashboardScreen>
             // 帶未讀計數的 icon
             const OpsExceptionsEntry(),
             const SizedBox(width: 4),
-            MonoLabel(l10n.opsRefreshEvery10s, size: 9, letterSpacing: 1.2),
-            const SizedBox(width: 10),
+            // 窄版放不下這句說明
+            if (box.maxWidth >= 520) ...[
+              MonoLabel(l10n.opsRefreshEvery10s, size: 9, letterSpacing: 1.2),
+              const SizedBox(width: 10),
+            ],
             IconButton(
               tooltip: l10n.commonRefresh,
               icon: Icon(Icons.refresh, size: 16, color: s.inkMute),
               onPressed: _refresh,
             ),
-          ]),
+          ])),
         ),
         Expanded(
           child: room != null && !room.isOps

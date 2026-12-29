@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -686,9 +688,18 @@ class _MessageComposerState extends State<MessageComposer> {
 
     final reply = widget.replyTarget;
     final editing = widget.editTarget;
+    // 窄版把左右留白、間距與送出鈕收小，寬度讓給輸入框。只換數值，
+    // TextField 上方的 widget 結構不隨寬度變
+    final narrow = MediaQuery.sizeOf(context).width < 520;
+    final hPad = narrow ? 12.0 : 24.0;
+    final send = UepButton(
+      label: l10n.chatSendButton,
+      small: narrow,
+      onPressed: _canSend ? _send : null,
+    );
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(24, 12, 24, 14),
+      padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 14),
       decoration: BoxDecoration(
         color: s.bgSoft,
         border: Border(top: BorderSide(color: s.line)),
@@ -784,7 +795,7 @@ class _MessageComposerState extends State<MessageComposer> {
               onPressed: widget.onPickFiles,
               icon: Icon(Icons.attach_file, size: 18, color: s.inkMute),
             ),
-            const SizedBox(width: 4),
+            SizedBox(width: narrow ? 0 : 4),
           ],
           Expanded(
             child: CompositedTransformTarget(
@@ -816,6 +827,8 @@ class _MessageComposerState extends State<MessageComposer> {
                           decoration: InputDecoration(
                             isDense: true,
                             border: InputBorder.none,
+                            // 窄版大字級下提示換成好幾行會把輸入列撐很高
+                            hintMaxLines: narrow ? 1 : null,
                             // `#` 只在這間房掛了板、而且板上有卡的時候才
                             // 有東西可指——沒有卡卻提示得了「# 指涉任務」，
                             // 打了 `#` 會得到一個空的候選清單，那比不提示糟
@@ -896,20 +909,14 @@ class _MessageComposerState extends State<MessageComposer> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: narrow ? 8 : 12),
           if (widget.trailingAccessory == null)
-            UepButton(
-              label: l10n.chatSendButton,
-              onPressed: _canSend ? _send : null,
-            )
+            send
           else
             Column(mainAxisSize: MainAxisSize.min, children: [
               widget.trailingAccessory!,
               const SizedBox(height: 3),
-              UepButton(
-                label: l10n.chatSendButton,
-                onPressed: _canSend ? _send : null,
-              ),
+              send,
             ]),
         ]),
       ]),
@@ -926,7 +933,13 @@ class _MessageComposerState extends State<MessageComposer> {
       child: Align(
         alignment: Alignment.bottomLeft,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 320, maxHeight: 220),
+          // 候選框貼著輸入框左緣往右長，左邊還有留白與附件鈕
+          constraints: BoxConstraints(
+              maxWidth: math.min(
+                  320,
+                  MediaQuery.sizeOf(context).width -
+                      (widget.onPickFiles == null ? 24 : 24 + 52)),
+              maxHeight: 220),
           child: Material(
             color: s.bgCard,
             shape: RoundedRectangleBorder(

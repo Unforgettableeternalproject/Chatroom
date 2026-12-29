@@ -12,7 +12,10 @@ import 'uep_tap.dart';
 
 /// 標題列的連線狀態 pill（設計稿 top bar 三態 + syncing）。
 class ConnectionPill extends ConsumerWidget {
-  const ConnectionPill({super.key});
+  const ConnectionPill({super.key, this.compact = false});
+
+  /// 精簡模式（窄版頂欄）：已連線時不帶 host。
+  final bool compact;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,7 +30,7 @@ class ConnectionPill extends ConsumerWidget {
       Connected() => _pill(
           context,
           dot: UepColors.success,
-          text: host == null
+          text: compact || host == null
               ? l10n.commonConnected
               : l10n.commonConnectedHost(host),
           border: context.uep.line,
@@ -75,10 +78,15 @@ Widget _pill(
         decoration: BoxDecoration(shape: BoxShape.circle, color: dot),
       ),
       const SizedBox(width: 7),
-      Text(
-        text.toUpperCase(),
-        style: UepText.mono(
-            size: 10, color: fg ?? context.uep.inkSoft, letterSpacing: 1.2),
+      // 擠不下時截斷，不把旁邊的按鈕推出畫面
+      Flexible(
+        child: Text(
+          text.toUpperCase(),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: UepText.mono(
+              size: 10, color: fg ?? context.uep.inkSoft, letterSpacing: 1.2),
+        ),
       ),
     ]),
   );

@@ -273,28 +273,36 @@ class _OpsWorkspaceSectionState extends State<OpsWorkspaceSection> {
                 style: UepText.serif(
                     size: 12.5, color: UepColors.errorText, height: 1.5))
           else
-            Row(children: [
-              DropdownButton<String>(
+            LayoutBuilder(builder: (context, box) {
+              // 窄版：下拉佔滿整列、長 key 截斷，綁定鈕換到下一行
+              final narrow = box.maxWidth < 520;
+              final dropdown = DropdownButton<String>(
                 value: picked,
+                isExpanded: narrow,
                 hint: Text(l10n.opsWorkspaceSelectHint,
                     style: UepText.sans(size: 13.5, color: s.inkMute)),
                 items: [
                   for (final k in candidates)
                     DropdownMenuItem(
                       value: k,
-                      child:
-                          Text(k, style: UepText.mono(size: 11.5, color: s.ink)),
+                      child: Text(k,
+                          overflow: TextOverflow.ellipsis,
+                          style: UepText.mono(size: 11.5, color: s.ink)),
                     ),
                 ],
                 onChanged: (v) => setState(() => _picked = v),
-              ),
-              const SizedBox(width: 12),
-              UepButton(
+              );
+              final bind = UepButton(
                 label: l10n.opsWorkspaceBindAction,
                 small: true,
                 onPressed: picked == null ? null : () => _confirm(picked),
-              ),
-            ]),
+              );
+              return narrow
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [dropdown, const SizedBox(height: 8), bind])
+                  : Row(children: [dropdown, const SizedBox(width: 12), bind]);
+            }),
         ],
       ),
     );
@@ -725,10 +733,10 @@ class _RepoTile extends StatelessWidget {
             Text(repo.error,
                 style: UepText.mono(size: 10.5, color: UepColors.error))
           else ...[
-            Row(children: [
+            // 長分支名在窄版要能換行
+            Wrap(spacing: 10, runSpacing: 2, children: [
               Text(repo.branch.isEmpty ? l10n.opsNoBranch : repo.branch,
                   style: UepText.mono(size: 10.5, color: s.inkSoft)),
-              const SizedBox(width: 10),
               Text(
                 hasCommits
                     ? l10n.opsUnpushedCount(repo.unpushedCount)
@@ -737,11 +745,9 @@ class _RepoTile extends StatelessWidget {
                     size: 10.5,
                     color: hasCommits ? UepColors.gold : s.inkMute),
               ),
-              if (repo.dirty) ...[
-                const SizedBox(width: 10),
+              if (repo.dirty)
                 Text(l10n.opsDirtyWorktree,
                     style: UepText.mono(size: 10.5, color: UepColors.error)),
-              ],
             ]),
             for (final c in repo.unpushed)
               Padding(
@@ -790,8 +796,7 @@ class _QueueSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    final running = board.activeRuns.where((r) => !r.isQueued).toList();
-    final queued = board.activeRuns.where((r) => r.isQueued).toList();
+    final (:running, :queued) = opsSplitRuns(board.activeRuns);
     // 執行器那份 running view 帶著 Hub 沒有的 turns 與 context 估算
     final views = <String, RunnerRunView>{
       for (final r in board.runners)
@@ -1178,6 +1183,15 @@ class _RunStatusChip extends StatelessWidget {
   }
   return runStatusLabel(context, run);
 }
+
+/// 佇列清單的分組，儀表板與輸入列小區塊共用。`queued` 只算狀態還是
+/// queued 的；其餘（含等 repo 鎖的）逐筆列在上面。
+({List<AgentRun> running, List<AgentRun> queued}) opsSplitRuns(
+        List<AgentRun> runs) =>
+    (
+      running: runs.where((r) => !r.isQueued).toList(),
+      queued: runs.where((r) => r.isQueued).toList(),
+    );
 
 /// 畫面上算「排隊」的。領單後卡在 repo 鎖上、前一筆還沒結束的也算：它還沒
 /// 開始跑。

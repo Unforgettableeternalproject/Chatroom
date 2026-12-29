@@ -461,14 +461,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         Text(l10n.fontScaleHint,
             style: UepText.serif(size: 12, color: s.inkMute)),
         const SizedBox(height: 12),
-        Row(children: [
+        Wrap(spacing: 10, runSpacing: 10, children: [
           for (final (scale, label) in [
             (FontScalePref.tiny, l10n.fontScaleTiny),
             (FontScalePref.small, l10n.fontScaleSmall),
             (FontScalePref.medium, l10n.fontScaleMedium),
             (FontScalePref.large, l10n.fontScaleLarge),
             (FontScalePref.xlarge, l10n.fontScaleXLarge),
-          ]) ...[
+          ])
             UepButton(
               label: label,
               small: true,
@@ -478,8 +478,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               onPressed: () =>
                   ref.read(appConfigProvider.notifier).setFontScale(scale),
             ),
-            const SizedBox(width: 10),
-          ],
         ]),
         const SizedBox(height: 26),
         Divider(color: s.line, height: 1),
@@ -513,12 +511,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         Text(l10n.languageHint,
             style: UepText.serif(size: 12, color: s.inkMute)),
         const SizedBox(height: 12),
-        Row(children: [
+        Wrap(spacing: 10, runSpacing: 10, children: [
           for (final (pref, label) in [
             (LocalePref.system, l10n.languageSystem),
             (LocalePref.zhTW, l10n.languageZhTW),
             (LocalePref.en, l10n.languageEnglish),
-          ]) ...[
+          ])
             UepButton(
               label: label,
               small: true,
@@ -528,8 +526,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               onPressed: () =>
                   ref.read(appConfigProvider.notifier).setLocale(pref),
             ),
-            const SizedBox(width: 10),
-          ],
         ]),
         const SizedBox(height: 26),
       ],

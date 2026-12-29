@@ -104,7 +104,8 @@ void main() {
   });
 
   testWidgets('開發者模式關：房名不加 maxLines，不改版面', (tester) async {
-    await open(tester, 560, dev: false);
+    // 內寬要 ≥520 才是單列版面（左右 padding 共 42）
+    await open(tester, 600, dev: false);
     final t = tester.widget<Text>(find.text(_roomName));
     expect(t.maxLines, isNull);
     expect(t.overflow, TextOverflow.ellipsis);

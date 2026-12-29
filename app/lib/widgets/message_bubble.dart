@@ -124,11 +124,7 @@ class MessageBubble extends StatelessWidget {
     final time = clockTime(message.createdAt);
     final isSub = subagentOf != null;
 
-    final header = Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
-      children: [
+    final headerItems = <Widget>[
         if (isSelf) ...[
           Text(time, style: UepText.mono(size: 10, color: s.inkMute)),
           if (devMode) ...[
@@ -181,8 +177,24 @@ class MessageBubble extends StatelessWidget {
                     size: 10, color: s.inkMute, letterSpacing: 1.0)),
           ],
         ],
-      ],
-    );
+    ];
+    // 窄版一行放不下名字加徽章：整列改成可換行（間距由 Wrap 給）
+    final header = MediaQuery.sizeOf(context).width < 520
+        ? Wrap(
+            spacing: 8,
+            runSpacing: 3,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final w in headerItems)
+                if (w is! SizedBox) w,
+            ],
+          )
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: headerItems,
+          );
 
     // key 是給測試量位置用的：「光暈有沒有貼合氣泡」只能靠比對兩個
     // RenderBox 的邊界來驗，沒有它就只能靠人看截圖——而這個缺陷正是

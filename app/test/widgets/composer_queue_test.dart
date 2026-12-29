@@ -2,6 +2,7 @@ import 'package:chatroom_app/core/config/app_settings.dart';
 import 'package:chatroom_app/core/theme/uep_theme.dart';
 import 'package:chatroom_app/models/agent_run.dart';
 import 'package:chatroom_app/screens/ops/composer_queue.dart';
+import 'package:chatroom_app/screens/ops/ops_dashboard_view.dart';
 import 'package:chatroom_app/state/runs_providers.dart';
 import 'package:chatroom_app/widgets/mention_field.dart';
 import 'package:chatroom_app/widgets/reveal.dart';
@@ -173,14 +174,61 @@ void main() {
     expect(find.text('aaaa'), findsOneWidget);
     expect(find.text('bbbb'), findsOneWidget);
     expect(find.text('cccc'), findsNothing);
-    // 等 repo 鎖的那筆算排隊，不算執行中
-    expect(find.text('dddd'), findsNothing);
-    expect(find.text('排隊 2 筆'), findsOneWidget);
+    // 等 repo 鎖的那筆與儀表板一樣列在上面，徽章是「排隊」，不算進筆數
+    expect(find.text('dddd'), findsOneWidget);
+    expect(find.text('排隊'), findsOneWidget);
+    expect(find.text('排隊 1 筆'), findsOneWidget);
     expect(find.text('執行中'), findsNWidgets(2));
     expect(find.text('階段 · 登入流程'), findsOneWidget);
+    expect(find.text('階段 · 等鎖的階段'), findsOneWidget);
     // bbbb 沒有階段，不畫
-    expect(find.textContaining('階段 ·'), findsOneWidget);
+    expect(find.textContaining('階段 ·'), findsNWidgets(2));
     await close(tester);
+  });
+
+  testWidgets('儀表板與小區塊對同一批 run 的分組相同', (tester) async {
+    runs = [
+      _run('aaaa'),
+      _run('cccc', status: 'queued'),
+      _run('dddd', reason: 'repo_lock_wait'),
+    ];
+    final groups = opsSplitRuns(runs);
+    expect([for (final r in groups.running) r.id], ['aaaa', 'dddd']);
+    expect([for (final r in groups.queued) r.id], ['cccc']);
+
+    await tester.pumpWidget(wrap());
+    await open(tester);
+    for (final r in groups.running) {
+      expect(find.text(r.ref), findsOneWidget);
+    }
+    expect(find.text('排隊 ${groups.queued.length} 筆'), findsOneWidget);
+    await close(tester);
+
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: kTestLocalizationsDelegates,
+      supportedLocales: kTestSupportedLocales,
+      theme: buildUepTheme(Brightness.dark),
+      home: Scaffold(
+        body: OpsDashboardView(
+          board: RoomRunnerBoard(
+            roomId: 'room-1',
+            runners: [
+              AgentRunner.fromJson(const {'id': 'x', 'status': 'online'}),
+            ],
+            activeRuns: runs,
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.scrollUntilVisible(find.text('cccc'), 200,
+        scrollable: find.byType(Scrollable).first);
+    // 同樣的上下兩段：上面兩筆沒有排隊序號，只有 queued 那筆有
+    final y = {
+      for (final r in runs) r.id: tester.getTopLeft(find.text(r.ref)).dy,
+    };
+    expect(y['aaaa']!, lessThan(y['dddd']!));
+    expect(y['dddd']!, lessThan(y['cccc']!));
   });
 
   testWidgets('沒有執行中的派工時說一句；筆數多時區塊有高度上限', (tester) async {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -1269,101 +1270,98 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             },
           ),
           Expanded(
-            child: Stack(
-              children: [
-                messagesAsync.when(
-                  loading: () => const Center(
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: UepColors.gold,
+            child: ChatMiddle(
+              roomId: roomId,
+              participantId: myId,
+              queueOpen: _queueOpen && (room?.isOps ?? false) && !archived,
+              messages: Stack(
+                children: [
+                  messagesAsync.when(
+                    loading: () => const Center(
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: UepColors.gold,
+                        ),
                       ),
                     ),
-                  ),
-                  error: (e, _) => ErrorState(
-                    error: e,
-                    onRetry: () => ref.invalidate(messagesProvider(roomId)),
-                  ),
-                  data: (messages) {
-                    if (messages.isEmpty) {
-                      return EmptyState(title: AppLocalizations.of(context).chatNoMessages);
-                    }
-                    final preview = _preview;
-                    if (preview != null) {
-                      return _desaturateIfArchived(
+                    error: (e, _) => ErrorState(
+                      error: e,
+                      onRetry: () => ref.invalidate(messagesProvider(roomId)),
+                    ),
+                    data: (messages) {
+                      if (messages.isEmpty) {
+                        return EmptyState(title: AppLocalizations.of(context).chatNoMessages);
+                      }
+                      final preview = _preview;
+                      if (preview != null) {
+                        return _desaturateIfArchived(
+                          archived,
+                          SelectionArea(
+                            contextMenuBuilder: (_, _) => const SizedBox.shrink(),
+                            child: FocusPreview(
+                              messages: preview.messages,
+                              targetSeq: preview.seq,
+                              itemBuilder: (m, {required isTarget}) =>
+                                  buildItem(m, isTarget: isTarget),
+                            ),
+                          ),
+                        );
+                      }
+                      // SelectionArea 取代各訊息自己的 SelectableText：右鍵留給訊息
+                      // 選單，而選取可以跨訊息（要複製一整段對話時差很多）
+                      final list = _desaturateIfArchived(
                         archived,
                         SelectionArea(
+                          // **壓掉原生的選取選單。** 上面那句「右鍵留給訊息選單」
+                          // 原本只是意圖——SelectionArea 在桌面端自帶一份
+                          // context menu（Select all／Copy），於是右鍵會同時彈出
+                          // 兩個浮層互相疊壓。
+                          //
+                          // 回空而不是拿掉 SelectionArea：**拖選的能力要留著**，
+                          // 要砍的只有那個選單。複製整則的入口在我們自己的選單裡
+                          // （「複製內容」），拖選部分文字則靠這個 SelectionArea。
                           contextMenuBuilder: (_, _) => const SizedBox.shrink(),
-                          child: FocusPreview(
-                            messages: preview.messages,
-                            targetSeq: preview.seq,
-                            itemBuilder: (m, {required isTarget}) =>
-                                buildItem(m, isTarget: isTarget),
+                          child: ListView.builder(
+                            controller: _scroll,
+                            reverse: true,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 18,
+                            ),
+                            itemCount:
+                                messages.length + (feed.hasMoreHistory ? 1 : 0),
+                            itemBuilder: (context, i) {
+                              if (i >= messages.length) {
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 16,
+                                  ),
+                                  child: Center(
+                                    child: MonoLabel(AppLocalizations.of(context).chatLoadOlder,
+                                        size: 9),
+                                  ),
+                                );
+                              }
+                              final m = messages[messages.length - 1 - i];
+                              return buildItem(m, isTarget: m.seq == _highlightSeq);
+                            },
                           ),
                         ),
                       );
-                    }
-                    // SelectionArea 取代各訊息自己的 SelectableText：右鍵留給訊息
-                    // 選單，而選取可以跨訊息（要複製一整段對話時差很多）
-                    final list = _desaturateIfArchived(
-                      archived,
-                      SelectionArea(
-                        // **壓掉原生的選取選單。** 上面那句「右鍵留給訊息選單」
-                        // 原本只是意圖——SelectionArea 在桌面端自帶一份
-                        // context menu（Select all／Copy），於是右鍵會同時彈出
-                        // 兩個浮層互相疊壓。
-                        //
-                        // 回空而不是拿掉 SelectionArea：**拖選的能力要留著**，
-                        // 要砍的只有那個選單。複製整則的入口在我們自己的選單裡
-                        // （「複製內容」），拖選部分文字則靠這個 SelectionArea。
-                        contextMenuBuilder: (_, _) => const SizedBox.shrink(),
-                        child: ListView.builder(
-                          controller: _scroll,
-                          reverse: true,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 24,
-                            vertical: 18,
-                          ),
-                          itemCount:
-                              messages.length + (feed.hasMoreHistory ? 1 : 0),
-                          itemBuilder: (context, i) {
-                            if (i >= messages.length) {
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 16,
-                                ),
-                                child: Center(
-                                  child: MonoLabel(AppLocalizations.of(context).chatLoadOlder,
-                                      size: 9),
-                                ),
-                              );
-                            }
-                            final m = messages[messages.length - 1 - i];
-                            return buildItem(m, isTarget: m.seq == _highlightSeq);
-                          },
-                        ),
-                      ),
-                    );
-                    return list;
-                  },
-                ),
-                if (_preview != null || _awayFromBottom || _newWhileAway > 0)
-                  JumpLatestButton(
-                    unread: _newWhileAway,
-                    onTap: _scrollToBottom,
+                      return list;
+                    },
                   ),
-              ],
+                  if (_preview != null || _awayFromBottom || _newWhileAway > 0)
+                    JumpLatestButton(
+                      unread: _newWhileAway,
+                      onTap: _scrollToBottom,
+                    ),
+                ],
+              ),
             ),
-          ),
-          if (myId != null)
-            PendingQuestions(roomId: roomId, participantId: myId),
-          // 佇列資料只在小區塊自己裡面 watch：在這一層 watch 的話，每次
-          // 輪詢都會連輸入列一起重建
-          UepExpand(
-            expanded: _queueOpen && (room?.isOps ?? false) && !archived,
-            child: ComposerQueuePanel(roomId: roomId),
           ),
           MessageComposer(
             trailingAccessory: composerQueueAccessory(
@@ -1589,6 +1587,67 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 }
 
+// ---------- middle ----------
+
+/// 輸入列以上、標頭以下的那一段：訊息區、待答問題、佇列小區塊。
+///
+/// 待答與佇列的高度上限依**這一段實際分到的高度**算——鍵盤彈出時這一段會
+/// 縮，用螢幕高算的話會把輸入列擠出畫面。輸入列刻意不在 [LayoutBuilder]
+/// 裡面，高度變動不會重建它。
+class ChatMiddle extends StatelessWidget {
+  const ChatMiddle({
+    super.key,
+    required this.roomId,
+    required this.participantId,
+    required this.queueOpen,
+    required this.messages,
+  });
+
+  final String roomId;
+  final String? participantId;
+  final bool queueOpen;
+  final Widget messages;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, box) {
+          final h = box.maxHeight;
+          return Column(
+            children: [
+              Expanded(child: messages),
+              // 下方兩塊合起來最多到這裡，再多就在區塊裡捲；訊息區留一點
+              ConstrainedBox(
+                constraints:
+                    BoxConstraints(maxHeight: h - math.min(64.0, h * .4)),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (participantId != null)
+                        PendingQuestions(
+                          roomId: roomId,
+                          participantId: participantId!,
+                          maxListHeight: math.max(80.0, h * .6),
+                        ),
+                      // 佇列資料只在小區塊自己裡面 watch：在外層 watch 的話，
+                      // 每次輪詢都會連輸入列一起重建
+                      UepExpand(
+                        expanded: queueOpen,
+                        child: ComposerQueuePanel(
+                          roomId: roomId,
+                          maxListHeight: math.min(140.0, math.max(48.0, h * .3)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      );
+}
+
 // ---------- header ----------
 
 /// 聊天室頂端那一排。
@@ -1639,9 +1698,8 @@ class RoomHeader extends ConsumerWidget {
         border: Border(bottom: BorderSide(color: s.line)),
       ),
       child: LayoutBuilder(builder: (context, box) {
-        // 開發者模式下窄到按鈕列會把標題擠光時，按鈕改排到標題下面（可橫向捲動）
-        final narrow = ref.watch(appConfigProvider.select((c) => c.devMode)) &&
-            box.maxWidth < 520;
+        // 窄到按鈕列會把標題擠光時，按鈕改排到標題下面（可橫向捲動）
+        final narrow = box.maxWidth < 520;
         final titleCol = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -3117,10 +3175,14 @@ class PendingQuestions extends ConsumerStatefulWidget {
     super.key,
     required this.roomId,
     required this.participantId,
+    this.maxListHeight = double.infinity,
   });
 
   final String roomId;
   final String participantId;
+
+  /// 外層版面給的清單高度上限。
+  final double maxListHeight;
 
   @override
   ConsumerState<PendingQuestions> createState() => PendingQuestionsState();
@@ -3364,9 +3426,9 @@ class PendingQuestionsState extends ConsumerState<PendingQuestions> {
               // 不限高的話，多題或長題會把輸入框整個擠出畫面，而外層是
               // Column 不能捲——使用者既看不完問題也打不了字（實機回報）
               constraints: BoxConstraints(
-                maxHeight: (MediaQuery.sizeOf(context).height * .4).clamp(
-                  160.0,
-                  420.0,
+                maxHeight: math.min(
+                  (MediaQuery.sizeOf(context).height * .4).clamp(160.0, 420.0),
+                  widget.maxListHeight,
                 ),
               ),
               // Column 而不是 ListView：卡片都要建出來，「聚焦」才找得到那張

@@ -61,9 +61,13 @@ class _QueueToggle extends StatelessWidget {
 ///
 /// 輪詢跟著這個 widget 走——收合後它不存在，定時器也就停了。
 class ComposerQueuePanel extends ConsumerStatefulWidget {
-  const ComposerQueuePanel({super.key, required this.roomId});
+  const ComposerQueuePanel(
+      {super.key, required this.roomId, this.maxListHeight = 140});
 
   final String roomId;
+
+  /// 清單高度上限；矮版面時外層會給更小的值。
+  final double maxListHeight;
 
   @override
   ConsumerState<ComposerQueuePanel> createState() => _ComposerQueuePanelState();
@@ -120,10 +124,10 @@ class _ComposerQueuePanelState extends ConsumerState<ComposerQueuePanel>
     if (board == null) {
       body = [Text(async.hasError ? l10n.opsQueueLoadFailed : '…', style: mute)];
     } else {
-      // 與儀表板上半段一致：不是排隊的都列（limited 帶自己的狀態徽章）
-      final running =
-          board.activeRuns.where((r) => !opsRunIsQueued(r)).toList();
-      queued = board.activeRuns.length - running.length;
+      // 與儀表板同一個分組：上半段逐筆列出、各帶自己的狀態徽章（等 repo 鎖的
+      // 那筆徽章是「排隊」），下半段在這裡只報筆數
+      final (:running, queued: waiting) = opsSplitRuns(board.activeRuns);
+      queued = waiting.length;
       body = [
         if (running.isEmpty) Text(l10n.opsQueueNoneRunning, style: mute),
         for (final run in running)
@@ -155,7 +159,7 @@ class _ComposerQueuePanelState extends ConsumerState<ComposerQueuePanel>
           const SizedBox(height: 6),
           // 高度有上限：筆數多時在區塊裡捲，不把訊息區擠掉
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 140),
+            constraints: BoxConstraints(maxHeight: widget.maxListHeight),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
