@@ -1091,8 +1091,15 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
                         Icon(Icons.arrow_back, size: 18, color: s.inkSoft),
                     onPressed: () => context.go('/rooms'),
                   )
-                else
-                  ...back,
+                else ...[
+                  // 英文或大字級時這個字很長，不限寬的話右側按鈕會被擠出去
+                  ConstrainedBox(
+                    constraints:
+                        BoxConstraints(maxWidth: c.maxWidth * .35),
+                    child: back.first,
+                  ),
+                  ...back.skip(1),
+                ],
                 Expanded(child: title),
                 ...actions,
               ]),
@@ -2890,6 +2897,8 @@ class _HeaderAction extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.zero,
         child: Text(label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: UepText.mono(
                 size: 10.5, color: s.inkSoft, letterSpacing: 1.3)),
       ),

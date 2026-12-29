@@ -5,12 +5,14 @@ import 'package:chatroom_app/app.dart';
 import 'package:chatroom_app/core/config/app_settings.dart';
 import 'package:chatroom_app/core/platform/app_platform.dart';
 import 'package:chatroom_app/core/theme/uep_theme.dart';
+import 'package:chatroom_app/models/agent_run.dart';
 import 'package:chatroom_app/models/board.dart';
 import 'package:chatroom_app/models/room.dart';
 import 'package:chatroom_app/screens/board/board_screen.dart';
 import 'package:chatroom_app/screens/board/board_task_drawer.dart';
 import 'package:chatroom_app/screens/boards/board_list_screen.dart';
 import 'package:chatroom_app/screens/chat/chat_screen.dart';
+import 'package:chatroom_app/screens/ops/composer_queue.dart';
 import 'package:chatroom_app/screens/rooms/room_list_screen.dart';
 import 'package:chatroom_app/state/app_providers.dart';
 import 'package:chatroom_app/state/board_providers.dart';
@@ -21,6 +23,8 @@ import 'package:chatroom_app/state/mcp_kit_providers.dart';
 import 'package:chatroom_app/state/messages_providers.dart';
 import 'package:chatroom_app/state/rooms_providers.dart';
 import 'package:chatroom_app/state/runner_kit_providers.dart';
+import 'package:chatroom_app/state/runs_providers.dart';
+import 'package:chatroom_app/widgets/empty_error_states.dart';
 import 'package:chatroom_app/widgets/mention_field.dart';
 import 'package:chatroom_app/ws/realtime_service.dart';
 import 'package:dio/dio.dart';
@@ -32,6 +36,7 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers/l10n.dart';
+import 'helpers/layout_errors.dart';
 
 /// 手機直式的整條動線：掛整個路由，一路點過去再用系統返回走回來。
 
@@ -208,4 +213,104 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 40));
   });
+
+  for (final width in [360.0, 320.0]) {
+    for (final scale in [1.0, 1.3]) {
+      for (final locale in const [Locale('zh', 'TW'), Locale('en')]) {
+        testWidgets('ops 空房：佇列展開加鍵盤不溢位（$width／$scale／$locale）',
+            (tester) async {
+          await _queueWithKeyboard(tester, width, scale, locale);
+        });
+      }
+    }
+  }
+}
+
+Future<void> _queueWithKeyboard(
+    WidgetTester tester, double width, double scale, Locale locale) async {
+  tester.view.physicalSize = Size(width, 740);
+  tester.view.devicePixelRatio = 1;
+  // 狀態列與手勢列照真機給，少了它可用高度會寬鬆三十幾 px
+  const bars = FakeViewPadding(top: 32, bottom: 48);
+  tester.view.padding = bars;
+  tester.view.viewPadding = bars;
+  addTearDown(tester.view.reset);
+  SharedPreferences.setMockInitialValues({'chatroom.server_url': 'http://test'});
+  final settings = SettingsRepository(await SharedPreferences.getInstance());
+  final router = buildRouter(() => true);
+  addTearDown(router.dispose);
+  final opsRoom = Room.fromJson(
+      const {'id': 'r1', 'name': _roomName, 'kind': 'ops'});
+
+  final errors = await collectLayoutErrors(() async {
+    await tester.pumpWidget(ProviderScope(
+      retry: (_, _) => null,
+      overrides: [
+        settingsRepoProvider.overrideWithValue(settings),
+        initialConfigProvider.overrideWithValue(const AppConfig(
+          serverUrl: 'http://test',
+          token: 't',
+          themeMode: ThemeModePref.dark,
+          preferredName: '',
+          deviceKey: 'human-test',
+        )),
+        dioProvider.overrideWithValue(Dio(BaseOptions(baseUrl: 'http://test'))
+          ..httpClientAdapter = _Stub()),
+        highlightedMembersProvider.overrideWith(_NoHighlightLoad.new),
+        connectionStatusProvider
+            .overrideWith((ref) => Stream.value(const Disconnected())),
+        appPlatformProvider.overrideWithValue(null),
+        kitInstallSupportedProvider.overrideWithValue(true),
+        hostKitProvider.overrideWith((ref) async => null),
+        mcpKitProvider.overrideWith((ref) async => null),
+        runnerKitProvider.overrideWith((ref) async => null),
+        roomListProvider.overrideWith(
+            (ref, status) async => RoomListResult(rooms: [opsRoom])),
+        roomDetailProvider('r1').overrideWith(
+            (ref) async => RoomDetail(room: opsRoom, participants: const [])),
+        identityProvider('r1').overrideWith(
+            (ref) async => (participantId: 'h1', displayName: '人類')),
+        roomRunnerBoardProvider.overrideWith((ref, roomId) async =>
+            RoomRunnerBoard(roomId: roomId, activeRuns: [
+              for (var i = 0; i < 4; i++)
+                AgentRun.fromJson({
+                  'id': 'r$i',
+                  'room_id': roomId,
+                  'kind': 'ticket',
+                  'ref': 'r$i',
+                  'status': 'running',
+                  'stage_title': '階段標題' * 10,
+                }),
+            ])),
+      ],
+      child: MaterialApp.router(
+        routerConfig: router,
+        locale: locale,
+        localizationsDelegates: kTestLocalizationsDelegates,
+        supportedLocales: const [Locale('zh', 'TW'), Locale('en')],
+        theme: buildUepTheme(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!),
+      ),
+    ));
+    router.go('/rooms/r1');
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('composer-queue-toggle')));
+    await _settle(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    tester.view.padding = const FakeViewPadding(top: 32);
+    await _settle(tester);
+  });
+
+  expect(find.byType(EmptyState), findsOneWidget);
+  expect(find.byType(ComposerQueuePanel), findsOneWidget);
+  expect(errors, isEmpty);
+  final input = find.descendant(
+      of: find.byType(MessageComposer), matching: find.byType(TextField));
+  expect(tester.getRect(input).bottom, lessThanOrEqualTo(440));
+
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump(const Duration(seconds: 40));
 }

@@ -50,12 +50,19 @@ class KindBadge extends StatelessWidget {
 /// mono uppercase 標籤（設計稿隨處可見的小標）。
 class MonoLabel extends StatelessWidget {
   const MonoLabel(this.text,
-      {super.key, this.size = 10.5, this.color, this.letterSpacing = 1.6});
+      {super.key,
+      this.size = 10.5,
+      this.color,
+      this.letterSpacing = 1.6,
+      this.maxLines});
 
   final String text;
   final double size;
   final Color? color;
   final double letterSpacing;
+
+  /// 給了就限行數、超出以刪節號收尾；不給照常換行。
+  final int? maxLines;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +70,8 @@ class MonoLabel extends StatelessWidget {
       // 不再強制 uppercase：中文小標用不到，保留下來的專有名詞
       // （Hub／Agent／Bridge）也要照原樣顯示
       text,
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
       style: UepText.mono(
         size: size,
         color: color ?? context.uep.inkMute,

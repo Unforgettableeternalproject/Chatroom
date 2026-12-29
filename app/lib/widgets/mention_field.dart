@@ -875,8 +875,12 @@ class _MessageComposerState extends State<MessageComposer> {
                           final refs =
                               extractCardRefs(value.text, widget.cards);
                           if (names.isEmpty && refs.isEmpty) {
+                            // 窄版這行折成好幾行會把輸入列撐到
+                            // 鍵盤彈出後放不下
                             return MonoLabel(l10n.chatComposerKeys,
-                                size: 8.5, letterSpacing: 1.2);
+                                size: 8.5,
+                                letterSpacing: 1.2,
+                                maxLines: narrow ? 1 : null);
                           }
                           // ⚠️ **這裡不能用 MonoLabel**：它會 `toUpperCase()`，
                           // 而這一行印的是人名。「會 TAG 到：ALPHA」把名字

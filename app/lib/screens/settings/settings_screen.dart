@@ -829,29 +829,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   /// （`_save` 本來就一次寫三個欄位）。
   Widget _saveRow(UepSurface s) {
     final l10n = AppLocalizations.of(context);
-    return Row(children: [
-      UepButton(
-        label: l10n.settingsSaveButton,
-        small: true,
-        onPressed: _dirty ? _save : null,
-      ),
-      const SizedBox(width: 12),
-      UepButton(
-        label: l10n.settingsRevertButton,
-        variant: UepButtonVariant.outline,
-        small: true,
-        onPressed: _dirty ? _revert : null,
-      ),
-      const SizedBox(width: 14),
-      if (_dirty)
-        Text(l10n.settingsUnsavedChanges,
-            style:
-                UepText.serif(size: 12.5, color: UepColors.gold, height: 1.4))
-      else if (_justSaved)
-        Text(l10n.settingsSaved,
-            style: UepText.serif(
-                size: 12.5, color: UepColors.success, height: 1.4)),
-    ]);
+    final status = _dirty
+        ? (l10n.settingsUnsavedChanges, UepColors.gold)
+        : _justSaved
+            ? (l10n.settingsSaved, UepColors.success)
+            : null;
+    // 窄版放不下時，狀態文字換到下一行
+    return Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        UepButton(
+          label: l10n.settingsSaveButton,
+          small: true,
+          onPressed: _dirty ? _save : null,
+        ),
+        UepButton(
+          label: l10n.settingsRevertButton,
+          variant: UepButtonVariant.outline,
+          small: true,
+          onPressed: _dirty ? _revert : null,
+        ),
+        if (status != null)
+          // 加上 spacing 是 14，與改版前的間距相同
+          Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: Text(status.$1,
+                style: UepText.serif(
+                    size: 12.5, color: status.$2, height: 1.4)),
+          ),
+      ],
+    );
   }
 }
 

@@ -12,6 +12,7 @@ import 'package:chatroom_app/models/scratchpad.dart';
 import 'package:chatroom_app/screens/board/board_screen.dart';
 import 'package:chatroom_app/screens/board/board_task_drawer.dart';
 import 'package:chatroom_app/screens/board/scratchpad_screen.dart';
+import 'package:chatroom_app/screens/pinned/pinned_wall_screen.dart';
 import 'package:chatroom_app/screens/settings/settings_screen.dart';
 import 'package:chatroom_app/state/app_providers.dart';
 import 'package:chatroom_app/state/assignments_providers.dart';
@@ -20,6 +21,7 @@ import 'package:chatroom_app/state/messages_providers.dart';
 import 'package:chatroom_app/state/rooms_providers.dart';
 import 'package:chatroom_app/state/scratchpad_providers.dart';
 import 'package:chatroom_app/widgets/board_task_card.dart';
+import 'package:chatroom_app/widgets/empty_error_states.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,6 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/app_config.dart';
 import '../helpers/l10n.dart';
+import '../helpers/layout_errors.dart';
 
 /// Android 手機直式（360–430dp 寬）：看板、想法板、設定不溢位、尾端按鈕點得到，
 /// 系統返回先關抽屜，觸控滑動不會變成重排。
@@ -114,6 +117,7 @@ Future<GoRouter> _bootBoard(
   int cards = 3,
   _Stub? stub,
   FontScalePref? scale,
+  Locale? locale,
 }) async {
   _setSize(tester, size);
   Widget page(String name) => Scaffold(body: Text(name));
@@ -159,7 +163,10 @@ Future<GoRouter> _bootBoard(
     ],
     child: MaterialApp.router(
       localizationsDelegates: kTestLocalizationsDelegates,
-      supportedLocales: kTestSupportedLocales,
+      locale: locale,
+      supportedLocales: locale == null
+          ? kTestSupportedLocales
+          : const [Locale('zh', 'TW'), Locale('en')],
       theme: buildUepTheme(Brightness.dark),
       routerConfig: router,
       builder: (context, child) => scale == null
@@ -345,8 +352,7 @@ void main() {
               builder: (_) =>
                   const BoardScreen(boardId: 'b1', focusTaskId: 't0')));
       await tester.pumpAndSettle();
-      // 抽屜與階段列的溢位由其他測試管，這裡只看返回
-      tester.takeException();
+      expect(tester.takeException(), isNull);
       expect(find.byType(BoardTaskDrawer), findsOneWidget);
 
       await tester.binding.handlePopRoute();
@@ -507,6 +513,145 @@ void main() {
         expect(container.read(appConfigProvider).locale, LocalePref.en);
         expect(connectionError, isNull, reason: '連線分頁');
       });
+    }
+  });
+
+  testWidgets('空狀態：高度足夠時置中，放進清單（無界高度）不出錯', (tester) async {
+    _setSize(tester, const Size(360, 740));
+    Widget app(Widget body) => MaterialApp(
+          localizationsDelegates: kTestLocalizationsDelegates,
+          supportedLocales: kTestSupportedLocales,
+          theme: buildUepTheme(Brightness.dark),
+          home: Scaffold(body: body),
+        );
+    await tester.pumpWidget(app(const EmptyState(title: '沒有東西')));
+    final column = find.descendant(
+        of: find.byType(EmptyState), matching: find.byType(Column));
+    expect(tester.getCenter(column), const Offset(180, 370));
+
+    await tester.pumpWidget(
+        app(ListView(children: const [EmptyState(title: '沒有東西')])));
+    expect(tester.takeException(), isNull);
+    expect(tester.getTopLeft(column).dy, 0);
+    expect(tester.getCenter(column).dx, 180);
+  });
+
+  group('窄版頁首與按鈕列', () {
+    const locales = [Locale('zh', 'TW'), Locale('en')];
+    const supported = [Locale('zh', 'TW'), Locale('en')];
+    Widget scaled(BuildContext context, Widget child, double scale) =>
+        MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: child);
+
+    for (final width in [360.0, 320.0]) {
+      for (final scale in [1.0, 1.3]) {
+        for (final locale in locales) {
+          final tag = '${width.toInt()}／$scale／$locale';
+          // 已知：320 寬、1.3 倍、英文時，看板本體的階段抬頭列與設定頁的
+          // 「測試連線」列仍會溢位（驗收線是 360）
+          final narrowest =
+              width == 320 && scale == 1.3 && locale.languageCode == 'en';
+
+          testWidgets('房軸看板頁首列不溢位（$tag）', (tester) async {
+            late GoRouter router;
+            final errors = await collectLayoutErrors(() async {
+              router = await _bootBoard(tester, Size(width, 740),
+                  room: true,
+                  locale: locale,
+                  scale: scale == 1.0 ? null : FontScalePref.xlarge);
+            });
+            expect(errors, isEmpty);
+            final settings = find.byIcon(Icons.settings_outlined);
+            expect(tester.getRect(settings).right, lessThanOrEqualTo(width));
+            await tester.tap(settings);
+            await tester.pumpAndSettle();
+            expect(_path(router), '/rooms/r1/board/settings');
+          }, skip: narrowest);
+
+          testWidgets('釘選牆頂列不溢位（$tag）', (tester) async {
+            _setSize(tester, Size(width, 740));
+            SharedPreferences.setMockInitialValues({});
+            final settings =
+                SettingsRepository(await SharedPreferences.getInstance());
+            final errors = await collectLayoutErrors(() async {
+              await tester.pumpWidget(ProviderScope(
+                retry: (_, _) => null,
+                overrides: [
+                  settingsRepoProvider.overrideWithValue(settings),
+                  initialConfigProvider.overrideWithValue(kTestInitialConfig),
+                  dioProvider.overrideWithValue(
+                      Dio(BaseOptions(baseUrl: 'http://test'))
+                        ..httpClientAdapter = _Stub()),
+                  identityProvider('r1').overrideWith(
+                      (ref) async => (participantId: 'h1', displayName: '人類')),
+                  roomDetailProvider('r1').overrideWith((ref) async =>
+                      RoomDetail(
+                          room: Room.fromJson(const {
+                            'id': 'r1',
+                            'name': '一個非常非常長的房間名稱用來測試頂列'
+                          }),
+                          participants: const [])),
+                ],
+                child: MaterialApp(
+                  locale: locale,
+                  localizationsDelegates: kTestLocalizationsDelegates,
+                  supportedLocales: supported,
+                  theme: buildUepTheme(Brightness.dark),
+                  builder: (context, child) => scaled(context, child!, scale),
+                  home: const PinnedWallScreen(roomId: 'r1'),
+                ),
+              ));
+              await tester.pump(const Duration(milliseconds: 300));
+              await tester.pump(const Duration(milliseconds: 300));
+            });
+            expect(errors, isEmpty);
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump(const Duration(seconds: 40));
+          });
+
+          testWidgets('設定頁儲存列不溢位（$tag）', (tester) async {
+            _setSize(tester, Size(width, 740));
+            SharedPreferences.setMockInitialValues({});
+            final settings =
+                SettingsRepository(await SharedPreferences.getInstance());
+            final router = GoRouter(initialLocation: '/settings', routes: [
+              GoRoute(
+                  path: '/settings',
+                  builder: (_, _) => const SettingsScreen()),
+            ]);
+            final errors = await collectLayoutErrors(() async {
+              await tester.pumpWidget(ProviderScope(
+                overrides: [
+                  settingsRepoProvider.overrideWithValue(settings),
+                  accessTokensProvider
+                      .overrideWith((ref) async => const <AccessToken>[]),
+                  initialConfigProvider.overrideWithValue(
+                    AppConfig.fromSettings(settings,
+                        token: '', deviceKey: 'dev-1'),
+                  ),
+                ],
+                child: MaterialApp.router(
+                  locale: locale,
+                  localizationsDelegates: kTestLocalizationsDelegates,
+                  supportedLocales: supported,
+                  theme: buildUepTheme(Brightness.dark),
+                  builder: (context, child) => scaled(context, child!, scale),
+                  routerConfig: router,
+                ),
+              ));
+              await tester.pump();
+              // 改一個欄位，讓「尚未儲存」那行字出現
+              await tester.enterText(
+                  find.byType(TextField).first, 'http://changed');
+              await tester.pump();
+              await tester.pump(const Duration(seconds: 1));
+            });
+            expect(errors, isEmpty);
+          }, skip: narrowest);
+        }
+      }
     }
   });
 }

@@ -17,21 +17,26 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
+    // 鍵盤彈出、佇列展開時可用高度可能比內容矮，改成可捲而不是溢位。
+    // Center 在外層，高度足夠時的位置與原本相同
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MonoLabel(AppLocalizations.of(context).commonNoContent,
-              color: s.inkMute.withValues(alpha: .6)),
-          const SizedBox(height: 10),
-          Text(title, style: UepText.serif(size: 15, color: s.inkSoft)),
-          if (subtitle != null) ...[
-            const SizedBox(height: 6),
-            Text(subtitle!,
-                style: UepText.serif(size: 13.5, color: s.inkMute),
-                textAlign: TextAlign.center),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            MonoLabel(AppLocalizations.of(context).commonNoContent,
+                color: s.inkMute.withValues(alpha: .6)),
+            const SizedBox(height: 10),
+            Text(title, style: UepText.serif(size: 15, color: s.inkSoft)),
+            if (subtitle != null) ...[
+              const SizedBox(height: 6),
+              Text(subtitle!,
+                  style: UepText.serif(size: 13.5, color: s.inkMute),
+                  textAlign: TextAlign.center),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
