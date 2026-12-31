@@ -28,6 +28,51 @@ void main() {
       expect(items.every((i) => i.hasLead), isTrue);
     });
 
+    test('沒有版本分節 v1.3.1，內容併在各主題節裡（$locale）', () {
+      final main = docs[HelpTopic.main]!.sections;
+      expect(main.where((s) => s.title.contains('1.3.1')), isEmpty);
+
+      String textOf(HelpTopic topic, String title) {
+        final section =
+            docs[topic]!.sections.singleWhere((s) => s.title == title);
+        return [
+          for (final block in section.blocks)
+            ...switch (block) {
+              HelpItemsBlock() => [
+                  for (final item in block.items)
+                    for (final chunk in item.chunks) chunk.text,
+                ],
+              HelpStepsBlock() => [
+                  for (final step in block.steps) ...[
+                    step.title,
+                    step.body ?? '',
+                  ],
+                ],
+              HelpTableBlock() => [for (final row in block.rows) ...row],
+              HelpCalloutBlock() => [block.text],
+              HelpParagraphBlock() => [block.text],
+              HelpCardsBlock() => [for (final c in block.cards) c.body],
+            },
+          section.intro ?? '',
+        ].join('\n');
+      }
+
+      final asset = textOf(HelpTopic.main, l10n.helpSecAssetTitle);
+      expect(asset, contains(l10n.helpAssetLibraryBody));
+      expect(asset, contains(l10n.helpAssetCleanup));
+
+      final release = textOf(HelpTopic.main, l10n.helpSecReleaseTitle);
+      expect(release, contains(l10n.helpReleaseStepPickBody));
+      expect(release, contains(l10n.helpReleaseStepRestBody));
+      expect(release, contains(l10n.helpReleaseLock));
+
+      final ops = textOf(HelpTopic.main, l10n.helpSecOpsTitle);
+      expect(ops, contains(l10n.helpOpsJira));
+
+      final personal = textOf(HelpTopic.settings, l10n.settingsTabPersonal);
+      expect(personal, contains(l10n.helpPersonalRow8B));
+    });
+
     test('分組小標指得到真的存在的條目（$locale）', () {
       for (final entry in docs.entries) {
         for (final section in entry.value.sections) {

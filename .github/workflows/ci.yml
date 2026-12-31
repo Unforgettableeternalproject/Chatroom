@@ -171,3 +171,40 @@ jobs:
           name: chatroom-linux-x64
           path: app/build/linux/x64/release/bundle/
           retention-days: 7
+
+  # 只驗「APK 建得起來」（gradle／外掛相容性）。debug 建置比 release 快、不需要
+  # secrets；只建 arm64 一個架構。簽章與 release 建置在 release.yml。
+  flutter-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+          cache: true
+
+      - name: pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: build apk（debug）
+        working-directory: app
+        run: flutter build apk --debug --target-platform android-arm64
+
+      # 建置過程不可改到 app/ 下的受追蹤檔案，否則發版產物會被標成 -dirty
+      - name: 建置後 app/ 要乾淨
+        shell: bash
+        run: |
+          CHANGED=$(git status --porcelain -- app)
+          if [ -n "$CHANGED" ]; then
+            echo "$CHANGED"
+            git diff --stat -- app
+            exit 1
+          fi

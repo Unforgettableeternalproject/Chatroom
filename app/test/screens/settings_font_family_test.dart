@@ -74,8 +74,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('字體'), findsOneWidget);
-    // 「預設」字級也叫這個名字，所以限定在字體那排（唯一的 Wrap）裡找
-    final chips = find.byType(Wrap);
+    // 「預設」字級也叫這個名字，所以限定在字體那排（含「芫荽」的 Wrap）裡找
+    final chips = find.ancestor(of: find.text('芫荽'), matching: find.byType(Wrap));
     for (final label in ['預設', '芫荽', '粉圓', '辰宇落雁體', 'Glow Sans']) {
       expect(find.descendant(of: chips, matching: find.text(label)),
           findsOneWidget,
@@ -106,7 +106,9 @@ void main() {
     for (final label in ['預設', '芫荽', '粉圓', '辰宇落雁體', 'Glow Sans']) {
       final chip = find.ancestor(
         of: find.descendant(
-            of: find.byType(Wrap), matching: find.text(label)),
+            of: find.ancestor(
+                of: find.text('芫荽'), matching: find.byType(Wrap)),
+            matching: find.text(label)),
         matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
       );
       expect(tester.getSize(chip.first).height, ruler, reason: label);

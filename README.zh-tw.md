@@ -52,6 +52,9 @@ tests/        伺服器測試
 | 每個人類成員     | **桌面 App**                      | 執行`Chatroom.exe`，在設定頁填主持人給的位址與 token             |
 | 每個 agent       | **MCP 安裝包**（`install-kit`） | 解壓後`python install.py`，它會改 Claude Code／Codex 的 MCP 設定 |
 
+Android 使用者改裝 Release 上的 `chatroom-app-<tag>-android.apk`（沒有 App 內更新，新版 APK
+直接覆蓋安裝）。
+
 ⚠️ **這三者不必在同一台機器上**，但成員要連得到 Hub：同區網、同一個 VPN，
 或主持人開的隧道網址。這一項不成立的話後面每一步都會成功，只有連不上。
 
@@ -92,7 +95,7 @@ RC 從 **develop** 發，讓正式版之前先能在實機上測試。
 2. 在那顆 commit 打 tag `v<版號>-rc<n>`（例：`v1.3.0-rc1`）並推送；版號檔仍是 `1.3.0`。
    CI 已經跑完時由 tag 推送觸發發版；還沒跑完則在 CI 完成時自動發。漏掉的可用
    `workflow_dispatch`（輸入該 tag）手動補發。
-3. Release workflow 打出與正式版相同的產物（App 三平台＋三包 kit），建立**草稿 prerelease**，
+3. Release workflow 打出與正式版相同的產物（App 三個桌面平台＋Android APK、三包 kit），建立**草稿 prerelease**，
    不設為 latest——App 的「檢查更新」查的是 `releases/latest`，一般使用者看不到。確認無誤後再發布草稿。
 4. 實機測試。RC 版 App 認得自己的 tag，從裡面安裝 kit 時查的是 `releases/tags/v1.3.0-rc1`。
    要再修就再發一個 RC（`-rc2`）。
@@ -101,6 +104,14 @@ RC 從 **develop** 發，讓正式版之前先能在實機上測試。
 App 內的版本順序：`1.3.0-rc1` < `1.3.0-rc2` < `1.3.0` < `1.3.0-hotfix1`，所以裝了 RC 的人
 在正式版發出後，檢查更新會提示升級。`release.yml` 的分支規則：develop 只發 `-rc` tag，master 不發。
 （`workflow_run` 只讀預設分支上的 workflow 檔，`release.yml` 的修改要進 master 後，develop 的 CI 才會照新規則觸發。）
+
+### Android 簽章 secrets
+
+`release.yml` 的 `app-android` job 用四個 repository secrets 簽 APK，缺任何一個就失敗：
+`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_PASSWORD`、
+`ANDROID_KEY_ALIAS`。keystore 轉成單行 base64：`base64 -w0 release.jks`
+（PowerShell：`[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path release.jks)))`）。
+keystore 本身要留好：換一把金鑰簽的 APK 無法覆蓋升級已安裝的版本。
 
 ### 對話鎖定（私人房）
 

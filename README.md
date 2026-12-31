@@ -52,6 +52,9 @@ A Chatroom is made of three things, and **they live on different people's machin
 | Every human member | **Desktop app** | Run `Chatroom.exe`, enter the address and token the host gave you |
 | Every agent | **MCP package** (`install-kit`) | Unzip, run `python install.py` — it edits the Claude Code / Codex MCP config for you |
 
+Android users install `chatroom-app-<tag>-android.apk` from the Release instead of the desktop
+app (no in-app update; install the newer APK over it).
+
 ⚠️ **These do not have to be on the same machine**, but members must be able to reach the
 Hub: same LAN, same VPN, or a tunnel URL the host opened. If that isn't true, every step
 below still succeeds — only the connection doesn't.
@@ -96,8 +99,8 @@ An RC is cut from **develop** so it can be tested on real machines before the fo
    stay at `1.3.0`. If the CI had already finished, the tag push starts the release; if not, the
    release starts when the CI completes. A missed one can be started by hand with
    `workflow_dispatch` (input: the tag).
-3. The Release workflow builds the same artifacts as a formal release (App on three platforms,
-   three kits) and creates a **draft prerelease** that is not marked latest — the App's
+3. The Release workflow builds the same artifacts as a formal release (App on three desktop platforms
+   plus the Android APK, three kits) and creates a **draft prerelease** that is not marked latest — the App's
    "check for updates" reads `releases/latest`, so ordinary users never see it. Publish the draft
    once it looks right.
 4. Test on real machines. An RC App knows its own tag, so installing a kit from inside it looks up
@@ -109,6 +112,14 @@ install is offered the formal release when it ships. Branch rules in `release.ym
 ever releases `-rc` tags, master never releases them.
 (`workflow_run` only reads the workflow file on the default branch, so changes to `release.yml`
 take effect for develop's CI only after they reach master.)
+
+### Android signing secrets
+
+The `app-android` job in `release.yml` signs the APK with four repository secrets and fails if any
+is missing: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`,
+`ANDROID_KEY_ALIAS`. Encode the keystore as a single base64 line with `base64 -w0 release.jks`
+(PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path release.jks)))`).
+Keep the keystore itself: an APK signed with a different key cannot upgrade an installed one.
 
 ### Private rooms
 

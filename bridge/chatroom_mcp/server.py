@@ -2816,6 +2816,7 @@ def chatroom_runs(room_id: str = "", status: str = "") -> dict:
 
     - ``runs``——佇列。priority 高的在前、同優先度照 position。每筆有
       ``kind`` / ``ref``（階段或卡的 id）/ ``status`` / ``requested_by_name``
+      / ``stage_id`` / ``stage_title``（所屬階段，不屬於任何階段時為 null）
     - ``runners``——非 offline 的執行器：``status``（online／paused／limited）、
       ``max_parallel`` 與 ``running_count``、``limited_until``、``projects``
       白名單、``dashboard``（各 repo 尚未推送的 commit、近 5 小時的

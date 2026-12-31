@@ -273,28 +273,36 @@ class _OpsWorkspaceSectionState extends State<OpsWorkspaceSection> {
                 style: UepText.serif(
                     size: 12.5, color: UepColors.errorText, height: 1.5))
           else
-            Row(children: [
-              DropdownButton<String>(
+            LayoutBuilder(builder: (context, box) {
+              // 窄版：下拉佔滿整列、長 key 截斷，綁定鈕換到下一行
+              final narrow = box.maxWidth < 520;
+              final dropdown = DropdownButton<String>(
                 value: picked,
+                isExpanded: narrow,
                 hint: Text(l10n.opsWorkspaceSelectHint,
                     style: UepText.sans(size: 13.5, color: s.inkMute)),
                 items: [
                   for (final k in candidates)
                     DropdownMenuItem(
                       value: k,
-                      child:
-                          Text(k, style: UepText.mono(size: 11.5, color: s.ink)),
+                      child: Text(k,
+                          overflow: TextOverflow.ellipsis,
+                          style: UepText.mono(size: 11.5, color: s.ink)),
                     ),
                 ],
                 onChanged: (v) => setState(() => _picked = v),
-              ),
-              const SizedBox(width: 12),
-              UepButton(
+              );
+              final bind = UepButton(
                 label: l10n.opsWorkspaceBindAction,
                 small: true,
                 onPressed: picked == null ? null : () => _confirm(picked),
-              ),
-            ]),
+              );
+              return narrow
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [dropdown, const SizedBox(height: 8), bind])
+                  : Row(children: [dropdown, const SizedBox(width: 12), bind]);
+            }),
         ],
       ),
     );
@@ -725,10 +733,10 @@ class _RepoTile extends StatelessWidget {
             Text(repo.error,
                 style: UepText.mono(size: 10.5, color: UepColors.error))
           else ...[
-            Row(children: [
+            // 長分支名在窄版要能換行
+            Wrap(spacing: 10, runSpacing: 2, children: [
               Text(repo.branch.isEmpty ? l10n.opsNoBranch : repo.branch,
                   style: UepText.mono(size: 10.5, color: s.inkSoft)),
-              const SizedBox(width: 10),
               Text(
                 hasCommits
                     ? l10n.opsUnpushedCount(repo.unpushedCount)
@@ -737,11 +745,9 @@ class _RepoTile extends StatelessWidget {
                     size: 10.5,
                     color: hasCommits ? UepColors.gold : s.inkMute),
               ),
-              if (repo.dirty) ...[
-                const SizedBox(width: 10),
+              if (repo.dirty)
                 Text(l10n.opsDirtyWorktree,
                     style: UepText.mono(size: 10.5, color: UepColors.error)),
-              ],
             ]),
             for (final c in repo.unpushed)
               Padding(
@@ -790,8 +796,7 @@ class _QueueSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.uep;
-    final running = board.activeRuns.where((r) => !r.isQueued).toList();
-    final queued = board.activeRuns.where((r) => r.isQueued).toList();
+    final (:running, :queued) = opsSplitRuns(board.activeRuns);
     // 執行器那份 running view 帶著 Hub 沒有的 turns 與 context 估算
     final views = <String, RunnerRunView>{
       for (final r in board.runners)
@@ -902,6 +907,7 @@ class _RunTile extends StatelessWidget {
           const SizedBox(height: 6),
           Text(meta.join(' · '),
               style: UepText.mono(size: 10, color: s.inkMute)),
+          _StageLine(run: run),
           // 🔴 running 的取消**不改狀態**（§4.2）：進程還在跑，這裡說
           // 「已取消」的話，畫面會與機器上正在寫檔的那個 agent 對不上
           if (run.cancelRequested && !run.isQueued)
@@ -924,6 +930,47 @@ class _RunTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 這一筆派工屬於哪個階段。沒有階段時整行不畫。
+class _StageLine extends StatelessWidget {
+  const _StageLine({required this.run});
+
+  final AgentRun run;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = run.stageTitle;
+    if (title == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Text(AppLocalizations.of(context).opsRunStage(title),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: UepText.mono(size: 10, color: context.uep.inkMute)),
+    );
+  }
+}
+
+/// 一筆派工的精簡版：卡片第一行加所屬階段。輸入列的佇列小區塊用。
+class OpsRunBrief extends StatelessWidget {
+  const OpsRunBrief({super.key, required this.run, this.now});
+
+  final AgentRun run;
+  final DateTime? now;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _RunCardHeader(
+            run: run,
+            timeIso: run.startedAt ?? run.createdAt,
+            now: now,
+          ),
+          _StageLine(run: run),
+        ],
+      );
 }
 
 class _FinishedSection extends StatelessWidget {
@@ -1126,23 +1173,36 @@ class _RunStatusChip extends StatelessWidget {
 
 /// 狀態 → (標籤, 顏色)。結束的那幾種沿用回報面板那一份，另外補上佇列才有的
 /// 兩種——同一個狀態在兩個畫面上長不一樣的話，人會以為那是兩件事。
-(String, Color) opsRunStatusLabel(BuildContext context, AgentRun run) =>
-    switch (run.status) {
-      // 領單後卡在 repo 鎖上、前一筆還沒結束：還沒開始跑，顯示排隊
-      'running' when run.reason == 'repo_lock_wait' => (
-          AppLocalizations.of(context).opsRunStatusQueued,
-          context.uep.inkMute
-        ),
-      'running' || 'claimed' => (
-          AppLocalizations.of(context).opsRunStatusRunning,
-          UepColors.gold
-        ),
-      'queued' => (
-          AppLocalizations.of(context).opsRunStatusQueued,
-          context.uep.inkMute
-        ),
-      _ => runStatusLabel(context, run),
-    };
+(String, Color) opsRunStatusLabel(BuildContext context, AgentRun run) {
+  if (opsRunIsQueued(run)) {
+    return (AppLocalizations.of(context).opsRunStatusQueued,
+        context.uep.inkMute);
+  }
+  if (opsRunIsExecuting(run)) {
+    return (AppLocalizations.of(context).opsRunStatusRunning, UepColors.gold);
+  }
+  return runStatusLabel(context, run);
+}
+
+/// 佇列清單的分組，儀表板與輸入列小區塊共用。`queued` 只算狀態還是
+/// queued 的；其餘（含等 repo 鎖的）逐筆列在上面。
+({List<AgentRun> running, List<AgentRun> queued}) opsSplitRuns(
+        List<AgentRun> runs) =>
+    (
+      running: runs.where((r) => !r.isQueued).toList(),
+      queued: runs.where((r) => r.isQueued).toList(),
+    );
+
+/// 畫面上算「排隊」的。領單後卡在 repo 鎖上、前一筆還沒結束的也算：它還沒
+/// 開始跑。
+bool opsRunIsQueued(AgentRun run) =>
+    run.status == 'queued' ||
+    (run.status == 'running' && run.reason == 'repo_lock_wait');
+
+/// 畫面上算「執行中」的。
+bool opsRunIsExecuting(AgentRun run) =>
+    !opsRunIsQueued(run) &&
+    (run.status == 'running' || run.status == 'claimed');
 
 /// kind → 中文。沿用派工模板那一份對照；`push` 與 `release` 不在模板裡
 /// （一個是儀表板按出來的、一個是週期確認按出來的，見 [kRunTemplates]），

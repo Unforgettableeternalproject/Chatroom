@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/app_platform.dart';
 import '../../core/theme/uep_theme.dart';
 import '../../core/theme/uep_tokens.dart';
 import '../../l10n/l10n.dart';
@@ -190,6 +191,9 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
   BoardTask? _draggingTask;
   BoardChecklist? _draggingChecklist;
 
+  /// 版面是否為窄版（< 900）。由 build 的 LayoutBuilder 決定。
+  bool _narrow = false;
+
   /// 開著詳情抽屜的那張卡。
   late String? _openTaskId = widget.focusTaskId;
 
@@ -373,6 +377,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
                 return LayoutBuilder(builder: (context, c) {
                   // 窄螢幕收掉左欄，只留展開的那一條
                   final wide = c.maxWidth >= 900;
+                  _narrow = !wide;
                   final detail = _objectivePane(context, snap, selected);
                   final board = wide
                       ? Row(
@@ -421,7 +426,12 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
         ],
       );
 
-    return Scaffold(
+    // 抽屜畫得出來時，系統返回只關抽屜（條件與 [_drawer] 相同：卡不在了
+    // 就沒有抽屜，返回照常）
+    final openTask = async.value?.tasks[_openTaskId];
+    final drawerOpen = openTask != null && !openTask.deleted;
+
+    final page = Scaffold(
       backgroundColor: s.bg,
       // 已收尾的板整塊降飽和——顏色在這塊板上都是「誰在上面、還要做什麼」，
       // 而這裡兩件事都已經結束了。它是歷史，不是待辦
@@ -431,6 +441,13 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
               child: body,
             )
           : body,
+    );
+    return PopScope(
+      canPop: !drawerOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && mounted) setState(() => _openTaskId = null);
+      },
+      child: page,
     );
   }
 
@@ -455,7 +472,11 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
   /// （@審核用Codex-2 #411 第 3 條）。拿掉這個條件的人要先解決那一半。
   ///
   /// 卡片篩選（[_filter]）是同一個理由：篩過的清單就是子集合。
+  ///
+  /// 手機（平台偵測回 null）一律不給拖：卡片按下即拖會把上下滑動變成重排
+  /// 並寫回 Hub。長按搬移不受影響。
   bool get _canReorder =>
+      ref.read(appPlatformProvider) != null &&
       !_readOnly &&
       !_orphansOnly &&
       !_filter.isActive &&
@@ -861,185 +882,242 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
         ? null
         : ref.watch(roomDetailProvider(widget.roomId!)).value?.room;
     final attached = snap?.liveRooms.toList() ?? const [];
-    return Container(
-      height: 56,
-      padding: const EdgeInsets.symmetric(horizontal: 18),
-      decoration: BoxDecoration(
-        color: s.bgSoft,
-        border: Border(bottom: BorderSide(color: s.hairline)),
-      ),
-      child: Row(children: [
-        // 從房間進來：回得去。從 Library 進來：沒有「回去」這回事——
-        // 板不屬於任何一間房，硬給一個返回目標只會把人送到他沒去過的地方
-        if (widget.roomId != null) ...[
-          _HeaderAction(
-            label: AppLocalizations.of(context).boardBackToRoom,
-            onTap: () => context.go('/rooms/${widget.roomId}'),
-          ),
-          const SizedBox(width: 16),
-          Container(width: 1, height: 20, color: s.hairline),
-          const SizedBox(width: 16),
-        ],
-        Flexible(
-          child: TitleWithId(
-            // 板有自己的名字了（Hub c72c92d）。房名只是它還沒送到時的退路
-            title: snap?.name.isNotEmpty == true
-                ? snap!.name
-                : (room?.name ??
-                    (attached.isEmpty
-                        ? AppLocalizations.of(context).boardLibraryTitle
-                        : attached.first.name)),
-            titleStyle: UepText.pageTitle(color: s.inkTitle),
-            id: snap?.boardId ?? '',
-            showId: ref.watch(appConfigProvider.select((c) => c.devMode)) &&
-                snap != null &&
-                snap.boardId.isNotEmpty,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Text(AppLocalizations.of(context).boardLibraryTitle,
-            style:
-                UepText.mono(size: 10, color: s.inkMute, letterSpacing: 1.6)),
-        const Spacer(),
-        // ⚠️ **「＋ 新週期」不在這裡**，雖然設計稿把它畫在頁首右上。
-        //
-        // 設計稿那個位置成立的前提是右上角還有 SUPERVISOR 膠囊陪著它；實機上
-        // supervisor 多半沒有指定，那顆按鈕就孤懸在一片空白的右上角，
-        // 而它作用的對象（Objective 清單）在畫面的最左邊。
-        //
-        // 移到左欄 `OBJECTIVES` 那一行——**動作要靠近它會產生結果的地方**。
-        // 從 Library 進來時改不了東西。**要講出來而且要講對原因**——
-        // 不講的話按鈕都在卻按不動；講成「沒有權限」的話人會去找一個
-        // 不存在的權限問題
-        // 掛接的聊天室。**有掛沒掛是同一個徽章的兩種文字**——它們回答的是
-        // 同一個問題（這塊板現在被哪些對話用著），分成兩個元件只會讓其中
-        // 一個被忘記更新（艾斯維爾 2026-09-03）。
-        //
-        // ⚠️ 判準是「**真的有沒有掛活著的房**」，不是「你從板軸進來」。
-        // 從前那個徽章寫「唯讀 · 未從聊天室進入」，用 `_boardOnly` 判剛好
-        // 成立；文案改成「未掛接聊天室」之後條件沒跟著改，它就變成一句
-        // 事實上錯誤的話：板掛著兩間房，從 BOARDS 分頁進去照樣說沒掛。
-        if (!_settled)
-          _AttachedRoomsBadge(
-            count: attached.length,
-            onTap: attached.isEmpty
-                ? null
-                : () => _showAttachedRooms(context, attached),
-          ),
-        if (_editability == BoardEditability.viewer) ...[
-          const SizedBox(width: 8),
-          const _ViewerBadge(),
-        ],
-        // 結局（N-2／N-3）。**只有 owner 看得到這個入口**——宣告「這件事
-        // 做完了」是所有權層級的動作，而 Hub 那邊限人類 owner（App 的操作者
-        // 本來就是人，所以這裡只判 owner；403 `human_only` 是兜底不是判準）。
-        //
-        // 已經有結局時它變成一個狀態顯示＋重新打開的入口：**收尾是可逆的**，
-        // 不可逆的只有刪除。沒有回頭路的話，人會為了怕按錯而乾脆不收尾，
-        // 而那正好讓這個功能等於不存在
-        //
-        // 🔴 條件從前是「只有 owner 看得到」，於是**非 owner 在任何地方都
-        // 看不出這塊板有沒有結局**（Bernie 2026-09-07：封存房回去看時右上角
-        // 沒有標記；封存只是最明顯的切面）。結局是**事實**，不是權限——
-        // 誰都該看得到，能不能改它才是權限。
-        //
-        // ⚠️ 這是今天在 App 端的第四次同一個形狀：把「狀態顯示」與「動作
-        // 入口」綁在同一個旗標上。前三次是板軸的收尾動作、封存房的指派入口、
-        // supervisor 的追蹤入口——症狀都一樣：**東西不見了，畫面上沒有
-        // 任何一句話說為什麼**。
-        if (_boardIdOrNull != null &&
-            (snap?.myRole == 'owner' || (snap?.outcome ?? '').isNotEmpty)) ...[
-          const SizedBox(width: 8),
-          _OutcomePill(
-            outcome: snap?.outcome ?? '',
-            // 非 owner 是唯讀展示。**畫一顆按下去 403 的膠囊比不畫更糟**：
-            // 他會以為自己該有辦法改，然後去找那個辦法
-            onTap: snap?.myRole == 'owner'
-                ? () => showBoardOutcomeDialog(
-                      context,
-                      boardId: _boardIdOrNull!,
-                      current: snap?.outcome ?? '',
-                    )
-                : null,
-            // 前置條件由 server 判、UI 只轉述（`outcome_eligible`）。已經
-            // 收尾的走 reopen，那條不受前置管，所以 blockReason 是空的
-            blockReason: (snap != null && !snap.canDeclareOutcome)
-                ? snap.outcomeBlockReason
-                : '',
-            // 從沒掛過房的板宣告不了結局，改給 owner 一個「放棄」（直接刪除）
-            onAbandon: snap?.myRole == 'owner' &&
-                    snap != null &&
-                    !snap.canDeclareOutcome &&
-                    snap.outcomeBlockReason == 'never_attached'
-                ? () async {
-                    final deleted = await confirmAndDeleteBoard(
-                      context,
-                      ref,
-                      boardId: _boardIdOrNull!,
-                      boardName: snap.name,
-                      abandon: true,
-                    );
-                    if (deleted && context.mounted) context.go('/rooms');
-                  }
-                : null,
-          ),
-        ],
-        // supervisor 只在真的有指定時出現。沒有指定就不畫一個空殼——
-        // 「沒有人在收摘要」與「有人但名字讀不到」不是同一件事
-        // ⚠️ **沒有指定時也要有入口**，只是換一句話。舊版只在有 supervisor
-        // 時畫這顆膠囊，於是「指派一個人來看著」這件事在畫面上完全不存在
-        // ——功能做了，但沒有人找得到它
-        // ⚠️ **板軸不畫 SUPERVISOR。** Supervisor 是 per-room 的
-        // （艾斯維爾 2026-09-03），而板軸上沒有「這一間房」可言——在這裡
-        // 給一個指派入口，等於在那條契約上開一個後門，而那個後門看起來
-        // 跟正門一樣。板掛三間房就有三個 supervisor，板軸要顯示的是彙整
-        // （另一張票），不是一個可以指派的位置
-        if (!_boardOnly && _boardIdOrNull != null) ...[
-          const SizedBox(width: 8),
-          _SupervisorPill(
-            // 房軸站在某一間房裡，那就講**這間房**的 supervisor——
-            // Supervisor 是 per-room 的，板上那個是另一回事
-            // ⚠️ 這裡曾經有一條退路：房軸拿不到時改讀頂層 `snap.supervisor`。
-            // 那個欄位讀的是 server 的 `board.supervisor_*`，而它**恆空**
-            // （2026-09-05 查生產庫 0 筆），所以那條退路從來沒有退到任何
-            // 東西——留著只會讓人以為板層級還有一份 supervisor 可以退。
-            // 板軸的彙整在 supervisor 面板裡，唯讀（`roomSupervisors`）
-            name: _roomSupervisor(snap)?.displayName ?? '',
-            onTap: () => showSupervisorPanel(context,
-                boardId: _boardIdOrNull!, roomId: widget.roomId),
-          ),
-        ],
-        // 檔案庫（這塊板用過的檔）。和設定鈕同一種形式：頁首鈕進子路由。
-        // 所有成員都進得去；寫入權限在檔案庫頁裡另判
-        if (_boardIdOrNull != null) ...[
-          const SizedBox(width: 8),
-          IconButton(
-            key: const ValueKey('board-files-entry'),
-            tooltip: AppLocalizations.of(context).boardFilesTitle,
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.folder_open_outlined, size: 18, color: s.inkSoft),
-            onPressed: () => context.go(widget.roomId != null
-                ? '/rooms/${widget.roomId}/board/files'
-                    '?board=${_boardIdOrNull!}'
-                : '/boards/${_boardIdOrNull!}/files'),
-          ),
-        ],
-        // 設定鈕固定在最右：上面那排徽章（聊天室、Supervisor）排在它左邊。
-        // 所有成員都進得去——非 owner 看到的是唯讀與貢獻紀錄
-        if (_boardIdOrNull != null) ...[
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: AppLocalizations.of(context).boardSettingsTitle,
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.settings_outlined, size: 18, color: s.inkSoft),
-            onPressed: () => context.go(widget.roomId != null
-                ? '/rooms/${widget.roomId}/board/settings'
-                    '?board=${_boardIdOrNull!}'
-                : '/boards/${_boardIdOrNull!}/settings'),
-          ),
-        ],
-      ]),
+    final title = TitleWithId(
+      // 板有自己的名字了（Hub c72c92d）。房名只是它還沒送到時的退路
+      title: snap?.name.isNotEmpty == true
+          ? snap!.name
+          : (room?.name ??
+              (attached.isEmpty
+                  ? AppLocalizations.of(context).boardLibraryTitle
+                  : attached.first.name)),
+      titleStyle: UepText.pageTitle(color: s.inkTitle),
+      id: snap?.boardId ?? '',
+      showId: ref.watch(appConfigProvider.select((c) => c.devMode)) &&
+          snap != null &&
+          snap.boardId.isNotEmpty,
     );
+    final libraryLabel = Text(AppLocalizations.of(context).boardLibraryTitle,
+        style: UepText.mono(size: 10, color: s.inkMute, letterSpacing: 1.6));
+    final badges = <Widget>[
+      // ⚠️ **「＋ 新週期」不在這裡**，雖然設計稿把它畫在頁首右上。
+      //
+      // 設計稿那個位置成立的前提是右上角還有 SUPERVISOR 膠囊陪著它；實機上
+      // supervisor 多半沒有指定，那顆按鈕就孤懸在一片空白的右上角，
+      // 而它作用的對象（Objective 清單）在畫面的最左邊。
+      //
+      // 移到左欄 `OBJECTIVES` 那一行——**動作要靠近它會產生結果的地方**。
+      // 從 Library 進來時改不了東西。**要講出來而且要講對原因**——
+      // 不講的話按鈕都在卻按不動；講成「沒有權限」的話人會去找一個
+      // 不存在的權限問題
+      // 掛接的聊天室。**有掛沒掛是同一個徽章的兩種文字**——它們回答的是
+      // 同一個問題（這塊板現在被哪些對話用著），分成兩個元件只會讓其中
+      // 一個被忘記更新（艾斯維爾 2026-09-03）。
+      //
+      // ⚠️ 判準是「**真的有沒有掛活著的房**」，不是「你從板軸進來」。
+      // 從前那個徽章寫「唯讀 · 未從聊天室進入」，用 `_boardOnly` 判剛好
+      // 成立；文案改成「未掛接聊天室」之後條件沒跟著改，它就變成一句
+      // 事實上錯誤的話：板掛著兩間房，從 BOARDS 分頁進去照樣說沒掛。
+      if (!_settled)
+        _AttachedRoomsBadge(
+          count: attached.length,
+          onTap: attached.isEmpty
+              ? null
+              : () => _showAttachedRooms(context, attached),
+        ),
+      if (_editability == BoardEditability.viewer) ...[
+        const SizedBox(width: 8),
+        const _ViewerBadge(),
+      ],
+      // 結局（N-2／N-3）。**只有 owner 看得到這個入口**——宣告「這件事
+      // 做完了」是所有權層級的動作，而 Hub 那邊限人類 owner（App 的操作者
+      // 本來就是人，所以這裡只判 owner；403 `human_only` 是兜底不是判準）。
+      //
+      // 已經有結局時它變成一個狀態顯示＋重新打開的入口：**收尾是可逆的**，
+      // 不可逆的只有刪除。沒有回頭路的話，人會為了怕按錯而乾脆不收尾，
+      // 而那正好讓這個功能等於不存在
+      //
+      // 🔴 條件從前是「只有 owner 看得到」，於是**非 owner 在任何地方都
+      // 看不出這塊板有沒有結局**（Bernie 2026-09-07：封存房回去看時右上角
+      // 沒有標記；封存只是最明顯的切面）。結局是**事實**，不是權限——
+      // 誰都該看得到，能不能改它才是權限。
+      //
+      // ⚠️ 這是今天在 App 端的第四次同一個形狀：把「狀態顯示」與「動作
+      // 入口」綁在同一個旗標上。前三次是板軸的收尾動作、封存房的指派入口、
+      // supervisor 的追蹤入口——症狀都一樣：**東西不見了，畫面上沒有
+      // 任何一句話說為什麼**。
+      if (_boardIdOrNull != null &&
+          (snap?.myRole == 'owner' || (snap?.outcome ?? '').isNotEmpty)) ...[
+        const SizedBox(width: 8),
+        _OutcomePill(
+          outcome: snap?.outcome ?? '',
+          // 非 owner 是唯讀展示。**畫一顆按下去 403 的膠囊比不畫更糟**：
+          // 他會以為自己該有辦法改，然後去找那個辦法
+          onTap: snap?.myRole == 'owner'
+              ? () => showBoardOutcomeDialog(
+                    context,
+                    boardId: _boardIdOrNull!,
+                    current: snap?.outcome ?? '',
+                  )
+              : null,
+          // 前置條件由 server 判、UI 只轉述（`outcome_eligible`）。已經
+          // 收尾的走 reopen，那條不受前置管，所以 blockReason 是空的
+          blockReason: (snap != null && !snap.canDeclareOutcome)
+              ? snap.outcomeBlockReason
+              : '',
+          // 從沒掛過房的板宣告不了結局，改給 owner 一個「放棄」（直接刪除）
+          onAbandon: snap?.myRole == 'owner' &&
+                  snap != null &&
+                  !snap.canDeclareOutcome &&
+                  snap.outcomeBlockReason == 'never_attached'
+              ? () async {
+                  final deleted = await confirmAndDeleteBoard(
+                    context,
+                    ref,
+                    boardId: _boardIdOrNull!,
+                    boardName: snap.name,
+                    abandon: true,
+                  );
+                  if (deleted && context.mounted) context.go('/rooms');
+                }
+              : null,
+        ),
+      ],
+      // supervisor 只在真的有指定時出現。沒有指定就不畫一個空殼——
+      // 「沒有人在收摘要」與「有人但名字讀不到」不是同一件事
+      // ⚠️ **沒有指定時也要有入口**，只是換一句話。舊版只在有 supervisor
+      // 時畫這顆膠囊，於是「指派一個人來看著」這件事在畫面上完全不存在
+      // ——功能做了，但沒有人找得到它
+      // ⚠️ **板軸不畫 SUPERVISOR。** Supervisor 是 per-room 的
+      // （艾斯維爾 2026-09-03），而板軸上沒有「這一間房」可言——在這裡
+      // 給一個指派入口，等於在那條契約上開一個後門，而那個後門看起來
+      // 跟正門一樣。板掛三間房就有三個 supervisor，板軸要顯示的是彙整
+      // （另一張票），不是一個可以指派的位置
+      if (!_boardOnly && _boardIdOrNull != null) ...[
+        const SizedBox(width: 8),
+        _SupervisorPill(
+          // 房軸站在某一間房裡，那就講**這間房**的 supervisor——
+          // Supervisor 是 per-room 的，板上那個是另一回事
+          // ⚠️ 這裡曾經有一條退路：房軸拿不到時改讀頂層 `snap.supervisor`。
+          // 那個欄位讀的是 server 的 `board.supervisor_*`，而它**恆空**
+          // （2026-09-05 查生產庫 0 筆），所以那條退路從來沒有退到任何
+          // 東西——留著只會讓人以為板層級還有一份 supervisor 可以退。
+          // 板軸的彙整在 supervisor 面板裡，唯讀（`roomSupervisors`）
+          name: _roomSupervisor(snap)?.displayName ?? '',
+          onTap: () => showSupervisorPanel(context,
+              boardId: _boardIdOrNull!, roomId: widget.roomId),
+        ),
+      ],
+    ];
+    final actions = <Widget>[
+      // 檔案庫（這塊板用過的檔）。和設定鈕同一種形式：頁首鈕進子路由。
+      // 所有成員都進得去；寫入權限在檔案庫頁裡另判
+      if (_boardIdOrNull != null) ...[
+        const SizedBox(width: 8),
+        IconButton(
+          key: const ValueKey('board-files-entry'),
+          tooltip: AppLocalizations.of(context).boardFilesTitle,
+          visualDensity: VisualDensity.compact,
+          icon: Icon(Icons.folder_open_outlined, size: 18, color: s.inkSoft),
+          onPressed: () => context.go(widget.roomId != null
+              ? '/rooms/${widget.roomId}/board/files'
+                  '?board=${_boardIdOrNull!}'
+              : '/boards/${_boardIdOrNull!}/files'),
+        ),
+      ],
+      // 設定鈕固定在最右：上面那排徽章（聊天室、Supervisor）排在它左邊。
+      // 所有成員都進得去——非 owner 看到的是唯讀與貢獻紀錄
+      if (_boardIdOrNull != null) ...[
+        const SizedBox(width: 8),
+        IconButton(
+          tooltip: AppLocalizations.of(context).boardSettingsTitle,
+          visualDensity: VisualDensity.compact,
+          icon: Icon(Icons.settings_outlined, size: 18, color: s.inkSoft),
+          onPressed: () => context.go(widget.roomId != null
+              ? '/rooms/${widget.roomId}/board/settings'
+                  '?board=${_boardIdOrNull!}'
+              : '/boards/${_boardIdOrNull!}/settings'),
+        ),
+      ],
+    ];
+    // 從房間進來：回得去
+    final back = <Widget>[
+      if (widget.roomId != null) ...[
+        _HeaderAction(
+          label: AppLocalizations.of(context).boardBackToRoom,
+          onTap: () => context.go('/rooms/${widget.roomId}'),
+        ),
+        const SizedBox(width: 16),
+        Container(width: 1, height: 20, color: s.hairline),
+        const SizedBox(width: 16),
+      ],
+    ];
+    final decoration = BoxDecoration(
+      color: s.bgSoft,
+      border: Border(bottom: BorderSide(color: s.hairline)),
+    );
+    return LayoutBuilder(builder: (context, c) {
+      if (c.maxWidth >= 900) {
+        return Container(
+          height: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: decoration,
+          child: Row(children: [
+            ...back,
+            Flexible(child: title),
+            const SizedBox(width: 12),
+            libraryLabel,
+            const Spacer(),
+            ...badges,
+            ...actions,
+          ]),
+        );
+      }
+      // 窄版兩列：返回／標題／檔案／設定一列，徽章另起一列換行
+      return Container(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        decoration: decoration,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Row(children: [
+                // 板軸沒有「回到哪間房」，窄版畫面上仍要有路回清單
+                if (widget.roomId == null)
+                  IconButton(
+                    tooltip: AppLocalizations.of(context).commonBack,
+                    visualDensity: VisualDensity.compact,
+                    icon:
+                        Icon(Icons.arrow_back, size: 18, color: s.inkSoft),
+                    onPressed: () => context.go('/rooms'),
+                  )
+                else ...[
+                  // 英文或大字級時這個字很長，不限寬的話右側按鈕會被擠出去
+                  ConstrainedBox(
+                    constraints:
+                        BoxConstraints(maxWidth: c.maxWidth * .35),
+                    child: back.first,
+                  ),
+                  ...back.skip(1),
+                ],
+                Expanded(child: title),
+                ...actions,
+              ]),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                libraryLabel,
+                for (final w in badges)
+                  if (w is! SizedBox) w,
+              ],
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   /// 掛接的聊天室列表。**點一間就切過去**——那是這個清單存在的理由：
@@ -1597,42 +1675,34 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(o.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: UepText.pageTitle(color: s.inkTitle,
-                            height: 1.25)),
-                    if (ref.watch(appConfigProvider.select((c) => c.devMode)))
-                      CopyableId(value: o.id),
-                    if (o.isInbox) _inboxPageBar(context, snap, o),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 18),
-              // **兩條軸都畫。** 收尾動作（＋階段／送審／確認／結束週期）
-              // 的端點都收 `X-Session-Key`，板軸拿得到身分
-              // （`BoardActions.forBoard`），沒有理由只給房軸。
-              //
-              // 🔴 這裡曾經掛著 `if (!_boardOnly)`：那是板軸還沒有 `_actions`
-              // 的年代留下的——當時 `_closeoutActions` 第一行就 `_actions!`，
-              // 在 build 期炸開會讓**整頁灰掉**（2026-09-03）。後來身分那半
-              // 補上了、函式自己也改成先取值再判 null，這道守衛卻沒跟著拆，
-              // 於是變成「從 Board 分頁進去就沒有那組按鈕」
-              // （Bernie 2026-09-07 想法板 e86dd552）。
-              //
-              // ⚠️ 這種殘留沒有任何症狀可看：不灰屏、不報錯、按鈕也不是
-              // 灰的——它就是**不存在**，而那與「這塊板現在不能送審」
-              // 在畫面上長得一模一樣。
-              _closeoutActions(context, o, stats),
-            ],
-          ),
+          // **兩條軸都畫。** 收尾動作（＋階段／送審／確認／結束週期）
+          // 的端點都收 `X-Session-Key`，板軸拿得到身分
+          // （`BoardActions.forBoard`），沒有理由只給房軸。
+          //
+          // 🔴 這裡曾經掛著 `if (!_boardOnly)`：那是板軸還沒有 `_actions`
+          // 的年代留下的——當時 `_closeoutActions` 第一行就 `_actions!`，
+          // 在 build 期炸開會讓**整頁灰掉**（2026-09-03）。後來身分那半
+          // 補上了、函式自己也改成先取值再判 null，這道守衛卻沒跟著拆，
+          // 於是變成「從 Board 分頁進去就沒有那組按鈕」
+          // （Bernie 2026-09-07 想法板 e86dd552）。
+          //
+          // ⚠️ 這種殘留沒有任何症狀可看：不灰屏、不報錯、按鈕也不是
+          // 灰的——它就是**不存在**，而那與「這塊板現在不能送審」
+          // 在畫面上長得一模一樣。
+          if (_narrow) ...[
+            // 窄版：收尾按鈕跟標題擠不下同一列
+            _objectiveTitle(context, snap, o),
+            const SizedBox(height: 10),
+            _closeoutActions(context, o, stats),
+          ] else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: _objectiveTitle(context, snap, o)),
+                const SizedBox(width: 18),
+                _closeoutActions(context, o, stats),
+              ],
+            ),
           // 說明放在標題／按鈕那一列的下方、佔滿整個窗格寬度，
           // 不被擠在左欄裡讓右半邊空著
           if (o.description.isNotEmpty) ...[
@@ -1655,6 +1725,24 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
           ]),
         ],
       ),
+    );
+  }
+
+  Widget _objectiveTitle(
+      BuildContext context, BoardSnapshot snap, BoardObjective o) {
+    final s = context.uep;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(o.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: UepText.pageTitle(color: s.inkTitle,
+                height: 1.25)),
+        if (ref.watch(appConfigProvider.select((c) => c.devMode)))
+          CopyableId(value: o.id),
+        if (o.isInbox) _inboxPageBar(context, snap, o),
+      ],
     );
   }
 
@@ -1800,12 +1888,14 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     // 在這裡複製一份判斷的話，測試測到的只會是那份副本
     final canReview = stats.canReview;
 
+    final align = _narrow ? TextAlign.left : TextAlign.right;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment:
+          _narrow ? CrossAxisAlignment.start : CrossAxisAlignment.end,
       children: [
         // 封存的板不給任何轉移——它是歷史。按鈕留著只會讓人按下去拿 409
         if (!_readOnly)
-        Row(mainAxisSize: MainAxisSize.min, children: [
+        _actionRow([
           // 送審之後也不收——`review` / `verified` 加進來的階段是 open 的，
           // 而閘只在送審那一刻驗過一次：週期會一路走到 done，底下卻掛著一段
           // 從沒做完的東西。要加就先按「打回」
@@ -1899,15 +1989,28 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
         // 不了」，而那是看到這個畫面的人第一個會問的事
         if (o.frozen)
           Text(_frozenHint(context, o),
-              textAlign: TextAlign.right,
+              textAlign: align,
               style: UepText.mono(size: 10, color: s.inkSoft)),
         if (o.frozen) const SizedBox(height: 4),
         Text(_closeoutHint(context, o, stats),
-            textAlign: TextAlign.right,
+            textAlign: align,
             style: UepText.mono(size: 10, color: s.inkMute)),
       ],
     );
   }
+
+  /// 收尾按鈕列：寬版一列靠右；窄版換行（間距改由 Wrap 給）。
+  Widget _actionRow(List<Widget> items) => _narrow
+      ? Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final w in items)
+              if (w is! SizedBox) w,
+          ],
+        )
+      : Row(mainAxisSize: MainAxisSize.min, children: items);
 
   /// 「上板」入口：條件在 [BoardObjective.canOfferRelease]。
   ///
@@ -2266,176 +2369,188 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
         canDragChecklist(c, owner);
     Widget dragSource(Widget w) => draggable ? _stageDragSource(c, w) : w;
 
+    final lead = <Widget>[
+      // 階段拖曳把手（只有可重排時才有）
+      if (reorderIndex != null)
+        ReorderableDragStartListener(
+          index: reorderIndex,
+          child: Tooltip(
+            message: AppLocalizations.of(context).boardStageDragHandle,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: dragSource(Icon(Icons.drag_indicator,
+                    size: 16, color: s.inkMute)),
+              ),
+            ),
+          ),
+        ),
+      // 摺疊控制。三層樹在一個週期有五、六個階段時就會超過一屏，
+      // 沒有它就只能一直捲
+      UepTap(
+        onTap: () => setState(() {
+          if (collapsed) {
+            _collapsed.remove(c.id);
+          } else {
+            _collapsed.add(c.id);
+          }
+        }),
+        child: SizedBox(
+          width: 16,
+          child: Text(collapsed ? '＋' : '−',
+              style: UepText.mono(size: 10, color: s.inkMute)),
+        ),
+      ),
+      // 創建者放在提示裡：派工的 agent 問問題時問的就是他
+      Builder(builder: (context) {
+        final dev =
+            ref.watch(appConfigProvider.select((c) => c.devMode));
+        final tip = Tooltip(
+          message: c.createdByName.isEmpty
+              ? AppLocalizations.of(context)
+                  .boardChecklistCreatorUnknown
+              : AppLocalizations.of(context)
+                  .boardChecklistCreatedBy(c.createdByName),
+          child: dragSource(TitleWithId(
+            title: c.title,
+            titleStyle: UepText.sans(
+                size: 15,
+                weight: FontWeight.w600,
+                color: s.inkTitle),
+            id: c.id,
+            gap: 8,
+            showId: dev,
+            plainOverflow: null,
+          )),
+        );
+        // 關閉時與原本一致：標題不加 Flexible
+        return dev || _narrow ? Flexible(child: tip) : tip;
+      }),
+      const SizedBox(width: 12),
+      Text('$done / $total DONE',
+          style: UepText.mono(
+              size: 10, color: s.inkMute, letterSpacing: 1.4)),
+      // 收尾與否要看得見——送審擋在它上面，而卡片全綠時最容易
+      // 以為已經收好了
+      // 素材數（0 不顯示）。掛在階段上的東西整段共用，
+      // 收起來的時候也要看得出它有沒有
+      if (c.files.isNotEmpty) ...[
+        const SizedBox(width: 10),
+        StageFileCount(count: c.files.length),
+      ],
+      if (c.isDone) ...[
+        const SizedBox(width: 8),
+        Text(AppLocalizations.of(context).boardChecklistDone,
+            style: UepText.mono(
+                size: 10, color: UepColors.gold, letterSpacing: 1.4)),
+      ],
+    ];
+    // 🔴 **週期凍結 ⇒ 階段這一整排都收掉**（編輯／派工／收尾／
+    // 取消／重新開啟）。Hub 對這些一律 409 `objective_closed`，
+    // 而「重新開啟階段」尤其要收：它看起來正是那個解凍的動作，
+    // 按下去卻打不開任何東西——真正的解凍在上面一層（打回週期）
+    final buttons = <Widget>[
+      if (!_readOnly && !frozen) ...[
+        _BarButton(
+            label: AppLocalizations.of(context).commonEdit,
+            onTap: () => _editChecklist(c)),
+        // 階段的收尾。**沒有這個入口，週期就送不出審**——Hub 的送審
+        // 閘驗的是 Checklist 收尾了沒，而 completeChecklist() 一直
+        // 有實作、一直沒有呼叫端，於是每一份清單都永遠停在 open
+        // 派工：把整個階段交給遠端的執行器（§6.2 的 `stage` 模板，
+        // 但模板由對話框選）。**收尾／取消的階段不給派**——那一段
+        // 已經結束了，派出去的 agent 會對著一份沒有人在等的工作做
+        if (_canDispatch && c.status == 'open') ...[
+          _BarButton(
+            label: AppLocalizations.of(context).boardDispatchRun,
+            onTap: () => dispatchRun(
+              context,
+              ref,
+              roomId: widget.roomId!,
+              targetRef: c.id,
+              targetLabel: AppLocalizations.of(context)
+                  .boardDispatchTargetStage(c.title),
+              boardId: _boardIdOrNull ?? '',
+            ),
+          ),
+        ],
+        // 加素材的入口在素材清單底部（見 StageFilesList.onAdd）：
+        // 要加東西的人是先看過已經有什麼才決定加的
+        if (c.status == 'open') ...[
+          _BarButton(
+            label: AppLocalizations.of(context).boardChecklistClose,
+            onTap: () => runBoardAction(
+                context,
+                () => _actions!
+                    .completeChecklist(c.id),
+                hostReasonTitle: AppLocalizations.of(context)
+                    .hostReasonChecklistStatusTitle),
+          ),
+          _BarButton(
+            label: AppLocalizations.of(context).boardChecklistCancel,
+            onTap: () => runBoardAction(
+                context,
+                () => _actions!
+                    .setChecklistStatus(c.id, 'cancelled'),
+                hostReasonTitle: AppLocalizations.of(context)
+                    .hostReasonChecklistStatusTitle),
+          ),
+        ] else if (c.status == 'done') ...[
+          _BarButton(
+            label: AppLocalizations.of(context).boardChecklistReopen,
+            onTap: () => runBoardAction(
+                context,
+                () => _actions!
+                    .setChecklistStatus(c.id, 'open'),
+                hostReasonTitle: AppLocalizations.of(context)
+                    .hostReasonChecklistStatusTitle),
+          ),
+        ],
+      ],
+      // 🔴 **收尾了就不再收新卡。**
+      //
+      // 送審閘驗的是 Checklist 的狀態，不是底下 Task 的狀態 ⇒ 一份
+      // done 的清單底下躺著一張 todo 的卡時，週期照樣送得出去、
+      // 確認得了、完成得掉：板上寫著全部做完，實際上有一件沒做，
+      // 而且沒有任何地方會報錯。
+      //
+      // 這是 B4 的鏡像——那次是「母體數錯」，這次是「**收尾之後母體
+      // 還會變**」。閘沒寫錯，是驗的那一刻與事實變動的那一刻之間有縫。
+      //
+      // 要往這裡加東西，先按旁邊那顆「重新開啟階段」。**讓人明確做一
+      // 次「我要重開這一段」，比幫他默默把週期拖回未完成好**——按下
+      // 「＋ 任務」的人不會預期自己撤銷了一次驗收。
+      if (c.acceptsNewTasks && !frozen)
+        _BarButton(
+          label: AppLocalizations.of(context).boardNewTask,
+          onTap: () =>
+              _create('task', parentId: c.id, parentTitle: c.title),
+        ),
+    ];
+
     return _stageFileDropTarget(c, frozen, _stageDropTarget(c, frozen, Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              // 階段拖曳把手（只有可重排時才有）
-              if (reorderIndex != null)
-                ReorderableDragStartListener(
-                  index: reorderIndex,
-                  child: Tooltip(
-                    message: AppLocalizations.of(context).boardStageDragHandle,
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.grab,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: dragSource(Icon(Icons.drag_indicator,
-                            size: 16, color: s.inkMute)),
-                      ),
-                    ),
-                  ),
-                ),
-              // 摺疊控制。三層樹在一個週期有五、六個階段時就會超過一屏，
-              // 沒有它就只能一直捲
-              UepTap(
-                onTap: () => setState(() {
-                  if (collapsed) {
-                    _collapsed.remove(c.id);
-                  } else {
-                    _collapsed.add(c.id);
-                  }
-                }),
-                child: SizedBox(
-                  width: 16,
-                  child: Text(collapsed ? '＋' : '−',
-                      style: UepText.mono(size: 10, color: s.inkMute)),
-                ),
-              ),
-              // 創建者放在提示裡：派工的 agent 問問題時問的就是他
-              Builder(builder: (context) {
-                final dev =
-                    ref.watch(appConfigProvider.select((c) => c.devMode));
-                final tip = Tooltip(
-                  message: c.createdByName.isEmpty
-                      ? AppLocalizations.of(context)
-                          .boardChecklistCreatorUnknown
-                      : AppLocalizations.of(context)
-                          .boardChecklistCreatedBy(c.createdByName),
-                  child: dragSource(TitleWithId(
-                    title: c.title,
-                    titleStyle: UepText.sans(
-                        size: 15,
-                        weight: FontWeight.w600,
-                        color: s.inkTitle),
-                    id: c.id,
-                    gap: 8,
-                    showId: dev,
-                    plainOverflow: null,
-                  )),
-                );
-                // 關閉時與原本一致：標題不加 Flexible
-                return dev ? Flexible(child: tip) : tip;
-              }),
-              const SizedBox(width: 12),
-              Text('$done / $total DONE',
-                  style: UepText.mono(
-                      size: 10, color: s.inkMute, letterSpacing: 1.4)),
-              // 收尾與否要看得見——送審擋在它上面，而卡片全綠時最容易
-              // 以為已經收好了
-              // 素材數（0 不顯示）。掛在階段上的東西整段共用，
-              // 收起來的時候也要看得出它有沒有
-              if (c.files.isNotEmpty) ...[
-                const SizedBox(width: 10),
-                StageFileCount(count: c.files.length),
-              ],
-              if (c.isDone) ...[
-                const SizedBox(width: 8),
-                Text(AppLocalizations.of(context).boardChecklistDone,
-                    style: UepText.mono(
-                        size: 10, color: UepColors.gold, letterSpacing: 1.4)),
-              ],
-              const SizedBox(width: 12),
-              // 標題與動作之間拉一條線：讓每一段的抬頭在視覺上自成一列
-              Expanded(child: Container(height: 1, color: s.hairline)),
-              const SizedBox(width: 12),
-              // 🔴 **週期凍結 ⇒ 階段這一整排都收掉**（編輯／派工／收尾／
-              // 取消／重新開啟）。Hub 對這些一律 409 `objective_closed`，
-              // 而「重新開啟階段」尤其要收：它看起來正是那個解凍的動作，
-              // 按下去卻打不開任何東西——真正的解凍在上面一層（打回週期）
-              ..._gapped([
-              if (!_readOnly && !frozen) ...[
-                _BarButton(
-                    label: AppLocalizations.of(context).commonEdit,
-                    onTap: () => _editChecklist(c)),
-                // 階段的收尾。**沒有這個入口，週期就送不出審**——Hub 的送審
-                // 閘驗的是 Checklist 收尾了沒，而 completeChecklist() 一直
-                // 有實作、一直沒有呼叫端，於是每一份清單都永遠停在 open
-                // 派工：把整個階段交給遠端的執行器（§6.2 的 `stage` 模板，
-                // 但模板由對話框選）。**收尾／取消的階段不給派**——那一段
-                // 已經結束了，派出去的 agent 會對著一份沒有人在等的工作做
-                if (_canDispatch && c.status == 'open') ...[
-                  _BarButton(
-                    label: AppLocalizations.of(context).boardDispatchRun,
-                    onTap: () => dispatchRun(
-                      context,
-                      ref,
-                      roomId: widget.roomId!,
-                      targetRef: c.id,
-                      targetLabel: AppLocalizations.of(context)
-                          .boardDispatchTargetStage(c.title),
-                      boardId: _boardIdOrNull ?? '',
-                    ),
-                  ),
-                ],
-                // 加素材的入口在素材清單底部（見 StageFilesList.onAdd）：
-                // 要加東西的人是先看過已經有什麼才決定加的
-                if (c.status == 'open') ...[
-                  _BarButton(
-                    label: AppLocalizations.of(context).boardChecklistClose,
-                    onTap: () => runBoardAction(
-                        context,
-                        () => _actions!
-                            .completeChecklist(c.id),
-                        hostReasonTitle: AppLocalizations.of(context)
-                            .hostReasonChecklistStatusTitle),
-                  ),
-                  _BarButton(
-                    label: AppLocalizations.of(context).boardChecklistCancel,
-                    onTap: () => runBoardAction(
-                        context,
-                        () => _actions!
-                            .setChecklistStatus(c.id, 'cancelled'),
-                        hostReasonTitle: AppLocalizations.of(context)
-                            .hostReasonChecklistStatusTitle),
-                  ),
-                ] else if (c.status == 'done') ...[
-                  _BarButton(
-                    label: AppLocalizations.of(context).boardChecklistReopen,
-                    onTap: () => runBoardAction(
-                        context,
-                        () => _actions!
-                            .setChecklistStatus(c.id, 'open'),
-                        hostReasonTitle: AppLocalizations.of(context)
-                            .hostReasonChecklistStatusTitle),
-                  ),
-                ],
-              ],
-              // 🔴 **收尾了就不再收新卡。**
-              //
-              // 送審閘驗的是 Checklist 的狀態，不是底下 Task 的狀態 ⇒ 一份
-              // done 的清單底下躺著一張 todo 的卡時，週期照樣送得出去、
-              // 確認得了、完成得掉：板上寫著全部做完，實際上有一件沒做，
-              // 而且沒有任何地方會報錯。
-              //
-              // 這是 B4 的鏡像——那次是「母體數錯」，這次是「**收尾之後母體
-              // 還會變**」。閘沒寫錯，是驗的那一刻與事實變動的那一刻之間有縫。
-              //
-              // 要往這裡加東西，先按旁邊那顆「重新開啟階段」。**讓人明確做一
-              // 次「我要重開這一段」，比幫他默默把週期拖回未完成好**——按下
-              // 「＋ 任務」的人不會預期自己撤銷了一次驗收。
-              if (c.acceptsNewTasks && !frozen)
-                _BarButton(
-                  label: AppLocalizations.of(context).boardNewTask,
-                  onTap: () =>
-                      _create('task', parentId: c.id, parentTitle: c.title),
-                ),
-            ]),
+          if (_narrow) ...[
+            Row(children: lead),
+            if (buttons.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: buttons),
             ],
-          ),
+          ] else
+            Row(
+              children: [
+                ...lead,
+                const SizedBox(width: 12),
+                // 標題與動作之間拉一條線：讓每一段的抬頭在視覺上自成一列
+                Expanded(child: Container(height: 1, color: s.hairline)),
+                const SizedBox(width: 12),
+                ..._gapped(buttons),
+              ],
+            ),
           _releaseStageLine(context, snap, c, owner),
           if (collapsed) const SizedBox(height: 4),
           if (!collapsed) ...[
@@ -2782,6 +2897,8 @@ class _HeaderAction extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.zero,
         child: Text(label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: UepText.mono(
                 size: 10.5, color: s.inkSoft, letterSpacing: 1.3)),
       ),
@@ -2913,17 +3030,21 @@ class _SupervisorPill extends StatelessWidget {
               style: UepText.mono(
                   size: 10, color: empty ? s.inkMute : s.inkSoft)),
           const SizedBox(width: 8),
-          Text(
-            // 沒有指定時講「未指派」而不是留一個空的「SUPERVISOR · 」——
-            // 後者看起來像名字讀不出來，而那是完全不同的一件事
-            empty
-                ? AppLocalizations.of(context).boardSupervisorPillNone
-                : AppLocalizations.of(context)
-                    .boardSupervisorPill(name.toUpperCase()),
-            style: UepText.mono(
-                size: 10,
-                color: empty ? s.inkMute : s.inkSoft,
-                letterSpacing: 1.2),
+          // 名字很長時（窄版徽章列）省略，不撐破
+          Flexible(
+            child: Text(
+              overflow: TextOverflow.ellipsis,
+              // 沒有指定時講「未指派」而不是留一個空的「SUPERVISOR · 」——
+              // 後者看起來像名字讀不出來，而那是完全不同的一件事
+              empty
+                  ? AppLocalizations.of(context).boardSupervisorPillNone
+                  : AppLocalizations.of(context)
+                      .boardSupervisorPill(name.toUpperCase()),
+              style: UepText.mono(
+                  size: 10,
+                  color: empty ? s.inkMute : s.inkSoft,
+                  letterSpacing: 1.2),
+            ),
           ),
         ]),
       ),

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 scripts/png-to-app-icon.ps1 從 logo 底色取樣產生 -->
+<resources>
+    <color name="ic_launcher_background">#181F29</color>
+</resources>

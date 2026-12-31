@@ -122,9 +122,9 @@ def test_release_workflow_strips_rc_suffix_in_version_check():
 
 
 def test_release_workflow_marks_rc_as_prerelease_everywhere():
-    """三個上傳 job 都要帶 prerelease／make_latest，少一個就會被蓋回 latest。"""
+    """每個上傳 job 都要帶 prerelease／make_latest，少一個就會被蓋回 latest。"""
     wf = _release_workflow()
-    for job in ("release", "app-macos", "app-linux"):
+    for job in ("release", "app-macos", "app-linux", "app-android"):
         steps = [s for s in wf["jobs"][job]["steps"]
                  if str(s.get("uses", "")).startswith("softprops/action-gh-release")]
         assert len(steps) == 1, job

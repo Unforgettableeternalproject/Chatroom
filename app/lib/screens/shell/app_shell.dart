@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -49,17 +50,36 @@ String? settingsGapMessage({
   return null;
 }
 
+/// 左欄目前站在 BOARDS 分頁（false＝ROOMS）。放在 provider 是因為窄版的
+/// `/rooms` 首頁與寬版左欄是不同的 widget，而窄版看板頁上兩者都可能不在。
+class LeftPaneBoardsTab extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool boards) => state = boards;
+}
+
+final leftPaneBoardsTabProvider =
+    NotifierProvider<LeftPaneBoardsTab, bool>(LeftPaneBoardsTab.new);
+
+/// 窄版上需要自己接系統返回的位置：它們與 `/rooms` 同層，不攔就直接退出 App。
+final _backToHomeRoute = RegExp(r'^(/boards/[^/]+|/notices)$');
+
 /// 桌機雙欄 / 手機堆疊的分流（go_router ShellRoute 的 shell）。
 /// 也負責生命週期與網路恢復時叫醒重連（UI-DESIGN §4.2 的三個觸發點之二）。
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({
     super.key,
     required this.child,
+    this.location = '',
     this.selectedRoomId,
     this.selectedBoardId,
   });
 
   final Widget child;
+
+  /// 目前路由的 path。
+  final String location;
   final String? selectedRoomId;
 
   /// 正在看哪塊 Board（`/boards/:boardId`）。左欄的 BOARDS 分頁靠它標選取。
@@ -100,9 +120,41 @@ class _AppShellState extends ConsumerState<AppShell>
       if (online) ref.read(realtimeServiceProvider).retryNow();
     });
     _kicked = ref.read(realtimeServiceProvider).kicked.listen(_onKicked);
+    _followSelection(
+        boardId: widget.selectedBoardId, roomId: widget.selectedRoomId);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncForeground(WidgetsBinding.instance.lifecycleState);
       _warnIfSettingsIncomplete();
+    });
+  }
+
+  @override
+  void didUpdateWidget(AppShell old) {
+    super.didUpdateWidget(old);
+    _followSelection(
+      boardId: widget.selectedBoardId != old.selectedBoardId
+          ? widget.selectedBoardId
+          : null,
+      roomId: widget.selectedRoomId != old.selectedRoomId
+          ? widget.selectedRoomId
+          : null,
+    );
+  }
+
+  /// 導到一塊 Board 上時分頁自己跟過去——否則左欄還停在 ROOMS，右邊已經是
+  /// Board 了，而選取的那一列在看不見的另一個分頁裡。進房間則跟回 ROOMS。
+  void _followSelection({String? boardId, String? roomId}) {
+    final bool boards;
+    if (roomId != null) {
+      boards = false;
+    } else if (boardId != null) {
+      boards = true;
+    } else {
+      return;
+    }
+    // build 期間不能改 provider，延後一拍
+    Future.microtask(() {
+      if (mounted) ref.read(leftPaneBoardsTabProvider.notifier).set(boards);
     });
   }
 
@@ -256,9 +308,10 @@ class _AppShellState extends ConsumerState<AppShell>
     final themeMode =
         ref.watch(appConfigProvider.select((c) => c.themeMode));
 
-    return Scaffold(
+    final scaffold = Scaffold(
       backgroundColor: s.bg,
-      body: Column(children: [
+      // 安全區只在這裡扣一次：底下各頁的 AppBar 就不會再留一次狀態列高度
+      body: SafeArea(child: Column(children: [
         // 版本對不上時的警示。放在最上方、所有畫面之上——這條訊息要回答的
         // 是「我看到的東西是不是最新的」，而那個疑問發生在你發現功能不見
         // 的當下，不是在你想起要去翻設定的時候
@@ -276,12 +329,20 @@ class _AppShellState extends ConsumerState<AppShell>
             // 是為了讓一個孤零零的「U」站得住，圖本身撐得住的話它只是雜訊
             Image.asset('assets/logo.png',
                 width: 22, height: 22, filterQuality: FilterQuality.medium),
-            const SizedBox(width: 9),
-            Text('CHATROOM',
-                style: UepText.mono(
-                    size: 11.5, color: s.inkSoft, letterSpacing: 2.0)),
-            const Spacer(),
-            const ConnectionPill(),
+            // 窄版把寬度讓給連線狀態與按鈕
+            if (wide) ...[
+              const SizedBox(width: 9),
+              Text('CHATROOM',
+                  style: UepText.mono(
+                      size: 11.5, color: s.inkSoft, letterSpacing: 2.0)),
+            ] else
+              const SizedBox(width: 12),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: ConnectionPill(compact: !wide),
+              ),
+            ),
             const SizedBox(width: 12),
             _TopIconButton(
               tooltip: themeMode == ThemeModePref.dark
@@ -347,7 +408,7 @@ class _AppShellState extends ConsumerState<AppShell>
                         decoration: BoxDecoration(
                           border: Border(right: BorderSide(color: s.line)),
                         ),
-                        child: _LeftPane(
+                        child: LeftPane(
                           selectedRoomId: widget.selectedRoomId,
                           selectedBoardId: widget.selectedBoardId,
                         ),
@@ -370,46 +431,44 @@ class _AppShellState extends ConsumerState<AppShell>
                 })
               : widget.child,
         ),
-      ]),
+      ])),
+    );
+
+    // 殼層沒有 AppBar，狀態列圖示的明暗要自己跟著主題
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+        statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+      ),
+      child: PopScope(
+        canPop: wide || !_backToHomeRoute.hasMatch(widget.location),
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) context.go('/rooms');
+        },
+        child: scaffold,
+      ),
     );
   }
 }
 
-/// 左欄：ROOMS 與 BOARDS 兩個分頁。
+/// 左欄：ROOMS 與 BOARDS 兩個分頁。窄版時它就是 `/rooms` 首頁。
 ///
 /// 分頁狀態刻意**不放進路由**。理由是它會跟著你在看什麼自己走：從 Board 頁
 /// 切回某間房，左欄本來就該回到 ROOMS；把它寫進 URL 只會多出一個能與畫面
 /// 內容互相矛盾的狀態（`/rooms/x?tab=boards` 要顯示什麼？）。
-class _LeftPane extends StatefulWidget {
-  const _LeftPane({this.selectedRoomId, this.selectedBoardId});
+class LeftPane extends ConsumerWidget {
+  const LeftPane({super.key, this.selectedRoomId, this.selectedBoardId});
 
   final String? selectedRoomId;
   final String? selectedBoardId;
 
   @override
-  State<_LeftPane> createState() => _LeftPaneState();
-}
-
-class _LeftPaneState extends State<_LeftPane> {
-  bool _boards = false;
-
-  @override
-  void didUpdateWidget(_LeftPane old) {
-    super.didUpdateWidget(old);
-    // 導到一塊 Board 上時分頁自己跟過去——否則左欄還停在 ROOMS，
-    // 右邊已經是 Board 了，而選取的那一列在看不見的另一個分頁裡
-    if (widget.selectedBoardId != null &&
-        widget.selectedBoardId != old.selectedBoardId) {
-      _boards = true;
-    }
-    if (widget.selectedRoomId != null &&
-        widget.selectedRoomId != old.selectedRoomId) {
-      _boards = false;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final boards = ref.watch(leftPaneBoardsTabProvider);
+    void select(bool value) =>
+        ref.read(leftPaneBoardsTabProvider.notifier).set(value);
     final s = context.uep;
     final l10n = AppLocalizations.of(context);
     Widget tab(String label, bool active, VoidCallback onTap) => Expanded(
@@ -445,16 +504,14 @@ class _LeftPaneState extends State<_LeftPane> {
           border: Border(bottom: BorderSide(color: s.line)),
         ),
         child: Row(children: [
-          tab(l10n.shellTabRooms, !_boards,
-              () => setState(() => _boards = false)),
-          tab(l10n.shellTabBoards, _boards,
-              () => setState(() => _boards = true)),
+          tab(l10n.shellTabRooms, !boards, () => select(false)),
+          tab(l10n.shellTabBoards, boards, () => select(true)),
         ]),
       ),
       Expanded(
-        child: _boards
-            ? BoardListPane(selectedBoardId: widget.selectedBoardId)
-            : RoomListPane(selectedRoomId: widget.selectedRoomId),
+        child: boards
+            ? BoardListPane(selectedBoardId: selectedBoardId)
+            : RoomListPane(selectedRoomId: selectedRoomId),
       ),
     ]);
   }

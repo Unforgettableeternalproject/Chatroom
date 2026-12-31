@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'celebration/confetti_overlay.dart';
 import 'core/config/app_settings.dart';
 import 'core/theme/uep_theme.dart';
+import 'core/theme/uep_tokens.dart';
 import 'core/window/window_tray.dart';
 import 'l10n/l10n.dart';
 import 'notifications/local_notifier.dart';
@@ -22,7 +23,6 @@ import 'screens/notifications/notifications_screen.dart';
 import 'screens/chat/chat_screen.dart';
 import 'screens/help/help_screen.dart';
 import 'screens/pinned/pinned_wall_screen.dart';
-import 'screens/rooms/room_list_screen.dart';
 import 'screens/rooms/room_settings_screen.dart';
 import 'screens/settings/settings_screen.dart';
 import 'screens/startup/startup_splash.dart';
@@ -30,6 +30,15 @@ import 'screens/shell/app_shell.dart';
 import 'state/app_providers.dart';
 import 'state/notification_providers.dart';
 import 'state/ops_exceptions_providers.dart';
+
+/// 不在殼層裡的整頁：上緣交給它自己的 AppBar，左右與下緣避開系統列；
+/// 讓出來的那一塊墊頁面底色。
+Widget _rootPage(Widget page) => Builder(
+      builder: (context) => ColoredBox(
+        color: context.uep.bg,
+        child: SafeArea(top: false, child: page),
+      ),
+    );
 
 /// 「正在看訊息流」的路由：`/rooms/<id>`，不含 pinned / assign 子頁
 /// （那些畫面看不到新訊息，該照常通知）。
@@ -51,14 +60,14 @@ GoRouter buildRouter(bool Function() isConfigured) {
     routes: [
       GoRoute(
         path: '/settings',
-        builder: (context, state) => const SettingsScreen(),
+        builder: (context, state) => _rootPage(const SettingsScreen()),
       ),
       // 主機控制台。**只在裝了 host-kit 的那台機器上有意義**——入口本身
       // 會依偵測結果出現或消失，這條路由留著是為了讓它能被直接開啟
       // （見 kit UI 設計簡報 §6.0）
       GoRoute(
         path: '/host',
-        builder: (context, state) => const HostConsoleScreen(),
+        builder: (context, state) => _rootPage(const HostConsoleScreen()),
       ),
       // 手冊。各畫面上不放介紹，要解釋的東西集中在這裡；依入口分成三份，
       // 按進來的人只看到自己那個畫面的說明
@@ -68,12 +77,13 @@ GoRouter buildRouter(bool Function() isConfigured) {
       ),
       GoRoute(
         path: '/help/:topic',
-        builder: (context, state) => HelpScreen(
+        builder: (context, state) => _rootPage(HelpScreen(
           topic: helpTopicFromSlug(state.pathParameters['topic']),
-        ),
+        )),
       ),
       ShellRoute(
         builder: (context, state, child) => AppShell(
+          location: state.uri.path,
           selectedRoomId: state.pathParameters['roomId'],
           selectedBoardId: state.pathParameters['boardId'],
           child: child,
@@ -124,7 +134,7 @@ GoRouter buildRouter(bool Function() isConfigured) {
             builder: (context, state) =>
                 MediaQuery.sizeOf(context).width >= 900
                     ? const NoRoomSelected()
-                    : const RoomListPane(),
+                    : const LeftPane(),
             routes: [
               GoRoute(
                 path: ':roomId',

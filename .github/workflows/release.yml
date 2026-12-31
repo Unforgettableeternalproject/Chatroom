@@ -1,4 +1,4 @@
-# 發 release：打四個產物（App、hub-kit、mcp-kit、runner-kit），附到 GitHub
+# 發 release：打四類產物（App、hub-kit、mcp-kit、runner-kit），附到 GitHub
 # Release。App 的「下載安裝」就是從這裡的資產抓的，少附一個等於那一包裝不了。
 #
 # 四個產物共用同一顆 commit 的 `_build.json`／`--dart-define`，所以收到的人
@@ -280,11 +280,11 @@ jobs:
             dist/chatroom-app-*.zip
 
   # ──────────────────────────────────────────────────────────────────────
-  # macOS／Linux 的 App。**接在 `release` 之後**（needs）而不是並行：
+  # macOS／Linux／Android 的 App。**接在 `release` 之後**（needs）而不是並行：
   # `release` 負責建立 draft release 與其他產物，這裡只往同一個 draft 補檔。
   # 並行的話兩邊會同時建 draft，產生兩份同 tag 的草稿。
   # Windows 產物流程不受影響；代價是 mac／Linux 失敗時 draft 仍存在但少那一包——
-  # 少了就不要按發布。
+  # 少了就不要按發布。Android 的 job 也照同一套。
   # sha256 不用另外產：App 驗的是 GitHub 在資產上自動附的 `digest`
   # （見 `app_updater.dart` 的 `_sha256Of`），上傳後自動有。
   # ──────────────────────────────────────────────────────────────────────
@@ -446,4 +446,102 @@ jobs:
           prerelease: ${{ needs.resolve.outputs.prerelease == 'true' }}
           make_latest: ${{ needs.resolve.outputs.prerelease == 'true' && 'false' || 'true' }}
           files: dist/chatroom-app-${{ env.RELEASE_TAG }}-linux-x64.tar.gz
+          fail_on_unmatched_files: true
+
+  app-android:
+    needs: [resolve, release]
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+          cache: true
+
+      - name: pub get
+        working-directory: app
+        run: flutter pub get
+
+      # 正式簽章用的四個 secrets（產生方式見 README）。缺任何一個就失敗——
+      # 換一把金鑰簽的 APK，已安裝的人無法覆蓋升級。
+      - name: 還原 keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          MISSING=""
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD \
+                      ANDROID_KEY_PASSWORD ANDROID_KEY_ALIAS; do
+            [ -n "${!name}" ] || MISSING="$MISSING $name"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::缺少 repository secrets：$MISSING"
+            exit 1
+          fi
+          export KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          # .properties 裡反斜線是跳脫字元，密碼含它時要加倍
+          python - <<'PY'
+          import os
+          values = {
+              "storePassword": os.environ["ANDROID_KEYSTORE_PASSWORD"],
+              "keyPassword": os.environ["ANDROID_KEY_PASSWORD"],
+              "keyAlias": os.environ["ANDROID_KEY_ALIAS"],
+              "storeFile": os.environ["KEYSTORE_PATH"],
+          }
+          with open("app/android/key.properties", "w", encoding="utf-8") as f:
+              for key, value in values.items():
+                  escaped = value.replace("\\", "\\\\")
+                  f.write(f"{key}={escaped}\n")
+          PY
+
+      # --package 打成 chatroom-app-<tag>-android.apk
+      - name: Build APK 並打包
+        env:
+          CHATROOM_RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: python scripts/build-app.py --platform apk --package
+
+      # 憑證指紋是公開資訊，印出來供對照；debug 憑證一律擋下
+      - name: 檢查 APK 簽章
+        shell: bash
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          CERTS=$("$APKSIGNER" verify --print-certs "dist/chatroom-app-$RELEASE_TAG-android.apk")
+          echo "$CERTS"
+          if echo "$CERTS" | grep -q "CN=Android Debug"; then
+            echo "::error::APK 是 debug 簽章"
+            exit 1
+          fi
+
+      - name: 清除 keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" app/android/key.properties
+
+      - name: 附到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          draft: true
+          prerelease: ${{ needs.resolve.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.resolve.outputs.prerelease == 'true' && 'false' || 'true' }}
+          files: dist/chatroom-app-${{ env.RELEASE_TAG }}-android.apk
           fail_on_unmatched_files: true

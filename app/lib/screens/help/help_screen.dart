@@ -418,8 +418,12 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
                   title: l10n.helpAssetStep5, body: l10n.helpAsset6),
               HelpStepData(
                   title: l10n.helpAssetStep6, body: l10n.helpAsset7),
+              HelpStepData(
+                  title: l10n.helpAssetLibrary,
+                  body: l10n.helpAssetLibraryBody),
             ]),
             HelpCalloutBlock(l10n.helpAsset8),
+            HelpCalloutBlock(l10n.helpAssetCleanup),
           ],
         ),
         HelpSection(
@@ -495,6 +499,10 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
               ]),
               HelpItem([HelpChunk.text(l10n.helpOps10)]),
               HelpItem([HelpChunk.text(l10n.helpOps11)]),
+              HelpItem([
+                HelpChunk.bold(l10n.helpOpsJiraLead),
+                HelpChunk.text(l10n.helpOpsJira),
+              ]),
             ]),
           ],
         ),
@@ -509,11 +517,17 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
                   title: l10n.helpReleaseStep1,
                   body: l10n.helpReleaseStep1Body),
               HelpStepData(
+                  title: l10n.helpReleaseStepPick,
+                  body: l10n.helpReleaseStepPickBody),
+              HelpStepData(
                   title: l10n.helpReleaseStep2,
                   body: l10n.helpReleaseStep2Body),
               HelpStepData(
                   title: l10n.helpReleaseStep3,
                   body: l10n.helpReleaseStep3Body),
+              HelpStepData(
+                  title: l10n.helpReleaseStepRest,
+                  body: l10n.helpReleaseStepRestBody),
             ]),
             HelpParagraphBlock(l10n.helpReleaseFixIntro),
             HelpTableBlock(
@@ -526,6 +540,8 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
                 [l10n.helpReleaseRow5A, l10n.helpReleaseRow5B],
               ],
             ),
+            HelpCalloutBlock(l10n.helpReleaseLock,
+                tone: HelpCalloutTone.warn),
             HelpCalloutBlock(l10n.helpReleaseWho, tone: HelpCalloutTone.warn),
             HelpCalloutBlock(l10n.helpReleaseSign),
             HelpCalloutBlock(l10n.helpReleaseWorktree),
@@ -615,47 +631,6 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
               HelpItem([
                 HelpChunk.bold(l10n.helpV130HeartbeatLead),
                 HelpChunk.text(l10n.helpV130HeartbeatBody),
-              ]),
-            ]),
-          ],
-        ),
-        HelpSection(
-          label: l10n.helpSecV131Label,
-          title: l10n.helpSecV131Title,
-          icon: Icons.new_releases_outlined,
-          blocks: [
-            HelpItemsBlock([
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131SoundLead),
-                HelpChunk.text(l10n.helpV131SoundBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131DropLead),
-                HelpChunk.text(l10n.helpV131DropBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131FilesLead),
-                HelpChunk.text(l10n.helpV131FilesBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131PickLead),
-                HelpChunk.text(l10n.helpV131PickBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131ExitLead),
-                HelpChunk.text(l10n.helpV131ExitBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131TagLead),
-                HelpChunk.text(l10n.helpV131TagBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131JiraLead),
-                HelpChunk.text(l10n.helpV131JiraBody),
-              ]),
-              HelpItem([
-                HelpChunk.bold(l10n.helpV131CommitsLead),
-                HelpChunk.text(l10n.helpV131CommitsBody),
               ]),
             ]),
           ],
@@ -757,6 +732,7 @@ Map<HelpTopic, HelpDoc> helpDocs(AppLocalizations l10n,
                 [l10n.helpPersonalRow1A, l10n.helpPersonal1],
                 [l10n.helpPersonalRow2A, l10n.helpPersonal2],
                 [l10n.helpPersonalRow3A, l10n.helpPersonal3],
+                [l10n.helpPersonalRow8A, l10n.helpPersonalRow8B],
                 [l10n.helpPersonalRow4A, l10n.helpPersonal4],
                 [l10n.helpPersonalRow5A, l10n.helpPersonalRow5B],
                 [l10n.helpPersonalRow6A, l10n.helpPersonalRow6B],

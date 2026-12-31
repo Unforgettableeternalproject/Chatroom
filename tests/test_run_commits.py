@@ -7,7 +7,8 @@
 - 卡片前綴撈到別的階段的卡，或前綴對上多張卡時任挑一張——commit 掛到錯的卡
 - 同一顆 sha 被兩筆 run 回報時後到的蓋掉先到的，歸屬隨回報順序跳來跳去
 - 一顆格式壞掉的 commit 讓整份終局回報 422，run 永遠收不了場
-- 追蹤資料被當成板的變動：推進 board_seq、寫 board_event、發通知
+- commit 入庫後不推 board_seq：階段與週期的上版欄位進不了增量，App 一直
+  顯示入庫前的值；反過來，沒有新列卻推號、或對建立者發通知也不行
 """
 
 import json
@@ -20,6 +21,7 @@ from test_board_release import (WS, _attach, _board_id, _clients, _heartbeat,
                                 _tree)
 
 from chatroom_server.db import DATA_VERSION, open_db
+from chatroom_server.events import RoomEvents
 
 pytestmark = pytest.mark.asyncio
 
@@ -325,29 +327,137 @@ async def test_other_kinds_are_ignored(tmp_path):
             assert await _rows(app) == []
 
 
-async def test_commit_tracking_is_not_a_board_change(tmp_path):
+async def _seq_and_events(app, bid):
+    db = app.state.db
+    seq = (await (await db.execute(
+        "SELECT board_seq FROM board WHERE id=?", (bid,))).fetchone()
+    )["board_seq"]
+    ev = [r["event_type"] for r in await (await db.execute(
+        "SELECT event_type FROM board_event WHERE board_id=?"
+        " ORDER BY board_seq", (bid,))).fetchall()]
+    return seq, ev
+
+
+async def _delta(human, bid, after):
+    r = await human.get(f"/api/boards/{bid}?after_board_seq={after}",
+                        headers={"X-Session-Key": "human-a"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _second_stage(human, oid, hdr):
+    cid = (await human.post(f"/api/board/objectives/{oid}/checklists",
+                            json={"title": "第二階段"}, headers=hdr)
+           ).json()["id"]
+    tid = (await human.post(f"/api/board/checklists/{cid}/tasks",
+                            json={"title": "第二階段的卡"}, headers=hdr)
+           ).json()["id"]
+    return cid, tid
+
+
+@pytest.mark.parametrize("kind", ["ticket", "stage"])
+async def test_new_commits_reach_the_board_delta(tmp_path, kind):
+    """依卡派與依階段派各一：commit 入庫後增量帶回階段列與週期列。週期第一次
+    有 commit 時整個週期翻成挑選模式，兄弟階段的列也要回來。"""
+    app, human, agent = await _world(tmp_path, f"delta-{kind}")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            rid, hdr, runner, oid, cid, tids, bid = await _setup(human, agent)
+            sibling, sibling_card = await _second_stage(human, oid, hdr)
+            before = (await _delta(human, bid, 0))["board_seq"]
+            _, ev_before = await _seq_and_events(app, bid)
+
+            await _run_with(
+                human, agent, rid, hdr, runner, kind=kind,
+                ref=tids[0] if kind == "ticket" else cid, board_id=bid,
+                repos=[_repo(commits=[_c("a" * 40)])])
+
+            snap = await _delta(human, bid, before)
+            stages = {c["id"]: (c["release_state"],
+                                c["release_required_count"])
+                      for c in snap["checklists"]}
+            assert stages == {cid: ("pending", 1), sibling: ("pending", 0)}
+            assert [(o["id"], o["release_mode"], o["release_remaining"])
+                    for o in snap["objectives"]] == [(oid, "pick", 2)]
+            # running 與 done 兩次回報都帶同一份 git：只領一個號、記一筆
+            seq, ev = await _seq_and_events(app, bid)
+            assert seq == before + 1
+            assert ev[len(ev_before):] == ["checklist_commits_recorded"]
+
+            # 週期已是挑選模式：之後只推有新 commit 的那個階段
+            await _run_with(human, agent, rid, hdr, runner, ref=sibling_card,
+                            board_id=bid,
+                            repos=[_repo(commits=[_c("b" * 40)])])
+            snap = await _delta(human, bid, seq)
+            assert [(c["id"], c["release_required_count"])
+                    for c in snap["checklists"]] == [(sibling, 1)]
+            assert [o["id"] for o in snap["objectives"]] == [oid]
+
+
+async def test_only_new_rows_on_a_live_stage_move_the_board(tmp_path):
     app, human, agent = await _world(tmp_path, "quiet")
     async with human, agent:
         async with app.router.lifespan_context(app):
             rid, hdr, runner, oid, cid, tids, bid = await _setup(human, agent)
-            db = app.state.db
-
-            async def snap():
-                seq = (await (await db.execute(
-                    "SELECT board_seq FROM board WHERE id=?",
-                    (bid,))).fetchone())["board_seq"]
-                ev = (await (await db.execute(
-                    "SELECT COUNT(*) AS n FROM board_event"
-                    " WHERE board_id=?", (bid,))).fetchone())["n"]
-                return seq, ev
-
+            # 沒帶 commits：不動
             await _run_with(human, agent, rid, hdr, runner, ref=tids[0],
                             board_id=bid, repos=[_repo()])
-            baseline = await snap()
+            baseline, _ = await _seq_and_events(app, bid)
+
+            repos = [_repo(commits=[_c("a" * 40)])]
+            await _run_with(human, agent, rid, hdr, runner, ref=tids[0],
+                            board_id=bid, repos=repos)
+            seq, ev = await _seq_and_events(app, bid)
+            assert seq == baseline + 1
+            # 同一顆 sha 被另一筆 run 回報：沒有新列，不推號
             await _run_with(human, agent, rid, hdr, runner, ref=tids[1],
+                            board_id=bid, repos=repos)
+            assert await _seq_and_events(app, bid) == (seq, ev)
+
+            # 階段已軟刪除：回報照樣成功、commit 照記，不推號
+            await app.state.db.execute(
+                "UPDATE board_checklist SET deleted=1 WHERE id=?", (cid,))
+            await app.state.db.commit()
+            await _run_with(human, agent, rid, hdr, runner, ref=tids[0],
+                            board_id=bid,
+                            repos=[_repo(commits=[_c("c" * 40)])])
+            assert len(await _rows(app)) == 2
+            assert await _seq_and_events(app, bid) == (seq, ev)
+
+            # 沒有板、房列也不在的舊階段列：沒有軸可領號，回報照收、commit 照記
+            db = app.state.db
+            await db.execute("PRAGMA foreign_keys=OFF")
+            await db.execute(
+                "UPDATE board_checklist SET deleted=0, board_id='',"
+                " room_id='gone-room' WHERE id=?", (cid,))
+            await db.commit()
+            await db.execute("PRAGMA foreign_keys=ON")
+            await _run_with(human, agent, rid, hdr, runner, kind="stage",
+                            ref=cid, board_id=bid,
+                            repos=[_repo(commits=[_c("d" * 40)])])
+            assert len(await _rows(app)) == 3
+            assert await _seq_and_events(app, bid) == (seq, ev)
+
+
+async def test_new_commits_wake_every_room_on_the_board(tmp_path, monkeypatch):
+    app, human, agent = await _world(tmp_path, "wake")
+    async with human, agent:
+        async with app.router.lifespan_context(app):
+            rid, hdr, runner, oid, cid, tids, bid = await _setup(human, agent)
+            other = await _ops_room(human)
+            await _attach(human, bid, other)
+            woken: list[str] = []
+            real = RoomEvents.notify
+
+            async def spy(self, room_id):
+                woken.append(room_id)
+                await real(self, room_id)
+
+            monkeypatch.setattr(RoomEvents, "notify", spy)
+            await _run_with(human, agent, rid, hdr, runner, ref=tids[0],
                             board_id=bid,
                             repos=[_repo(commits=[_c("a" * 40)])])
-            assert await snap() == baseline
+            assert other in woken
 
 
 # ── 讀取端點 ─────────────────────────────────────────────────────────

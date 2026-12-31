@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/platform/app_platform.dart';
 import '../../core/host_reason.dart';
 import '../../widgets/host_reason.dart';
 import '../../api/board_api.dart' show BoardsApi;
@@ -220,7 +221,11 @@ class _PadBodyState extends ConsumerState<_PadBody> {
         // 🔴 篩選中時**一律不給拖**：拖曳送的是整份新順序，而手上只有符合
         // 篩選的那一部分，送出去會把沒顯示的那些位置一起重寫——畫面上完全
         // 看不出發生了什麼
-        if (pad.canReorder && _filter == null)
+        //
+        // 手機（平台偵測回 null）不給拖：按下即拖會把上下滑動變成重排
+        if (pad.canReorder &&
+            _filter == null &&
+            ref.watch(appPlatformProvider) != null)
           ReorderableListView(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),

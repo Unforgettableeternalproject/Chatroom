@@ -1,4 +1,4 @@
-"""Build App（Windows／macOS／Linux），並把「這是哪一份程式碼」編進產物。
+"""Build App（Windows／macOS／Linux／Android APK），並把「這是哪一份程式碼」編進產物。
 
 **一定要走這支，不要直接 `flutter build windows`。** 少帶 `--dart-define`
 的話 App 講不出自己是哪一份，而那正是這次事故的成因——版本資訊在 build
@@ -43,13 +43,18 @@ APP = ROOT / "app"
 # 只給 Windows 用——macOS／Linux（含 CI）一律靠 PATH 或 FLUTTER_ROOT。
 _FALLBACK_SDK = r"C:\Users\Bernie\dev\flutter"
 
+# 桌面平台：App 自更新認的就是這三種資產
 PLATFORMS = ("windows", "macos", "linux")
+# `--platform` 可選的目標。`apk` 是跨平台建置（任何主機都能建），也沒有自更新
+TARGETS = (*PLATFORMS, "apk")
 DIST = ROOT / "dist"
 
 # 各平台 build 產物的位置，相對於 `app/`。
 WINDOWS_RELEASE = Path("build/windows/x64/runner/Release")
 LINUX_BUNDLE = Path("build/linux/x64/release/bundle")
 MACOS_APP = Path("build/macos/Build/Products/Release/Chatroom.app")
+# fat APK（不分 ABI：versionCode 的編碼規則容不下 --split-per-abi）
+ANDROID_APK = Path("build/app/outputs/flutter-apk/app-release.apk")
 
 
 def host_platform() -> str:
@@ -62,11 +67,12 @@ def host_platform() -> str:
 
 
 def asset_name(tag: str, platform: str) -> str:
-    """Release 資產檔名；與 `app_update_posix.dart` 的 `appAssetSuffixFor` 對齊。"""
+    """Release 資產檔名；桌面三種與 `app_update_posix.dart` 的 `appAssetSuffixFor` 對齊。"""
     suffix = {
         "windows": "windows-x64.zip",
         "macos": "macos-universal.zip",
         "linux": "linux-x64.tar.gz",
+        "apk": "android.apk",
     }[platform]
     return f"chatroom-app-{tag}-{suffix}"
 
@@ -74,8 +80,11 @@ def asset_name(tag: str, platform: str) -> str:
 def aot_blob_path(platform: str) -> Path:
     """AOT 產物（Dart 程式碼編譯後的檔案）的位置；版本字串驗的是它。
 
+    APK 回傳的是 APK 本身，AOT 產物在它裡面（見 `aot_blobs`）。
     macOS 的 framework 版本目錄名不寫死，兩種佈局都找。
     """
+    if platform == "apk":
+        return APP / ANDROID_APK
     if platform == "windows":
         return APP / WINDOWS_RELEASE / "data/app.so"
     if platform == "linux":
@@ -85,6 +94,22 @@ def aot_blob_path(platform: str) -> Path:
         if candidate.exists():
             return candidate
     return framework / "Versions/A/App"
+
+
+def aot_blobs(platform: str) -> dict[str, bytes]:
+    """要驗版本字串的 AOT 內容：`{名稱: bytes}`。
+
+    APK 是 zip，每個 ABI 各有一份 `libapp.so`——逐一驗，少帶哪一份都看得出來。
+    """
+    path = aot_blob_path(platform)
+    if platform != "apk":
+        return {path.name: path.read_bytes()}
+    with zipfile.ZipFile(path) as zf:
+        return {
+            name: zf.read(name)
+            for name in sorted(zf.namelist())
+            if name.startswith("lib/") and name.endswith("/libapp.so")
+        }
 
 
 def app_version() -> str:
@@ -231,12 +256,15 @@ def package_app(platform: str, tag: str, dist: Path = DIST) -> Path:
     - windows：`Release/` 目錄的內容（根目錄就是 `Chatroom.exe`）。
     - macos：`Chatroom.app` 本身在根目錄（等同 `ditto -c -k --keepParent`）。
     - linux：Flutter `bundle/` 的內容在根目錄，執行檔 `chatroom` 要保有執行位元。
+    - apk：APK 原樣複製，只改檔名。
     """
     dist.mkdir(parents=True, exist_ok=True)
     out = dist / asset_name(tag, platform)
     out.unlink(missing_ok=True)
 
-    if platform == "windows":
+    if platform == "apk":
+        shutil.copyfile(APP / ANDROID_APK, out)
+    elif platform == "windows":
         src = APP / WINDOWS_RELEASE
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
             for path in sorted(src.rglob("*")):
@@ -264,7 +292,7 @@ def main(argv: list[str] = ()) -> int:
     # 預設不讀 sys.argv：被當函式呼叫（測試、其他腳本）時不該吃到呼叫方的參數；
     # 命令列入口在檔尾明確傳 sys.argv[1:]
     parser = argparse.ArgumentParser(description="Build Chatroom App")
-    parser.add_argument("--platform", choices=PLATFORMS, default=host_platform(),
+    parser.add_argument("--platform", choices=TARGETS, default=host_platform(),
                         help="目標平台（預設依本機）")
     parser.add_argument("--package", action="store_true",
                         help="build 後打成 Release 資產到 dist/"
@@ -275,7 +303,9 @@ def main(argv: list[str] = ()) -> int:
     platform = args.platform
     args.package = args.package or args.package_only
 
-    if platform != host_platform():
+    android = platform == "apk"
+
+    if not android and platform != host_platform():
         print(f"✕ flutter 無法在 {host_platform()} 上 build {platform}。",
               file=sys.stderr)
         return 1
@@ -289,7 +319,8 @@ def main(argv: list[str] = ()) -> int:
         print(f"✓ 已打包 {package_app(platform, tag)}")
         return 0
 
-    running = running_app_pids()
+    # APK 不會寫到桌面版佔用的檔案，開著桌面 App 也能建
+    running = [] if android else running_app_pids()
     if running:
         listed = "、".join(f"{name}（PID {pid}）" for name, pid in running)
         print(f"✕ {listed} 正在執行。", file=sys.stderr)
@@ -333,7 +364,11 @@ def main(argv: list[str] = ()) -> int:
         f"--dart-define=CHATROOM_RC={rc}",
     ]
     print(f"→ {' '.join(cmd)}")
-    result = subprocess.run(cmd, cwd=APP)
+    env = None
+    if android:
+        # gradle 用同一個 tag 推 versionCode、決定沒有金鑰時要不要失敗
+        env = {**os.environ, "CHATROOM_RELEASE_TAG": tag}
+    result = subprocess.run(cmd, cwd=APP, env=env)
     if result.returncode != 0:
         return result.returncode
 
@@ -347,10 +382,14 @@ def main(argv: list[str] = ()) -> int:
     # **驗產物，不要只印自己打算做的事。** 上面那行 print 印的是「要編進去
     # 的值」，而 2026-08-31 有一份 App 印著 ✓ 1.1.5+<hash>、產物裡卻是
     # 1.0.0——沒有任何地方報錯，直到有人去讀畫面右上角（F15）
-    problems = verify_embedded(
-        app_so.read_bytes(), version, commit,
-        dart_default_version(APP / "lib/core/config/build_info.dart"),
-    )
+    fallback = dart_default_version(APP / "lib/core/config/build_info.dart")
+    blobs = aot_blobs(platform)
+    problems = [] if blobs else [f"{app_so.name} 裡找不到 libapp.so"]
+    for name, blob in blobs.items():
+        problems += [
+            f"{name}：{problem}" if android else problem
+            for problem in verify_embedded(blob, version, commit, fallback)
+        ]
     if problems:
         print("✕ 產物與這次 build 對不上：", file=sys.stderr)
         for p in problems:

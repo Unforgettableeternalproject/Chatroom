@@ -74,16 +74,28 @@ class PinnedWallScreen extends ConsumerWidget {
           const Text('❖',
               style: TextStyle(fontSize: 12, color: UepColors.gold)),
           const SizedBox(width: 10),
-          Text(AppLocalizations.of(context).chatPinnedWallTitle,
-              style: UepText.pageTitle(color: s.inkTitle)),
+          Flexible(
+            child: Text(AppLocalizations.of(context).chatPinnedWallTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: UepText.pageTitle(color: s.inkTitle)),
+          ),
         ]),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 20),
             child: Center(
-              child: MonoLabel(
-                '${detail?.room.name ?? ''} · ${pinnedAsync.value?.length ?? 0}',
-                size: 9,
+              // 房名太長時只截房名，則數留著；AppBar 的 actions 不會自己收窄
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * .4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(
+                    child: MonoLabel(detail?.room.name ?? '',
+                        size: 9, maxLines: 1),
+                  ),
+                  MonoLabel(' · ${pinnedAsync.value?.length ?? 0}', size: 9),
+                ]),
               ),
             ),
           ),

@@ -24,6 +24,9 @@ const Map<String, dynamic> _runJson = {
   'requester_name': '艾斯維爾',
   // 這一輪是誰做的（participant.run_id 反查）；還沒進房時 Hub 給 null
   'agent_name': 'Amber-Badger',
+  // 所屬階段；不屬於任何階段時兩把都是 null
+  'stage_id': 'stage-1',
+  'stage_title': '登入流程',
   'status': 'running',
   'priority': 2,
   'position': 3,
@@ -170,6 +173,23 @@ void main() {
           isNull);
       final old = Map<String, dynamic>.from(_runJson)..remove('agent_name');
       expect(AgentRun.fromJson(old).agentName, isNull);
+    });
+
+    test('所屬階段：null 與舊 Hub 沒這兩把鍵都是「沒有階段」', () {
+      final run = AgentRun.fromJson(_runJson);
+      expect(run.stageId, 'stage-1');
+      expect(run.stageTitle, '登入流程');
+
+      final none = AgentRun.fromJson(
+          {..._runJson, 'stage_id': null, 'stage_title': null});
+      expect(none.stageId, isNull);
+      expect(none.stageTitle, isNull);
+
+      final old = AgentRun.fromJson(Map<String, dynamic>.from(_runJson)
+        ..remove('stage_id')
+        ..remove('stage_title'));
+      expect(old.stageId, isNull);
+      expect(old.stageTitle, isNull);
     });
 
     test('queued 的取消是立刻的，running 的不是', () {

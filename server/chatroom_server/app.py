@@ -15427,9 +15427,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         參與上版的 repo（要查執行器儀表板）只在真的有挑選模式的週期時才查。
         標記已上版、標成不上版、搬走階段都會推進階段與週期的 `board_seq`
         （見 `_mark_release_picked`、出口端點），這些欄位跟著那些列進增量。
-        ⚠️ 唯一的例外：**第一顆 commit 入庫**（`_record_run_commits`）刻意
-        不推 `board_seq`，所以週期從 `merge` 變 `pick` 的那一刻增量 client
-        可能還看著舊值——要做決定時以 `GET …/release/candidates` 為準。
+        commit 入庫有新列時也推（`_push_commit_stage`），週期從 `merge` 變
+        `pick` 的那一次連同週期內所有階段一起推。
 
         舊模式的週期：`release_mode="merge"`、`release_remaining=0`，階段的
         `release_state` 是 None。
@@ -19442,12 +19441,25 @@ def create_app(config: Config | None = None) -> FastAPI:
     # 當時做事的人是誰，不是他現在還在不在。`parent_id IS NULL` 擋掉
     # subagent——他們共用同一個 run_id，取到的可能是子代理的名字。
     # 還沒進房（queued／claimed）時為 NULL，那是「還沒有人」而不是沒名字。
+    # 派工屬於哪個階段。規則必須與 `_run_stage_row` 一致（測試釘住）：卡列不
+    # 濾 deleted，查不到卡才把 ref 當階段；其他 kind 得 NULL。
+    # 寫成子查詢是為了列表不必逐筆查
+    RUN_STAGE_ID_SQL = (
+        "CASE WHEN r.kind='stage' THEN r.ref"
+        " WHEN r.kind IN ('ticket','investigate') THEN COALESCE("
+        "(SELECT t.checklist_id FROM board_task t WHERE t.id = r.ref), r.ref)"
+        " END"
+    )
     RUN_SELECT_SQL = (
         "SELECT r.*, (SELECT p.display_name FROM participant p"
         " WHERE p.run_id = r.id AND p.parent_id IS NULL"
         " ORDER BY p.joined_at, p.rowid LIMIT 1) AS agent_name,"
         " (SELECT rm.single_writer FROM room rm WHERE rm.id = r.room_id)"
-        " AS single_writer"
+        " AS single_writer,"
+        " (SELECT c.id FROM board_checklist c WHERE c.deleted=0"
+        f" AND c.id = {RUN_STAGE_ID_SQL}) AS stage_id,"
+        " (SELECT c.title FROM board_checklist c WHERE c.deleted=0"
+        f" AND c.id = {RUN_STAGE_ID_SQL}) AS stage_title"
         " FROM agent_run r"
     )
 
@@ -19465,6 +19477,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 沒帶到這一欄的路徑（例如領單當下的 RETURNING *）一律 None：
         # 那時候確實還沒有人進房
         d["agent_name"] = d.get("agent_name") or None
+        # 同上：鍵一定要在，不屬於任何階段就是 None
+        d["stage_id"] = d.get("stage_id")
+        d["stage_title"] = d.get("stage_title")
         d["cancel_requested"] = bool(d.get("cancel_requested"))
         # 兩組人分開帶出去：`requested_by_*` 是「配額算誰的」，
         # `requester_*` 是「誰動的手」。Supervisor 代派時兩者不同
@@ -20875,6 +20890,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         # 為了它去改那句 CAS 不值得，這裡補一次查詢
         run = _run_public(got)
         run["single_writer"] = await _room_single_writer(got["room_id"])
+        # 所屬階段同樣帶不出來，補查一次。查不出來不能讓領單失敗
+        try:
+            stage = await _run_stage_row(got["kind"], got["ref"] or "")
+            if stage is not None:
+                run["stage_id"] = stage["id"]
+                run["stage_title"] = stage["title"]
+        except Exception:  # noqa: BLE001
+            logger.warning("run %s 的所屬階段查不出來", got["id"],
+                           exc_info=True)
         # 要問人時問誰（`_run_ask_human`）。**查不出來不能讓領單失敗**：
         # 單已經 commit 成 claimed，這裡拋例外的話執行器拿到 500、手上沒有
         # 這筆 run，而 Hub 那邊它永遠停在 claimed
@@ -21045,7 +21069,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             })
         return out
 
-    async def _record_run_commits(row, git: "RunGit", now: str) -> None:
+    async def _record_run_commits(row, git: "RunGit", now: str):
         """把這筆 run 回報的 commit 記進 `agent_run_commit`。
 
         只對 ticket／stage run 記。ticket 的 `ref` 可以是卡，也可以是整個階段
@@ -21056,11 +21080,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         卡／階段（已刪除等）仍記錄，能填多少填多少。
 
         `INSERT OR IGNORE` 主鍵 `(repo, sha)`：同一顆 sha 先到的 run 贏；重送
-        同一份回報也因此冪等。不寫 board_event、不推 board_seq——這是 run 的
-        附帶資料，不是板的變動。與終局回報在同一個交易（呼叫端統一 commit）。
+        同一份回報也因此冪等。**有新列**時推進階段與週期的 `board_seq`
+        （`_push_commit_stage`），讀板時算出的上版欄位才進得了增量。與終局
+        回報在同一個交易（呼叫端統一 commit）。
+
+        回推過號的階段列，呼叫端 commit 之後用它叫醒板的掛接房；沒推回 None。
         """
         if row["kind"] not in ("ticket", "stage") or not git.repos:
-            return
+            return None
         db = app.state.db
         ref = row["ref"] or ""
         board_id = row["board_id"] or ""
@@ -21087,6 +21114,17 @@ def create_app(config: Config | None = None) -> FastAPI:
                 stage_cards = [r["id"] for r in await (await db.execute(
                     "SELECT id FROM board_task WHERE checklist_id=?"
                     " AND deleted=0", (ref,))).fetchall()]
+        # 查不到階段（ref 已刪或掛不上階段）與軟刪除的階段沒有列可推
+        stage = await (await db.execute(
+            "SELECT id, objective_id, board_id, room_id FROM board_checklist"
+            " WHERE id=? AND deleted=0", (checklist_id,))).fetchone()
+        # 週期原本有沒有 commit：要在插入之前查
+        was_pick = stage is not None and await (await db.execute(
+            "SELECT 1 FROM agent_run_commit c JOIN board_checklist k"
+            "  ON k.id = c.checklist_id"
+            " WHERE k.objective_id=? AND k.deleted=0 LIMIT 1",
+            (stage["objective_id"],))).fetchone() is not None
+        inserted = 0
         for entry in git.repos:
             repo_name = (entry.repo or "").strip()[:_RUN_COMMIT_REPO_MAX]
             if not repo_name or entry.commits is None:
@@ -21097,16 +21135,50 @@ def create_app(config: Config | None = None) -> FastAPI:
                     hits = ([i for i in stage_cards
                              if i.startswith(c["card"])] if c["card"] else [])
                     card_task = hits[0] if len(hits) == 1 else ""
-                await db.execute(
+                cur = await db.execute(
                     "INSERT OR IGNORE INTO agent_run_commit (run_id, repo,"
                     " sha, seq, subject, files_json, files_truncated,"
                     " is_merge, board_id, checklist_id, task_id,"
                     " released_run_id, created_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING sha",
                     (row["id"], repo_name, c["sha"], seq, c["subject"],
                      json.dumps(c["files"], ensure_ascii=False),
                      int(c["files_truncated"]), int(c["is_merge"]),
                      board_id, checklist_id, card_task, "", now))
+                # 被 IGNORE 的列沒有 RETURNING 結果
+                if await cur.fetchone() is not None:
+                    inserted += 1
+        if stage is None or not inserted:
+            return None
+        return await _push_commit_stage(row, stage, not was_pick, inserted)
+
+    async def _push_commit_stage(run_row, stage, flipped: bool,
+                                 commits: int):
+        """階段有新 commit：領一個號推進階段與週期，回這個階段列。
+
+        `flipped`＝週期第一次有 commit：它由整條合併變成挑選模式，底下每個
+        階段的 `release_state` 都跟著變，要整批一起推。
+        """
+        db = app.state.db
+        # 沒有板、房列也不在的舊資料沒有任何軸可領號：commit 照記，回報照收
+        if not _row_board_id(stage) and await (await db.execute(
+                "SELECT 1 FROM room WHERE id=?",
+                (stage["room_id"],))).fetchone() is None:
+            return None
+        seq = await _item_seq(stage)
+        column = "objective_id" if flipped else "id"
+        await db.execute(
+            f"UPDATE board_checklist SET board_seq=? WHERE {column}=?"
+            " AND deleted=0", (seq, stage[column]))
+        await db.execute(
+            "UPDATE board_objective SET board_seq=? WHERE id=? AND deleted=0",
+            (seq, stage["objective_id"]))
+        await _record_board_event(
+            _row_board_id(stage), seq, "checklist_commits_recorded",
+            origin_room_id=run_row["room_id"], item_kind="checklist",
+            item_id=stage["id"],
+            payload={"run_id": run_row["id"], "commits": commits})
+        return stage
 
     @app.post("/api/runs/{run_id}/report", dependencies=[Depends(require_auth)])
     async def report_run(
@@ -21236,8 +21308,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise _err(409, "run_bad_transition",
                        f"派工不能從 {fresh['status']} 變成 {new}。",
                        from_status=fresh["status"], to_status=new)
+        commit_stage = None
         if body.git is not None:
-            await _record_run_commits(row, body.git, now)
+            commit_stage = await _record_run_commits(row, body.git, now)
         pick_detail = None
         if new in ("done", "failed", "cancelled"):
             pick_detail = await _mark_release_picked(row, body.git, new)
@@ -21268,6 +21341,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 gone, released, left_keys = await _depart_run_participants(
                     row["room_id"], run_id)
                 await _commit_with_retry(db)
+                if commit_stage is not None:
+                    await _item_notify(commit_stage)
                 if gone:
                     await _announce_orphans(row["room_id"], released)
                     await _check_supervisor_departed(
@@ -21331,6 +21406,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         if row["kind"] in ("release", "release_fix") and row["board_id"]:
             # 板掛著的其他房也要醒，不然它們的 WS 要等下一次說話才看到
             await _notify_board_rooms(row["board_id"])
+        if commit_stage is not None:
+            await _item_notify(commit_stage)
         return {"run": _run_public(final),
                 "child_run": (_run_public(await _run_or_404(child_id))
                               if child_id else None)}
@@ -22151,6 +22228,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 logger.exception("sweeper 單輪執行失敗，下一輪續行")
 
     app.state.sweep_once = _sweep_once  # 測試可直接觸發單輪掃描
+    app.state.run_stage_row = _run_stage_row  # 測試對帳 run 回應的階段欄位
     app.state.room_owned_tables_gap = _room_owned_tables_gap  # 對帳給測試守
     app.state.log_purge_preview = _log_purge_preview  # 測試驗預覽內容
 

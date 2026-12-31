@@ -1569,6 +1569,8 @@ RUN_KEYS = {
     "agent_name",
     # 所屬房間的「同一專案一次只跑一筆」開關，領單時執行器要看它
     "single_writer",
+    # 這筆派工屬於哪個階段。不屬於任何階段時是 None，鍵一定在
+    "stage_id", "stage_title",
     "created_at", "claimed_at", "started_at", "ended_at", "updated_at",
 }
 RUNNER_KEYS = {
@@ -1628,6 +1630,95 @@ async def test_response_shapes_are_pinned(tmp_path):
                 headers=runner_id.headers)).json()
             assert set(report) == {"run", "child_run"}
             assert report["child_run"] is None
+
+
+# ── 派工所屬階段 ────────────────────────────────────────────────────
+
+# （kind, ref 指向什麼, 刪掉什麼, 是否應解析出階段）
+STAGE_CASES = [
+    ("stage", "checklist", "", True),
+    ("ticket", "task", "", True),
+    ("ticket", "checklist", "", True),
+    ("investigate", "task", "", True),
+    ("investigate", "checklist", "", True),
+    ("stage", "checklist", "checklist", False),
+    ("ticket", "task", "checklist", False),
+    # 卡刪了、階段還在：卡列不濾 deleted，照樣解析得到
+    ("ticket", "task", "task", True),
+    ("push", "checklist", "", False),
+    ("release", "checklist", "", False),
+    ("release_fix", "checklist", "", False),
+]
+
+
+@pytest.mark.parametrize("kind,target,deleted,found", STAGE_CASES)
+async def test_run_stage_fields_match_run_stage_row(
+        tmp_path, kind, target, deleted, found):
+    """SELECT 子查詢與 `_run_stage_row` 是同一條規則的兩份寫法，結果要一樣。"""
+    app, client = await _client(tmp_path, "runstage")
+    async with client:
+        async with app.router.lifespan_context(app):
+            rid = await _ops_room(client)
+            hdr = await _join_human(client, rid)
+            await _register_runner(client)
+            oid = (await client.post(
+                f"/api/rooms/{rid}/board/objectives",
+                json={"title": "週期"}, headers=hdr)).json()["id"]
+            cid = (await client.post(
+                f"/api/board/objectives/{oid}/checklists",
+                json={"title": "階段甲"}, headers=hdr)).json()["id"]
+            tid = (await client.post(
+                f"/api/board/checklists/{cid}/tasks",
+                json={"title": "卡"}, headers=hdr)).json()["id"]
+            ref = tid if target == "task" else cid
+            run_id = (await client.post(
+                f"/api/rooms/{rid}/runs", json=_run_body(ref=ref),
+                headers=hdr)).json()["run"]["id"]
+            # kind 直接寫欄位：push／release 系列有各自的建單條件，與本測試無關
+            db = app.state.db
+            await db.execute("UPDATE agent_run SET kind=? WHERE id=?",
+                             (kind, run_id))
+            if deleted:
+                table = f"board_{deleted}"
+                await db.execute(f"UPDATE {table} SET deleted=1 WHERE id=?",
+                                 (cid if deleted == "checklist" else tid,))
+            await db.commit()
+
+            row = await app.state.run_stage_row(kind, ref)
+            expected = ((None, None) if row is None
+                        else (row["id"], row["title"]))
+            assert expected == ((cid, "階段甲") if found else (None, None))
+
+            one = (await client.get(f"/api/runs/{run_id}",
+                                    headers=hdr)).json()["run"]
+            listed = (await client.get(f"/api/rooms/{rid}/runs",
+                                       headers=hdr)).json()["runs"][0]
+            active = (await client.get(f"/api/rooms/{rid}/runner",
+                                       headers=hdr)).json()["active_runs"][0]
+            for run in (one, listed, active):
+                assert (run["stage_id"], run["stage_title"]) == expected
+
+
+async def test_claimed_run_carries_its_stage(tmp_path):
+    """領單走 `RETURNING *`，不經 `RUN_SELECT_SQL`，要另外補上。"""
+    app, client = await _client(tmp_path, "claimstage")
+    async with client:
+        async with app.router.lifespan_context(app):
+            rid = await _ops_room(client)
+            hdr = await _join_human(client, rid)
+            oid = (await client.post(
+                f"/api/rooms/{rid}/board/objectives",
+                json={"title": "週期"}, headers=hdr)).json()["id"]
+            cid = (await client.post(
+                f"/api/board/objectives/{oid}/checklists",
+                json={"title": "階段甲"}, headers=hdr)).json()["id"]
+            runner = await _register_runner(client)
+            await client.post(f"/api/rooms/{rid}/runs",
+                              json=_run_body(ref=cid, kind="stage"),
+                              headers=hdr)
+            run = (await client.post(f"/api/runners/{runner}/claim",
+                                     headers=runner.headers)).json()["run"]
+            assert (run["stage_id"], run["stage_title"]) == (cid, "階段甲")
 
 
 async def test_room_kind_is_served_in_list_and_detail(tmp_path):
